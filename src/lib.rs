@@ -1,0 +1,4 @@
+//! Rusty-Mem: a small memory tool for Claude Code.
+
+pub mod log;
+pub mod paths;
