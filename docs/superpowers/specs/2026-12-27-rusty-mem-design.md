@@ -1,0 +1,217 @@
+# Rusty-Mem design
+
+Status: draft, awaiting approval. Date: 27 December 2026.
+
+Items marked **(call)** were chosen by the author of this document, not by the owner, and are open to correction.
+
+## Intent
+
+Rusty-Mem gives Claude Code a memory between chats: what was done, what was decided, and what not to do again. It is one small native program that uses almost nothing on the PC. It replaces the claude-mem plugin for its owner and is published so anyone can install it.
+
+**Why:** claude-mem works, but keeps two background processes running. On the owner's older laptop they held about 850 MB of memory, and used nearly two CPU cores while building a search index. It also relies on bun, node and downloaded models. Load on the PC is the main concern. The cost of cloud model calls is not.
+
+## Goals
+
+1. Nothing runs in the background between chats.
+2. Recent work, decisions and lessons are available at the start of each chat.
+3. Past chats can be searched from inside Claude Code.
+4. Shared memories are stored as Claude Code's own memory notes, so an existing way of syncing them keeps working.
+5. Existing claude-mem history can be imported without changing it.
+6. Someone with only Claude Code can install it with one command, and remove it cleanly.
+7. Secrets are removed before anything is stored or sent.
+
+## Non-goals
+
+- Search by meaning (embeddings). It needs a model on each PC. It may be added later as an optional extra.
+- Local AI models.
+- A sync service, server, web page or dashboard.
+- Tools other than Claude Code.
+- Changing to-do lists. They are searchable only.
+
+## Anti-goals
+
+It has failed, even if it works, if it slows a chat, leaves processes behind, adds noise to the start of each chat, causes sync conflicts between PCs, or puts private data in the public repo.
+
+## Resource budget
+
+Checked before the first release, on an older Windows 10 laptop:
+
+| Item | Limit |
+|---|---|
+| Processes when no chat is open | 0 |
+| Search helper, per open chat | under 15 MB, no CPU when idle |
+| Hook run, 95th percentile | under 50 ms |
+| Search over 50,000 records | under 100 ms |
+| Summary runs at the same time | 1 per PC |
+| Program size | under 10 MB |
+
+A trial summary call with a tiny input took 2.6 s, 0.8 s of CPU and 176 MB at peak, then exited. A real chat will take longer, mostly waiting on the network.
+
+## Constraints
+
+- Windows 10 first. macOS and Linux are built and tested in CI.
+- A hook always exits 0 and prints nothing on failure. Errors go to a size-capped local log.
+- claude-mem's data is opened read-only.
+- Build output stays outside synced folders, through `CARGO_TARGET_DIR`.
+- The repo contains no real memories, client names, machine names or addresses. Test data is invented.
+
+## Approaches considered
+
+**How activity becomes memory**
+
+| Approach | Trade-off |
+|---|---|
+| A. No AI; Claude saves notes itself | Lightest, but depends on Claude remembering |
+| **B. A, plus one cloud summary per chat (chosen)** | One short process per chat; catches what was not saved |
+| C. Condense throughout the chat | Most detail, but needs a background worker and creates noise |
+
+The owner's priority is low load on the PC, not model cost, so B uses Sonnet by default **(call)**.
+
+**How memory is shared**
+
+| Approach | Trade-off |
+|---|---|
+| **Markdown notes in Claude Code's memory folder (chosen)** | Matches the owner's current storage; no new sync |
+| One database on an always-on PC | Needs a server, and fails when that PC is off |
+| Cloud database | Needs an account and holds private data elsewhere |
+
+**How activity is captured**
+
+| Approach | Trade-off |
+|---|---|
+| Hook on every tool call | Starts a process hundreds of times per chat |
+| **Read Claude Code's transcript (chosen, call)** | One short run per reply; relies on the transcript format, so the reader must tolerate change |
+
+**Existing tools.** This comparison is from their READMEs; neither was tested.
+- [Atlas](https://github.com/bloodfeast/atlas) is the closest: Rust, hooks, search, Markdown notes and a Windows download. It also includes a code index, output handling and a 35 MB embedding model.
+- [Membrick](https://github.com/RooAGI/Membrick) needs no embeddings and records chats word for word, but keeps its store inside each project and includes a local server and dashboard.
+
+Neither README describes per-chat summaries written as Claude Code memory notes, or a claude-mem import. Rusty-Mem is justified by being smaller and by fitting that storage.
+
+## How it works
+
+```
+chat reply  -> Stop hook        -> read new transcript lines -> scrub -> local database
+chat ends / compacts            -> queue a summary -> detached run -> Sonnet -> notes
+chat starts -> SessionStart hook -> print recent context; start any overdue summary
+Claude asks -> MCP helper        -> search database and notes
+```
+
+### Program
+
+One executable, `rusty-mem`, with these commands: `hook <event>`, `mcp`, `summarise`, `search`, `import claude-mem <file>`, `install`, `uninstall`, `status`. Later: `list`, `show`, `edit`, `delete`.
+
+- SQLite is compiled in through `rusqlite` with `bundled`, which includes FTS5.
+- The MCP server is written by hand over stdin/stdout **(call)**. It needs only `initialize`, `ping`, `tools/list` and `tools/call`; the official SDK would bring in an async runtime.
+
+### Capture
+
+Hooks: `SessionStart`, `Stop`, `PreCompact`, `SessionEnd`. There is no per-tool hook.
+
+`Stop` reads the transcript from the last saved byte offset, up to the last complete line. It keeps prompts, Claude's replies, tool names, file paths and shortened commands. It does not keep tool output. Unknown line types are skipped. If the file is shorter than the saved offset, it is read again from the start, and records already stored are recognised by their transcript ID.
+
+Subagents write their own transcripts beside the main one. `Stop` reads those too, each with its own offset, and records them under the parent chat. File changes made by subagents count as the chat's own.
+
+On first install, existing transcripts are marked as already seen, so there is no burst of work.
+
+### Summaries
+
+- **When:** a chat ends or is compacted. `SessionStart` also picks up chats that have unsummarised activity and have been idle for 30 minutes, which covers crashes and chats left open. Chats with no file changes and fewer than three prompts are skipped **(call)**.
+- **How:** a detached process runs `claude -p` with the user's existing login, no tools, no MCP servers, no settings and no saved session. It receives up to 100 KB of condensed new activity, with the main chat taking priority over subagents, plus the names and descriptions of the project's existing notes. If there is more, it keeps the start and the most recent part.
+- **Result:** JSON checked against a schema: a summary of at most six lines, and at most three decisions or lessons, each marked new or as replacing a named note.
+- **No loops:** the process sets `RUSTY_MEM_CHILD=1`, and every hook exits at once when that is set.
+- **Failure:** the work stays queued. It is retried at a later chat start, up to five times, and `status` shows it.
+- **Setting:** `model = "sonnet"`; `"none"` turns summaries off.
+
+Chat text is treated as data. The model has no tools, and its reply can only become scrubbed note text with a validated file name.
+
+### Storage
+
+**Local database**, one per PC, in the user's local application data folder: activity, summaries, imported history, the summary queue and an index of the notes. It is not synced. It uses WAL mode, a busy timeout and short `BEGIN IMMEDIATE` transactions.
+
+**Shared notes**, in the project's Claude Code memory folder (`~/.claude/projects/<project>/memory/`, or `autoMemoryDirectory` when set):
+
+| File | Contents |
+|---|---|
+| `decision-<slug>-<id>.md`, `lesson-<slug>-<id>.md` | One fact per file, with the reason and how to apply it |
+| `chats-<year>-<month>-<machine>.md` | Short chat summaries, newest last; a new part starts at 200 KB |
+
+- Notes use Claude Code's existing header (`name`, `description`, `metadata.type`), plus `source: rusty-mem`. Decisions are `project` and lessons are `feedback`.
+- Notes sit directly in the folder, with no subfolders, so other tools that read the folder can find them.
+- Each PC writes its own chat file, which avoids sync conflicts.
+- The short random ID in each decision and lesson name stops two PCs creating the same file.
+- Rusty-Mem never edits a decision or lesson automatically. A changed decision is a new note with `supersedes: <name>`, and superseded notes are left out at chat start and ranked lower in search. Only the owner's own `edit` and `delete` commands change existing notes.
+- It never writes to `MEMORY.md` **(call)**. Two PCs adding lines there would cause sync conflicts, and Claude Code loads only its first 200 lines or 25 KB. Rusty-Mem lists its own notes at chat start instead.
+- Notes it did not create, and `todo.md`, are never changed.
+- Files are written to a temporary file and then renamed.
+
+If the project folder cannot be identified, the summary stays in the local database and `status` reports it.
+
+### Project identity
+
+A project is identified by its memory folder, after following any links. Subfolders and worktrees of one git repo therefore count as one project, as they do in Claude Code. In the database each project has its own internal ID and a list of aliases: its paths and folder name. Records point to the ID, so aliases can be corrected later without changing records.
+
+Imported claude-mem project names are matched to an alias when exactly one fits. Otherwise they keep their original name as a separate project. Search covers all projects unless one is given.
+
+### Start of a chat
+
+At most 6,000 characters **(call)**, below Claude Code's 10,000 limit, for the current project:
+
+1. Current decisions and lessons, newest first, one line each with the note's name. They get up to half the space. If some do not fit, a line says how many more can be searched.
+2. The last five chat summaries, from any PC.
+3. Up to five open to-do items, if the memory folder has a `todo.md`. An open item is a top-level `- [ ]` line. Items with an indented `parked:` line beneath them are skipped. No file means no section.
+
+### Search tools for Claude
+
+- `search`: words, with optional project, type and dates. Returns short results with IDs.
+- `get`: full text for chosen IDs, with neighbouring activity when asked. This replaces claude-mem's timeline.
+- `remember`: saves a decision or lesson as a note straight away.
+
+Search covers the local database and the Markdown notes. Changed notes are re-indexed by modified time when a search runs. Extra note folders can be listed in the settings.
+
+### Secret scrubbing
+
+Applied before text is stored, sent for summary or written to a note. It covers private key blocks, known API key and token formats, JWTs, authorisation headers, passwords in URLs and connection strings, and values assigned to names such as `password`, `secret`, `token` or `api_key`. Each becomes `[removed: <kind>]`. Activity on secret files such as `.env` and `*.pem` keeps the file name only.
+
+Scrubbing by pattern cannot catch everything, and the README will say so.
+
+### Import from claude-mem
+
+`rusty-mem import claude-mem <file>` opens the database read-only and copies observations, session summaries and prompts into the local database, scrubbing each one. Records are keyed by source database and original ID, so running it again adds nothing twice. Copying another PC's database across and importing it brings in that history too.
+
+Imported items are searchable but are not turned into notes, which would flood the memory folder. The command reports counts read, imported and skipped.
+
+### Install and removal
+
+- A PowerShell or shell one-liner downloads the release for the platform and checks its checksum.
+- `rusty-mem install` backs up `settings.json`, adds the hooks by absolute path without a shell, and registers the MCP server for the user. It is safe to re-run.
+- `rusty-mem uninstall` removes only what it added. It keeps memories unless `--delete-data` is given, and even then keeps the shared notes.
+- There is no automatic update **(call)**. Re-running the installer updates it, moving a running Windows executable aside first.
+- A Claude Code plugin was rejected for now because no documented way was found to choose a program per operating system.
+- Windows downloads are unsigned at first, so Windows may show a warning. The README will explain this.
+
+## Testing
+
+- Unit tests: scrubbing, transcript reading (partial lines, unknown types, truncation), subagent transcripts, note writing, superseded notes, project matching, import.
+- Integration tests run the real program against a temporary home folder and a fake `claude` command. They cover simultaneous hooks, a failed summary, re-running import and install followed by uninstall.
+- CI runs format, lint and tests on Windows, macOS and Linux.
+- The resource budget is measured on a real laptop before release.
+
+**Risk to settle first:** whether a detached process survives the end of a chat on Windows. The documentation does not say. If it does not, the summary runs at the next chat start, which already exists as the fallback.
+
+## Delivery
+
+| PR | Contents |
+|---|---|
+| 1 | Project skeleton, CI, detached-process test, database, scrubbing, transcript capture |
+| 2 | Search, note indexing, MCP server |
+| 3 | Summaries, note writing, start-of-chat context |
+| 4 | Install, uninstall, status, claude-mem import. **First usable version; run beside claude-mem** |
+| 5 | Installers, release builds, README, privacy check. **Repo becomes public** |
+| 6 | Browse, edit and delete commands |
+
+The repo is `Caezen/rusty-mem`, MIT licensed, private until PR 5. Before it becomes public, the full git history is checked for secrets and personal data. claude-mem is switched off only when the owner is satisfied after using both.
+
+## Left to the builder
+
+Database schema, module layout, exact scrubbing patterns, summary wording, crate choices beyond those named, and release tooling (cargo-dist is maintained and suits this).
