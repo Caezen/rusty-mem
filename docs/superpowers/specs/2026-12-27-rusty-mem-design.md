@@ -14,7 +14,7 @@ Rusty-Mem gives Claude Code a memory between chats: what was done, what was deci
 
 1. Nothing runs in the background between chats.
 2. Recent work, decisions and lessons are available at the start of each chat.
-3. Past chats can be searched from inside Claude Code.
+3. Past chats can be searched from inside Claude Code by meaning as well as by exact words.
 4. Shared memories are stored as Claude Code's own memory notes, so an existing way of syncing them keeps working.
 5. Existing claude-mem history can be imported without changing it.
 6. Someone with only Claude Code can install it with one command, and remove it cleanly.
@@ -22,8 +22,7 @@ Rusty-Mem gives Claude Code a memory between chats: what was done, what was deci
 
 ## Non-goals
 
-- Search by meaning (embeddings). It needs a model on each PC. It may be added later as an optional extra.
-- Local AI models.
+- Neural network or language models running on the PC. The search model is a lookup table, not a neural network.
 - A sync service, server, web page or dashboard.
 - Tools other than Claude Code.
 - Changing to-do lists. They are searchable only.
@@ -39,11 +38,12 @@ Checked before the first release, on an older Windows 10 laptop:
 | Item | Limit |
 |---|---|
 | Processes when no chat is open | 0 |
-| Search helper, per open chat | under 15 MB, no CPU when idle |
+| Search helper, per open chat | under 30 MB, no CPU when idle |
 | Hook run, 95th percentile | under 50 ms |
 | Search over 50,000 records | under 100 ms |
 | Summary runs at the same time | 1 per PC |
-| Program size | under 10 MB |
+| Program size, including the search model | under 20 MB |
+| Indexing 25,000 imported records | under 30 s, one core |
 
 A trial summary call with a tiny input took 2.6 s, 0.8 s of CPU and 176 MB at peak, then exited. A real chat will take longer, mostly waiting on the network.
 
@@ -81,6 +81,21 @@ The owner's priority is low load on the PC, not model cost, so B uses Sonnet by 
 |---|---|
 | Hook on every tool call | Starts a process hundreds of times per chat |
 | **Read Claude Code's transcript (chosen, call)** | One short run per reply; relies on the transcript format, so the reader must tolerate change |
+
+**How search works**
+
+Tested on 25,274 real notes. There were 60 searches, written by Sonnet to describe a known note in different words. The figure is how often that note was in the first ten results.
+
+| Approach | Found | Cost on the PC |
+|---|---|---|
+| Keywords only | 58% | None |
+| Keywords, with Claude adding rewordings | 75% | None |
+| Keywords and a lookup-table model | 72% | About 1 s of CPU to index everything |
+| **Keywords, lookup-table model and rewordings (chosen)** | **82%** | Same |
+
+A small neural model (bge-small) would have taken about 46 minutes to index the same notes. It was tested on only 450 notes, where combining it with keywords found 97%, against 95% for the lookup-table model with keywords.
+
+The test is small, and similar notes count as misses, so the figures compare approaches rather than predict real accuracy.
 
 **Existing tools.** This comparison is from their READMEs; neither was tested.
 - [Atlas](https://github.com/bloodfeast/atlas) is the closest: Rust, hooks, search, Markdown notes and a Windows download. It also includes a code index, output handling and a 35 MB embedding model.
@@ -163,9 +178,13 @@ At most 6,000 characters **(call)**, below Claude Code's 10,000 limit, for the c
 
 ### Search tools for Claude
 
-- `search`: words, with optional project, type and dates. Returns short results with IDs.
+- `search`: a question, up to three rewordings, and optional project, type and dates. Returns short results with IDs, so full text is loaded only when needed. The tool description tells Claude to supply the rewordings.
 - `get`: full text for chosen IDs, with neighbouring activity when asked. This replaces claude-mem's timeline.
 - `remember`: saves a decision or lesson as a note straight away.
+
+**Ranking.** Each wording is searched by keyword (FTS5) and by meaning. The result lists are merged by rank, then superseded notes are moved down. Recent items win only when results are otherwise close.
+
+**Meaning.** The model is `potion-base-8M` (MIT), stored in 8-bit form and built into the program, so there is nothing to download or run separately. The 8-bit form adds about 7.6 MB and also found 82% in the test. Each record's vector takes 256 bytes in the local database, about 6.5 MB for 25,000 records. Vectors are written as records are saved and compared directly, so no vector extension is needed. The model's version is stored, and records are re-indexed if it changes.
 
 Search covers the local database and the Markdown notes. Changed notes are re-indexed by modified time when a search runs. Extra note folders can be listed in the settings.
 
@@ -192,7 +211,7 @@ Imported items are searchable but are not turned into notes, which would flood t
 
 ## Testing
 
-- Unit tests: scrubbing, transcript reading (partial lines, unknown types, truncation), subagent transcripts, note writing, superseded notes, project matching, import.
+- Unit tests: scrubbing, transcript reading (partial lines, unknown types, truncation), subagent transcripts, note writing, superseded notes, project matching, import, and a search quality check on invented notes that fails if results get worse.
 - Integration tests run the real program against a temporary home folder and a fake `claude` command. They cover simultaneous hooks, a failed summary, re-running import and install followed by uninstall.
 - CI runs format, lint and tests on Windows, macOS and Linux.
 - The resource budget is measured on a real laptop before release.
@@ -204,7 +223,7 @@ Imported items are searchable but are not turned into notes, which would flood t
 | PR | Contents |
 |---|---|
 | 1 | Project skeleton, CI, detached-process test, database, scrubbing, transcript capture |
-| 2 | Search, note indexing, MCP server |
+| 2 | Keyword and meaning search, note indexing, MCP server |
 | 3 | Summaries, note writing, start-of-chat context |
 | 4 | Install, uninstall, status, claude-mem import. **First usable version; run beside claude-mem** |
 | 5 | Installers, release builds, README, privacy check. **Repo becomes public** |
