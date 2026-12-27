@@ -1,6 +1,6 @@
 # Rusty-Mem design
 
-Status: draft, awaiting approval. Date: 27 December 2026.
+Status: approved 27 December 2026. Date: 27 December 2026.
 
 Items marked **(call)** were chosen by the author of this document, not by the owner, and are open to correction.
 
