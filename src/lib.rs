@@ -2,5 +2,7 @@
 
 pub mod log;
 pub mod paths;
+pub mod project;
 pub mod scrub;
+pub mod store;
 pub mod transcript;
