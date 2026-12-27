@@ -3,3 +3,4 @@
 pub mod log;
 pub mod paths;
 pub mod scrub;
+pub mod transcript;
