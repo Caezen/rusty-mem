@@ -216,7 +216,7 @@ Imported items are searchable but are not turned into notes, which would flood t
 - CI runs format, lint and tests on Windows, macOS and Linux.
 - The resource budget is measured on a real laptop before release.
 
-**Risk to settle first:** whether a detached process survives the end of a chat on Windows. The documentation does not say. If it does not, the summary runs at the next chat start, which already exists as the fallback.
+**Detached process on Windows (tested 27 December 2026, Claude Code 2.1.358).** A process started from a `SessionEnd` hook, detached, in its own process group and breaking away from the job where allowed, outlived `claude -p`. In three runs it finished about 4 s after Claude Code had exited, and Claude Code did not wait for it. The hook's own input and output handles must not be passed on to the child, or the caller waits for it. Not tested: an interactive chat, or closing its terminal window. If the process does not survive there, the summary runs at the next chat start, which already exists as the fallback.
 
 ## Delivery
 
