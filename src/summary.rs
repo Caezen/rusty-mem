@@ -12,7 +12,7 @@ use rusqlite::{OptionalExtension, Transaction};
 
 use crate::claude::Failure;
 use crate::config::{self, Config};
-use crate::note_writer::{append_chat, machine, write_note};
+use crate::note_writer::{append_chat, machine, note_name, write_note};
 use crate::paths::{create_private_dir, private_file};
 use crate::project::{ProjectRef, folder_key, is_own_folder, memory_dir, notes_dir};
 use crate::scrub::scrub;
@@ -107,7 +107,6 @@ struct Run<'a> {
 struct Saved {
     id: i64,
     to: i64,
-    reply: Reply,
 }
 
 /// The project a chat's notes are for, and what the chat is called.
@@ -119,7 +118,10 @@ struct Target {
 impl Run<'_> {
     /// False if the chat was not worth a summary.
     fn summarise(&mut self, session: i64) -> Result<bool, Trouble> {
-        let target = self.target(session)?;
+        // The user may delete the chat at any point from here on.
+        let Some(target) = self.target(session).optional()? else {
+            return Ok(false);
+        };
         let saved = match self.unwritten(session)? {
             Some(saved) => saved,
             None => match self.ask(session, &target)? {
@@ -127,18 +129,32 @@ impl Run<'_> {
                 None => return Ok(false),
             },
         };
-        self.write_notes(&target, &saved)
-            .map_err(|e| Trouble::Folder(format!("notes not written: {e}")))?;
-        self.store.write(|tx| -> rusqlite::Result<()> {
+        // Under the write lock, and from the reply as it now is, so that nothing the user
+        // has deleted meanwhile is written back.
+        let (config, projects_dir) = (&self.config, self.projects_dir);
+        self.store.write(|tx| -> Result<bool, Trouble> {
+            let found: Option<String> = tx
+                .query_row(
+                    "SELECT reply FROM summaries WHERE id = ?1",
+                    [saved.id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(found) = found else {
+                return Ok(false);
+            };
+            let reply = read_saved(&found)
+                .ok_or_else(|| Trouble::Other("saved reply is damaged".into()))?;
+            write_notes(config, projects_dir, &target, &reply, saved.to)
+                .map_err(|e| Trouble::Folder(format!("notes not written: {e}")))?;
             tx.execute("UPDATE summaries SET written = 1 WHERE id = ?1", [saved.id])?;
             // A job queued for something newer stays.
             tx.execute(
                 "DELETE FROM jobs WHERE session_id = ?1 AND seen_to <= ?2",
                 (session, saved.to),
             )?;
-            Ok(())
-        })?;
-        Ok(true)
+            Ok(true)
+        })
     }
 
     /// Records what went wrong; false if the run should end.
@@ -184,37 +200,38 @@ impl Run<'_> {
         })
     }
 
-    fn unwritten(&self, session: i64) -> Result<Option<Saved>, Trouble> {
-        let found: Option<(i64, i64, String)> = self
-            .store
+    fn unwritten(&self, session: i64) -> rusqlite::Result<Option<Saved>> {
+        self.store
             .conn()
             .query_row(
-                "SELECT id, to_record, reply FROM summaries
+                "SELECT id, to_record FROM summaries
                  WHERE session_id = ?1 AND NOT written ORDER BY id LIMIT 1",
                 [session],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| {
+                    Ok(Saved {
+                        id: r.get(0)?,
+                        to: r.get(1)?,
+                    })
+                },
             )
-            .optional()?;
-        let Some((id, to, saved)) = found else {
-            return Ok(None);
-        };
-        let reply = serde_json::from_str(&saved)
-            .ok()
-            .and_then(|saved| reply::read(&saved))
-            .ok_or_else(|| Trouble::Other("saved reply is damaged".into()))?;
-        Ok(Some(Saved { id, to, reply }))
+            .optional()
     }
 
     /// Asks for a summary of what is new and saves it; `None` if there is too little.
     fn ask(&mut self, session: i64, target: &Target) -> Result<Option<Saved>, Trouble> {
         let conn = self.store.conn();
-        let (from, to): (i64, i64) = conn.query_row(
-            "SELECT coalesce(summarised_to, 0),
-                 (SELECT coalesce(max(id), 0) FROM records WHERE session_id = ?1)
-             FROM sessions WHERE id = ?1",
-            [session],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        let found: Option<(i64, i64)> = conn
+            .query_row(
+                "SELECT coalesce(summarised_to, 0),
+                     (SELECT coalesce(max(id), 0) FROM records WHERE session_id = ?1)
+                 FROM sessions WHERE id = ?1",
+                [session],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((from, to)) = found else {
+            return Ok(None);
+        };
         if !queue::worth(conn, session, from)? {
             self.store
                 .write(|tx| tx.execute("DELETE FROM jobs WHERE session_id = ?1", [session]))?;
@@ -248,37 +265,68 @@ impl Run<'_> {
         let id = self
             .store
             .write(|tx| save(tx, session, (from, to), &reply))?;
-        Ok(Some(Saved { id, to, reply }))
+        Ok(id.map(|id| Saved { id, to }))
     }
+}
 
-    fn write_notes(&self, target: &Target, saved: &Saved) -> io::Result<()> {
-        // With memory off, or no folder for the project, the summary stays in the database.
-        let Some(dir) = &notes_dir(self.projects_dir, &target.project)? else {
-            return Ok(());
-        };
-        let reply = &saved.reply;
-        let project = &target.project.name;
-        for (note, id) in &reply.notes {
-            match write_note(dir, project, note, &reply.at, id) {
-                // Written before the run was cut short, or since changed by hand.
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-                written => {
-                    written?;
-                }
+fn read_saved(saved: &str) -> Option<Reply> {
+    reply::read(&serde_json::from_str(saved).ok()?)
+}
+
+fn write_notes(
+    config: &Config,
+    projects_dir: &Path,
+    target: &Target,
+    reply: &Reply,
+    to: i64,
+) -> io::Result<()> {
+    // With memory off, or no folder for the project, the summary stays in the database.
+    let Some(dir) = &notes_dir(projects_dir, &target.project)? else {
+        return Ok(());
+    };
+    let project = &target.project.name;
+    for (note, id) in &reply.notes {
+        match write_note(dir, project, note, &reply.at, id) {
+            // Written before the run was cut short, or since changed by hand.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            written => {
+                written?;
             }
         }
-        let key = format!("{}:{}", target.session_id, saved.to);
-        append_chat(
-            dir,
-            project,
-            &machine(&self.config),
-            &reply.at,
-            &reply.title,
-            &reply.summary,
-            &key,
-        )?;
-        Ok(())
     }
+    let key = format!("{}:{to}", target.session_id);
+    append_chat(
+        dir,
+        project,
+        &machine(config),
+        &reply.at,
+        &reply.title,
+        &reply.summary,
+        &key,
+    )?;
+    Ok(())
+}
+
+/// Takes a deleted note out of the saved replies, which hold its text.
+pub(crate) fn forget_note(tx: &Transaction, name: &str) -> rusqlite::Result<()> {
+    let saved = tx
+        .prepare("SELECT id, reply FROM summaries")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+    for (id, saved) in saved {
+        let Some(mut reply) = read_saved(&saved) else {
+            continue;
+        };
+        let before = reply.notes.len();
+        reply.notes.retain(|(note, id)| note_name(note, id) != name);
+        if reply.notes.len() < before {
+            tx.execute(
+                "UPDATE summaries SET reply = ?2 WHERE id = ?1",
+                (id, reply.saved()),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Saves a reply and marks the chat summarised that far, in the one transaction.
@@ -287,7 +335,18 @@ fn save(
     session: i64,
     (from, to): (i64, i64),
     reply: &Reply,
-) -> rusqlite::Result<i64> {
+) -> rusqlite::Result<Option<i64>> {
+    // Deleted while the model was answering.
+    let project: Option<i64> = tx
+        .query_row(
+            "SELECT project_id FROM sessions WHERE id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(project) = project else {
+        return Ok(None);
+    };
     let body = reply.summary.join("\n");
     tx.execute(
         "INSERT INTO summaries(session_id, from_record, to_record, title, body, at, reply)
@@ -307,11 +366,6 @@ fn save(
         "UPDATE sessions SET summarised_to = ?2 WHERE id = ?1",
         (session, to),
     )?;
-    let project = tx.query_row(
-        "SELECT project_id FROM sessions WHERE id = ?1",
-        [session],
-        |r| r.get(0),
-    )?;
     index::add(
         tx,
         "summary",
@@ -324,5 +378,5 @@ fn save(
         &body,
         Some(&index::with_title(&reply.title, &body)),
     )?;
-    Ok(id)
+    Ok(Some(id))
 }

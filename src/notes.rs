@@ -360,7 +360,7 @@ fn read(path: &Path) -> Option<Note> {
     Some(parse(&stem, &scrub(&text)))
 }
 
-fn forget(tx: &Transaction, path: &str) -> rusqlite::Result<()> {
+pub(crate) fn forget(tx: &Transaction, path: &str) -> rusqlite::Result<()> {
     let id: Option<i64> = tx
         .query_row("SELECT id FROM notes WHERE path = ?1", [path], |r| r.get(0))
         .optional()?;
@@ -448,7 +448,7 @@ fn save(tx: &Transaction, folder: &Folder, file: &File, note: &Note) -> rusqlite
 }
 
 /// Marks each note that another of its project's notes says it replaces.
-fn mark_superseded(tx: &Transaction) -> rusqlite::Result<()> {
+pub(crate) fn mark_superseded(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE docs SET superseded = EXISTS(
              SELECT 1 FROM notes old JOIN notes new

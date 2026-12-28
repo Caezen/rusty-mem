@@ -10,6 +10,7 @@ use rusqlite::{Connection, OpenFlags, Row, Transaction};
 
 use crate::index;
 use crate::scrub::scrub;
+use crate::store::deleted::{IMPORT, fnv, import_key, is_deleted};
 use crate::store::{Store, projects_called};
 
 mod words;
@@ -100,6 +101,7 @@ struct Tally {
     imported: usize,
     there: usize,
     skipped: usize,
+    deleted: usize,
 }
 
 /// Imports `file` into the database in `data_dir`, printing progress and a report.
@@ -155,6 +157,9 @@ pub fn claude_mem(file: &Path, data_dir: &Path) -> Result<(), Box<dyn Error>> {
             "{label}: {} read, {} imported, {} already there, {} skipped",
             tally.read, tally.imported, tally.there, tally.skipped
         );
+        if tally.deleted > 0 {
+            println!("    {} deleted earlier and left out", tally.deleted);
+        }
     }
     println!("Nothing in claude-mem was changed.");
     Ok(())
@@ -247,13 +252,6 @@ fn old(row: &Row, table: &Table) -> rusqlite::Result<Old> {
     })
 }
 
-/// FNV-1a: the standard hasher may change between versions of Rust.
-fn fnv(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
 /// Stores one batch in one transaction.
 fn save(
     store: &mut Store,
@@ -267,6 +265,10 @@ fn save(
         // Looked for before the work of scrubbing.
         if has(store.conn(), table.source, &old.key)? {
             tally.there += 1;
+            continue;
+        }
+        if was_deleted(store.conn(), table.source, &old.key)? {
+            tally.deleted += 1;
             continue;
         }
         let Some(words) = words(&old.fields) else {
@@ -302,7 +304,11 @@ fn has(conn: &Connection, source: &str, key: &str) -> rusqlite::Result<bool> {
     .query_row((ORIGIN, source, key), |r| r.get(0))
 }
 
-/// Stores and indexes an item; false if it was there already.
+fn was_deleted(conn: &Connection, source: &str, key: &str) -> rusqlite::Result<bool> {
+    is_deleted(conn, IMPORT, &import_key(ORIGIN, source, key))
+}
+
+/// Stores and indexes an item; false if it was there already, or has been deleted.
 fn insert(
     tx: &Transaction,
     source: &str,
@@ -310,7 +316,7 @@ fn insert(
     projects: &mut HashMap<String, i64>,
 ) -> rusqlite::Result<bool> {
     // Two rows of one batch may be the same one.
-    if has(tx, source, &item.key)? {
+    if has(tx, source, &item.key)? || was_deleted(tx, source, &item.key)? {
         return Ok(false);
     }
     let project = match projects.get(&item.project.to_lowercase()) {

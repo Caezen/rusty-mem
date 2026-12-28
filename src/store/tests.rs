@@ -265,3 +265,17 @@ fn vectors_follow_their_item_and_ids_are_never_reused() {
     let third = add(&mut store, 3, "the puffin", true);
     assert!(third > second && second > first, "{first} {second} {third}");
 }
+
+#[test]
+fn a_deleted_row_does_not_give_its_id_to_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    assert!(add(&mut store, &record("a:0", "2026-01-02")));
+    let first: i64 = one(&mut store, "SELECT max(id) FROM records");
+    store
+        .write(|tx| tx.execute("DELETE FROM records", []))
+        .unwrap();
+    assert!(add(&mut store, &record("b:0", "2026-01-03")));
+    assert!(one::<i64>(&mut store, "SELECT max(id) FROM records") > first);
+    assert_eq!(one::<i64>(&mut store, "PRAGMA secure_delete"), 1);
+}

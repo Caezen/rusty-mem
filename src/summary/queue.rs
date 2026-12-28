@@ -208,6 +208,9 @@ pub(super) fn refused(store: &mut Store, folder: &str, session: i64) -> rusqlite
             (session, answers),
             |r| r.get(0),
         )
+        // The chat may have been deleted while it was being summarised.
+        .optional()
+        .map(|refused| refused.unwrap_or(false))
     })
 }
 

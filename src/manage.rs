@@ -1,5 +1,5 @@
-//! The commands that look after what is remembered: `list`, `show` and `edit`. Only the
-//! user runs them; none is offered to Claude.
+//! The commands that look after what is remembered: `list`, `show`, `edit` and `delete`.
+//! Only the user runs them; none is offered to Claude.
 
 use std::env;
 use std::error::Error;
@@ -18,6 +18,10 @@ use crate::scrub::scrub;
 use crate::search::{self, Query};
 use crate::store::Store;
 use crate::{config, notes};
+
+mod delete;
+mod plan;
+pub use delete::{Target, delete};
 
 /// The most items `show` puts on either side of one.
 const MAX_AROUND: usize = 50;
@@ -174,31 +178,31 @@ pub fn edit(data_dir: &Path, id: i64) -> Outcome {
         &mut private_file().create_new(true).write(true).open(&copy)?,
         &original,
     )?;
-    let edited = run_editor(&copy).and_then(|()| Ok(fs::read_to_string(&copy)?));
-    let edited = match edited {
-        Ok(edited) if edited.as_bytes() != original => edited,
-        Ok(_) => {
-            let _ = fs::remove_dir_all(&work);
-            println!("Nothing was changed.");
-            return Ok(true);
-        }
-        Err(e) => {
-            return Err(format!(
-                "{e}; the note is unchanged, the copy is kept in {}",
-                copy.display()
-            )
-            .into());
-        }
-    };
-    if fs::read(&path).ok().as_ref() != Some(&original) {
-        return Err(format!(
-            "The note changed on disk while it was open, so it was not saved. Your copy is \
-             kept in {}",
-            copy.display()
-        )
-        .into());
+    let ran = run_editor(&copy);
+    let edited = fs::read_to_string(&copy);
+    if edited
+        .as_ref()
+        .is_ok_and(|text| text.as_bytes() == original)
+    {
+        let _ = fs::remove_dir_all(&work);
+        ran?;
+        println!("Nothing was changed.");
+        return Ok(true);
     }
-    let text = scrub(&edited);
+    // Scrubbed at once: the copy stays if the note cannot be saved.
+    let text = edited.map(|edited| scrub(&edited));
+    if let Ok(text) = &text {
+        fs::write(&copy, text)?;
+    }
+    let kept = |why: String| format!("{why} Your copy is kept in {}", copy.display());
+    if let Err(e) = ran {
+        return Err(kept(format!("{e}; the note is unchanged.")).into());
+    }
+    let text = text.map_err(|e| kept(format!("The edited copy cannot be read: {e}.")))?;
+    if fs::read(&path).ok().as_ref() != Some(&original) {
+        let why = "The note changed on disk while it was open, so it was not saved.";
+        return Err(kept(why.to_string()).into());
+    }
     let stem = path
         .file_stem()
         .unwrap_or_default()

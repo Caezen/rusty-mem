@@ -16,6 +16,8 @@ const USAGE: &str = "usage: rusty-mem hook <event>
                  [--until <date>] [--limit <n>] [--json]
        rusty-mem show <id>... [--around <n>] [--json]
        rusty-mem edit <id>
+       rusty-mem delete <id>... | --chat <session or record id> | --project <name>
+                 [--yes] [--dry-run]
        rusty-mem mcp
        rusty-mem summarise [--retry] [--projects <folder>]
        rusty-mem install [--model <name|none>] [--dry-run]
@@ -36,6 +38,7 @@ fn main() -> ExitCode {
         Some("list") => return run_list(&args[1..]),
         Some("show") => return run_show(&args[1..]),
         Some("edit") => return run_edit(&args[1..]),
+        Some("delete") => return run_delete(&args[1..]),
         Some("mcp") => return run_mcp(),
         Some("summarise") => return run_summarise(&args[1..]),
         Some("install") => return run_install(&args[1..]),
@@ -261,6 +264,37 @@ fn run_edit(args: &[String]) -> ExitCode {
             Ok(id) => managed(|dir| manage::edit(dir, id)),
             Err(_) => usage(),
         },
+        _ => usage(),
+    }
+}
+
+fn run_delete(args: &[String]) -> ExitCode {
+    let (mut ids, mut named, mut yes, mut dry_run) = (Vec::new(), Vec::new(), false, false);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--yes" => yes = true,
+            "--dry-run" => dry_run = true,
+            "--chat" => match args.next() {
+                Some(chat) => named.push(manage::Target::Chat(chat.clone())),
+                None => return usage(),
+            },
+            "--project" => match args.next() {
+                Some(name) => named.push(manage::Target::Project(name.clone())),
+                None => return usage(),
+            },
+            id => match id.parse() {
+                Ok(id) => ids.push(id),
+                Err(_) => return usage(),
+            },
+        }
+    }
+    if !ids.is_empty() {
+        named.push(manage::Target::Ids(ids));
+    }
+    // One kind of thing at a time.
+    match &named[..] {
+        [target] => managed(|dir| manage::delete(dir, target, yes, dry_run)),
         _ => usage(),
     }
 }

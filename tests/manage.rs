@@ -250,12 +250,10 @@ fn edit_does_not_follow_a_link() {
 fn edit_detects_a_change() {
     let home = home();
     let file = home.memory().join(NOTE);
-    let out = edit_note(
-        &home,
-        "semicolons.",
-        "gulls.",
-        &[("FAKE_EDITOR_ALSO", &file)],
-    );
+    let key = secret("kept");
+    let to = format!("gulls. api_key={key}");
+    let envs: [(&str, &Path); 1] = [("FAKE_EDITOR_ALSO", &file)];
+    let out = edit_note(&home, "semicolons.", &to, &envs);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let now = note(&home);
     assert!(now.ends_with("synced\n") && !now.contains("gulls"), "{now}");
@@ -263,7 +261,7 @@ fn edit_detects_a_change() {
     let message = said(&out);
     let kept = message.split("kept in ").nth(1).expect("where it is kept");
     let kept = fs::read_to_string(kept.trim()).unwrap();
-    assert!(kept.contains("gulls."), "{kept}");
+    assert!(kept.contains("gulls.") && !kept.contains(&key), "{kept}");
 }
 
 #[test]

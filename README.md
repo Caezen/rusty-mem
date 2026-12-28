@@ -117,6 +117,43 @@ The search model is described in [assets/README.md](assets/README.md).
 
 The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-27-rusty-mem-design.md).
 
+## Looking after memories
+
+```
+rusty-mem list [--project <name>] [--kind <kind>] [--since <date>] [--until <date>]
+          [--limit <n>] [--json]
+rusty-mem show <id>... [--around <n>] [--json]
+rusty-mem edit <id>
+rusty-mem delete <id>... | --chat <session or record id> | --project <name>
+          [--yes] [--dry-run]
+```
+
+The IDs are those `search` and `list` print. These commands are for you; Claude is not offered
+them. They only ever change files Rusty-Mem wrote, in a memory folder. `MEMORY.md`, `todo.md`
+and notes without `source: rusty-mem` are shown but never changed.
+
+`edit` opens a copy of a decision or lesson in `VISUAL`, `EDITOR`, or Notepad (`vi` elsewhere);
+put quotes around a path with spaces if arguments follow it. An editor that returns at once
+needs its waiting option, such as `code --wait`. Secrets are removed from what you save. If the
+note changed meanwhile, say by sync, it is not overwritten and your copy is kept. If you break
+the header, the note as it was is kept beside it as `<name>.md.original`.
+
+`delete` shows what will go and asks first; `--yes` skips the question and is needed where
+there is no terminal, and `--dry-run` only shows.
+
+- An ID is a record, a summary (with its entry in the chat file), an imported item or a
+  Rusty-Mem note (the file is removed).
+- `--chat` is everything from one chat, including what is said in it later. Decisions and
+  lessons noted in it are kept; delete those by their IDs.
+- `--project` is everything the database holds for a project. Its Markdown notes are listed,
+  not deleted.
+
+What is deleted stays deleted when transcripts are read again or claude-mem is imported again.
+The list kept for this holds IDs and hashes, not text. The text is overwritten in Rusty-Mem's
+database. It is still in Claude Code's own transcripts, and may be in a summary or note made
+from it, in synced copies of a note and in git history. `uninstall --delete-data` removes the
+list with the rest of the data, so a later import would bring imported items back.
+
 ## Licence
 
 [MIT](LICENSE)
