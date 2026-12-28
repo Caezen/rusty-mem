@@ -98,6 +98,13 @@ pub fn identify_in(projects_dir: &Path, cwd: &Path) -> ProjectRef {
     identify(&own.join("session.jsonl"), cwd)
 }
 
+/// Whether `dir` is the memory folder of the project with this key, rather than one that
+/// several projects share.
+pub fn is_own_folder(dir: &Path, key: &str) -> bool {
+    let resolved = |path: &Path| norm(&fs::canonicalize(path).unwrap_or(path.to_path_buf()));
+    resolved(dir) == resolved(Path::new(key))
+}
+
 /// Where a project's notes are written; `None` if Claude Code keeps no memory for it.
 /// Links are followed, never replaced.
 pub fn notes_dir(projects_dir: &Path, p: &ProjectRef) -> Option<PathBuf> {

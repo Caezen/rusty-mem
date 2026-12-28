@@ -119,7 +119,7 @@ fn tools() -> Value {
                         "description": "Up to three other ways of saying it, in likely terms."},
                     "project": text("Only this project, by its name. Leave out to search all."),
                     "kind": {"type": "string", "enum": ["prompt", "reply", "file_change",
-                        "command", "decision", "lesson", "chats", "note"]},
+                        "command", "decision", "lesson", "chats", "note", "summary"]},
                     "since": text("Earliest date, YYYY-MM-DD."),
                     "until": text("Latest date, YYYY-MM-DD."),
                     "limit": {"type": "integer", "minimum": 1, "maximum": 50,

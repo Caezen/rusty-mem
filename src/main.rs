@@ -6,12 +6,13 @@ use std::slice;
 
 use rusty_mem::search::{self, Query};
 use rusty_mem::store::Store;
-use rusty_mem::{hook, log, mcp, notes, paths, scrub};
+use rusty_mem::{hook, log, mcp, notes, paths, scrub, summary};
 
 const USAGE: &str = "usage: rusty-mem hook <event>
        rusty-mem search <words> [--also <words>]... [--project <name>] [--kind <kind>]
                  [--since <date>] [--until <date>] [--limit <n>] [--json]
        rusty-mem mcp
+       rusty-mem summarise [--projects <folder>]
        rusty-mem --version";
 
 fn main() -> ExitCode {
@@ -24,6 +25,7 @@ fn main() -> ExitCode {
         Some("hook") => run_hook(args.get(1).map_or("", String::as_str)),
         Some("search") => return run_search(&args[1..]),
         Some("mcp") => return run_mcp(),
+        Some("summarise") => return run_summarise(&args[1..]),
         _ => return usage(),
     }
     ExitCode::SUCCESS
@@ -44,6 +46,31 @@ fn run_mcp() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("rusty-mem: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Summarises the chats that are due. Hooks start this on its own, with no window.
+fn run_summarise(args: &[String]) -> ExitCode {
+    let projects = match args {
+        [] => paths::projects_dir(),
+        [flag, folder] if flag == "--projects" => Some(folder.into()),
+        _ => return usage(),
+    };
+    let (Some(dir), Some(projects)) = (paths::data_dir(), projects) else {
+        eprintln!("rusty-mem: no data folder");
+        return ExitCode::FAILURE;
+    };
+    match summary::run(&dir, &projects) {
+        Ok(count) => {
+            println!("Summarised {count}.");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            let problem = scrub::scrub(&format!("summarise: {e}"));
+            log::write(&dir, &problem);
+            eprintln!("rusty-mem: {problem}");
             ExitCode::FAILURE
         }
     }

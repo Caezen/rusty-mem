@@ -15,7 +15,7 @@ use crate::paths::private_file;
 use crate::project::{ProjectRef, norm};
 use crate::transcript::{Kind, Record};
 
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 const BUSY: Duration = Duration::from_secs(5);
 
 const SCHEMA: &str = "
@@ -54,6 +54,22 @@ CREATE TABLE notes(
 PRAGMA user_version = 2;
 ";
 
+/// Version 3 adds summaries and the queue of chats waiting for one.
+const SUMMARY_SCHEMA: &str = "
+-- `session_id` is `sessions.id`. `seen_to` is the newest record there was when queued.
+CREATE TABLE jobs(
+    session_id INTEGER PRIMARY KEY, queued_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0, not_before INTEGER NOT NULL, last_error TEXT,
+    seen_to INTEGER NOT NULL);
+-- `reply` is what the notes are written from; `written` says that they have been.
+CREATE TABLE summaries(
+    id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL, from_record INTEGER NOT NULL,
+    to_record INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, at TEXT NOT NULL,
+    reply TEXT NOT NULL, written INTEGER NOT NULL DEFAULT 0);
+ALTER TABLE sessions ADD COLUMN summarised_to INTEGER;
+PRAGMA user_version = 3;
+";
+
 pub struct Store {
     conn: Connection,
     file: PathBuf,
@@ -87,6 +103,9 @@ impl Store {
                 }
                 if found < 2 {
                     add_search(tx)?;
+                }
+                if found < 3 {
+                    tx.execute_batch(SUMMARY_SCHEMA)?;
                 }
                 Ok(())
             })?;
