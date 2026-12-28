@@ -6,8 +6,11 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior};
 
+use crate::paths::create_private_dir;
+#[cfg(unix)]
+use crate::paths::private_file;
 use crate::project::{ProjectRef, norm};
-use crate::transcript::Record;
+use crate::transcript::{Kind, Record};
 
 const VERSION: i64 = 1;
 const BUSY: Duration = Duration::from_secs(5);
@@ -39,8 +42,12 @@ impl Store {
     /// version is refused and left as it is.
     pub fn open(dir: &Path) -> rusqlite::Result<Store> {
         // If the folder cannot be made, opening the database fails and says so.
-        let _ = std::fs::create_dir_all(dir);
-        let conn = Connection::open(dir.join("rusty-mem.db"))?;
+        let _ = create_private_dir(dir);
+        let file = dir.join("rusty-mem.db");
+        // SQLite gives its -wal and -shm files the same permissions as the database.
+        #[cfg(unix)]
+        make_private(&file);
+        let conn = Connection::open(file)?;
         conn.busy_timeout(BUSY)?;
         let mut store = Store { conn };
         let version = store.version()?;
@@ -50,7 +57,7 @@ impl Store {
         store.use_wal()?;
         store.conn.pragma_update(None, "synchronous", "NORMAL")?;
         if version < VERSION {
-            store.write(|tx| {
+            store.write(|tx| -> rusqlite::Result<()> {
                 // Another hook may have created it while this one waited for the lock.
                 let found: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
                 if found == 0 {
@@ -83,16 +90,26 @@ impl Store {
     }
 
     /// Runs `f` in a `BEGIN IMMEDIATE` transaction and commits if it succeeds.
-    pub fn write<T>(
+    pub fn write<T, E: From<rusqlite::Error>>(
         &mut self,
-        f: impl FnOnce(&Transaction) -> rusqlite::Result<T>,
-    ) -> rusqlite::Result<T> {
+        f: impl FnOnce(&Transaction) -> Result<T, E>,
+    ) -> Result<T, E> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let out = f(&tx)?;
         tx.commit()?;
         Ok(out)
+    }
+}
+
+#[cfg(unix)]
+fn make_private(file: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    // A failure here shows up when SQLite opens the file.
+    if let Ok(file) = private_file().create(true).append(true).open(file) {
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
     }
 }
 
@@ -108,7 +125,8 @@ fn newer(version: i64) -> rusqlite::Error {
 /// The project's ID, matched by key, then by root folder so that the ID survives a memory
 /// folder being linked later.
 pub fn project_id(tx: &Transaction, p: &ProjectRef) -> rusqlite::Result<i64> {
-    let root = norm(&p.root);
+    // A root that is not this chat's own says nothing about which project it is.
+    let root = p.own_root.then(|| norm(&p.root));
     let by_key = tx
         .query_row("SELECT id FROM projects WHERE key = ?1", [&p.key], |r| {
             r.get(0)
@@ -117,14 +135,17 @@ pub fn project_id(tx: &Transaction, p: &ProjectRef) -> rusqlite::Result<i64> {
     let found: Option<i64> = match by_key {
         Some(id) => Some(id),
         None => {
-            let by_root = tx
-                .query_row(
-                    "SELECT project_id FROM project_aliases
-                     WHERE kind = 'path' AND value = ?1 ORDER BY project_id LIMIT 1",
-                    [&root],
-                    |r| r.get(0),
-                )
-                .optional()?;
+            let by_root = match &root {
+                Some(root) => tx
+                    .query_row(
+                        "SELECT project_id FROM project_aliases
+                         WHERE kind = 'path' AND value = ?1 ORDER BY project_id LIMIT 1",
+                        [root],
+                        |r| r.get(0),
+                    )
+                    .optional()?,
+                None => None,
+            };
             if let Some(id) = by_root {
                 tx.execute("UPDATE projects SET key = ?1 WHERE id = ?2", (&p.key, id))?;
             }
@@ -144,8 +165,10 @@ pub fn project_id(tx: &Transaction, p: &ProjectRef) -> rusqlite::Result<i64> {
     let mut alias = tx.prepare(
         "INSERT OR IGNORE INTO project_aliases(project_id, kind, value) VALUES (?1, ?2, ?3)",
     )?;
-    alias.execute((id, "path", &root))?;
-    alias.execute((id, "folder", &p.name))?;
+    if let Some(root) = &root {
+        alias.execute((id, "path", root))?;
+        alias.execute((id, "folder", &p.name))?;
+    }
     Ok(id)
 }
 
@@ -167,8 +190,43 @@ pub fn session_row(
     )
 }
 
+/// How close in time a queued prompt and a user line with the same words are one prompt.
+const SAME_PROMPT_SECONDS: i64 = 30;
+
+/// The row of a chat already seen.
+pub fn find_session(tx: &Transaction, session_id: &str) -> rusqlite::Result<Option<i64>> {
+    let mut statement = tx.prepare_cached("SELECT id FROM sessions WHERE session_id = ?1")?;
+    statement.query_row([session_id], |r| r.get(0)).optional()
+}
+
+/// True if this prompt is already stored as the other kind of transcript line.
+fn prompt_twin(tx: &Transaction, session: i64, r: &Record) -> rusqlite::Result<bool> {
+    if r.kind != Kind::Prompt {
+        return Ok(false);
+    }
+    let mut statement = tx.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM records
+             WHERE session_id = ?1 AND kind = 'prompt' AND text = ?2
+               AND (uid LIKE '%:q') != ?3
+               AND abs(julianday(at) - julianday(?4)) * 86400 <= ?5)",
+    )?;
+    statement.query_row(
+        (
+            session,
+            &r.text,
+            r.uid.ends_with(":q"),
+            &r.at,
+            SAME_PROMPT_SECONDS,
+        ),
+        |row| row.get(0),
+    )
+}
+
 /// Stores a record; false if it was already there.
 pub fn insert(tx: &Transaction, session: i64, r: &Record) -> rusqlite::Result<bool> {
+    if prompt_twin(tx, session, r)? {
+        return Ok(false);
+    }
     let mut statement = tx.prepare_cached(
         "INSERT OR IGNORE INTO records(session_id, uid, agent_id, kind, text, tool, path, at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -196,8 +254,7 @@ pub fn insert(tx: &Transaction, session: i64, r: &Record) -> rusqlite::Result<bo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::{identify, norm, tests::link_dir};
-    use crate::transcript::Kind;
+    use crate::project::{folder_name, identify, norm, tests::link_dir};
 
     fn record(uid: &str, at: &str) -> Record {
         Record {
@@ -216,6 +273,7 @@ mod tests {
             key: key.to_string(),
             name: "demo".to_string(),
             root: root.into(),
+            own_root: true,
         }
     }
 
@@ -285,11 +343,41 @@ mod tests {
         assert_eq!(one::<String>(&mut store, span), "2026-01-01 2026-01-02");
     }
 
+    fn prompt(uid: &str, at: &str) -> Record {
+        record(uid, &format!("2026-01-02T03:{at}Z"))
+    }
+
+    #[test]
+    fn a_queued_prompt_and_its_user_line_are_stored_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        assert!(add(&mut store, &prompt("a:0:q", "00:00.000")));
+        assert!(!add(&mut store, &prompt("b:0", "00:05.000")));
+        assert!(add(&mut store, &prompt("c:0", "09:00.000")));
+        assert!(!add(&mut store, &prompt("d:0:q", "09:01.000")));
+        // Typing the same words twice is two prompts, either way of typing them.
+        assert!(add(&mut store, &prompt("e:0", "09:02.000")));
+        assert!(add(&mut store, &prompt("f:0:q", "20:00.000")));
+        assert!(add(&mut store, &prompt("g:0:q", "20:01.000")));
+    }
+
+    #[test]
+    fn a_failed_write_is_rolled_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let outcome: rusqlite::Result<()> = store.write(|tx| {
+            tx.execute("INSERT INTO meta(key, value) VALUES ('a', 'b')", [])?;
+            Err(rusqlite::Error::QueryReturnedNoRows)
+        });
+        assert!(outcome.is_err());
+        assert_eq!(one::<i64>(&mut store, "SELECT count(*) FROM meta"), 0);
+    }
+
     #[test]
     fn linking_later_keeps_the_id() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("work");
-        let folder = home.path().join("projects/p");
+        let folder = home.path().join("projects").join(folder_name(&root));
         let shared = home.path().join("shared");
         for dir in [&root, &folder, &shared] {
             std::fs::create_dir_all(dir).unwrap();

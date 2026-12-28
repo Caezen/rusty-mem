@@ -1,9 +1,11 @@
 //! A size-capped local log. Hooks print nothing, so this is where errors go.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::paths::{create_private_dir, private_file};
 
 const FILE: &str = "rusty-mem.log";
 const CAP: u64 = 256 * 1024;
@@ -17,8 +19,8 @@ pub fn write(dir: &Path, msg: &str) {
     let path = dir.join(FILE);
     let len = fs::metadata(&path).map_or(0, |m| m.len());
     let restart = len + line.len() as u64 > CAP;
-    let _ = fs::create_dir_all(dir);
-    let file = OpenOptions::new()
+    let _ = create_private_dir(dir);
+    let file = private_file()
         .create(true)
         .write(true)
         .append(!restart)

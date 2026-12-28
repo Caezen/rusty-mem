@@ -10,6 +10,8 @@ use crate::scrub::{is_secret_path, scrub};
 
 const MESSAGE_LIMIT: usize = 8000;
 const COMMAND_LIMIT: usize = 300;
+/// Longer text is cut before scrubbing, so that no line can hold the write lock for long.
+const SCRUB_LIMIT: usize = 64 * 1024;
 
 /// Text Claude Code writes into user lines that the person did not type.
 const HARNESS_PREFIXES: [&str; 5] = [
@@ -63,6 +65,7 @@ pub fn parse_line(line: &[u8]) -> Vec<Record> {
         return Vec::new();
     };
     let user = match value["type"].as_str() {
+        Some("attachment") => return queued_prompt(&value),
         Some("user") => true,
         Some("assistant") => false,
         _ => return Vec::new(),
@@ -113,6 +116,44 @@ pub fn parse_line(line: &[u8]) -> Vec<Record> {
                 Some(record(i, kind, text, Some(name.to_string()), path))
             }
             _ => None,
+        })
+        .collect()
+}
+
+/// A prompt typed while Claude was working is an attachment, not a user line. Its `uid`
+/// ends in `:q`, which is how the store knows it from a user line saying the same.
+fn queued_prompt(value: &Value) -> Vec<Record> {
+    let attachment = &value["attachment"];
+    let wanted = attachment["type"] == "queued_command"
+        && attachment["commandMode"] == "prompt"
+        && attachment["origin"]["kind"] == "human"
+        && is_typed_by_the_person(value);
+    let (true, Some(uuid)) = (wanted, value["uuid"].as_str()) else {
+        return Vec::new();
+    };
+    let id = attachment["source_uuid"].as_str().unwrap_or(uuid);
+    let prompt = &attachment["prompt"];
+    let texts: Vec<(usize, &str)> = match prompt.as_array() {
+        Some(blocks) => blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, block)| block["type"] == "text")
+            .filter_map(|(i, block)| Some((i, block["text"].as_str()?)))
+            .collect(),
+        None => prompt.as_str().map(|text| (0, text)).into_iter().collect(),
+    };
+    texts
+        .into_iter()
+        .filter_map(|(i, text)| {
+            Some(Record {
+                uid: format!("{id}:{i}:q"),
+                agent_id: None,
+                kind: Kind::Prompt,
+                text: prompt_text(text)?,
+                tool: None,
+                path: None,
+                at: value["timestamp"].as_str().unwrap_or_default().to_string(),
+            })
         })
         .collect()
 }
@@ -168,246 +209,32 @@ fn clean_path(path: &str) -> String {
 
 /// Scrubs, then shortens to `limit` characters: a secret cut in half would escape scrubbing.
 fn clean(text: &str, limit: usize) -> String {
-    let mut text = scrub(text);
-    if text.chars().nth(limit).is_some() {
-        let end = text.char_indices().nth(limit - 1).map_or(0, |(i, _)| i);
-        text.truncate(end);
-        text.push('…');
+    let kept = bounded(text);
+    let mut out = scrub(kept);
+    if kept.len() < text.len() || out.chars().nth(limit).is_some() {
+        if let Some((end, _)) = out.char_indices().nth(limit - 1) {
+            out.truncate(end);
+        }
+        out.push('…');
     }
-    text
+    out
+}
+
+/// At most `SCRUB_LIMIT` bytes, ending at a space where one is near, so that the cut does
+/// not leave part of a secret behind.
+fn bounded(text: &str) -> &str {
+    if text.len() <= SCRUB_LIMIT {
+        return text;
+    }
+    let mut end = SCRUB_LIMIT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    match text[..end].rfind(char::is_whitespace) {
+        Some(space) if end - space <= 4096 => &text[..space],
+        _ => &text[..end],
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::{Value, json};
-
-    fn line(kind: &str, content: Value) -> Value {
-        json!({"type": kind, "uuid": "u1", "timestamp": "2026-01-02T03:04:05Z",
-               "message": {"content": content}})
-    }
-
-    fn parse(v: &Value) -> Vec<Record> {
-        parse_line(v.to_string().as_bytes())
-    }
-
-    fn texts(v: &Value) -> Vec<String> {
-        parse(v).into_iter().map(|r| r.text).collect()
-    }
-
-    fn tool(name: &str, input: Value) -> Record {
-        let v = line(
-            "assistant",
-            json!([{"type": "tool_use", "name": name, "input": input}]),
-        );
-        parse(&v).pop().expect("one record")
-    }
-
-    #[test]
-    fn prompt_from_a_string_or_blocks() {
-        let r = parse(&line("user", json!("add a button"))).pop().unwrap();
-        assert_eq!((r.uid.as_str(), r.kind), ("u1:0", Kind::Prompt));
-        assert_eq!(r.text, "add a button");
-        assert_eq!(r.at, "2026-01-02T03:04:05Z");
-        assert_eq!(r.agent_id, None);
-
-        let blocks = json!([{"type": "image"}, {"type": "text", "text": "what is this"}]);
-        let r = parse(&line("user", blocks)).pop().unwrap();
-        assert_eq!((r.uid.as_str(), r.text.as_str()), ("u1:1", "what is this"));
-    }
-
-    #[test]
-    fn meta_sidechain_and_summary_lines_are_not_prompts() {
-        for flag in ["isMeta", "isSidechain", "isCompactSummary"] {
-            let mut v = line("user", json!("hello"));
-            v[flag] = json!(true);
-            assert!(parse(&v).is_empty(), "{flag}");
-        }
-    }
-
-    #[test]
-    fn only_human_origin_is_a_prompt() {
-        let mut v = line("user", json!("hello"));
-        v["origin"] = json!({"kind": "human"});
-        assert_eq!(texts(&v), ["hello"]);
-        v["origin"] = json!({"kind": "peer"});
-        assert!(parse(&v).is_empty());
-    }
-
-    #[test]
-    fn system_reminders_are_removed_from_prompts() {
-        let v = line(
-            "user",
-            json!(
-                "<system-reminder>\nnoise\n</system-reminder>\nfix it<system-reminder>x</system-reminder>"
-            ),
-        );
-        assert_eq!(texts(&v), ["fix it"]);
-        let only = line("user", json!("<system-reminder>x</system-reminder>"));
-        assert!(parse(&only).is_empty());
-    }
-
-    #[test]
-    fn harness_text_is_not_a_prompt() {
-        for text in [
-            "<command-name>/x</command-name>",
-            "<command-message>x</command-message>",
-            "<local-command-stdout>x</local-command-stdout>",
-            "<task-notification>x</task-notification>",
-            "<bash-input>x</bash-input>",
-            "   ",
-        ] {
-            assert!(parse(&line("user", json!(text))).is_empty(), "{text}");
-        }
-        let pasted = "<pasted_content id=\"1\">log</pasted_content>";
-        assert_eq!(texts(&line("user", json!(pasted))), [pasted]);
-    }
-
-    #[test]
-    fn replies_keep_text_but_not_thinking() {
-        let mut v = line(
-            "assistant",
-            json!([{"type": "thinking", "thinking": "hmm"}, {"type": "text", "text": "Done."}]),
-        );
-        v["agentId"] = json!("a1");
-        v["isSidechain"] = json!(true);
-        let records = parse(&v);
-        assert_eq!(records.len(), 1);
-        assert_eq!(
-            (records[0].uid.as_str(), records[0].kind),
-            ("u1:1", Kind::Reply)
-        );
-        assert_eq!(records[0].text, "Done.");
-        assert_eq!(records[0].agent_id.as_deref(), Some("a1"));
-    }
-
-    #[test]
-    fn file_changes_keep_the_path_and_not_the_content() {
-        for (name, key) in [
-            ("Edit", "file_path"),
-            ("Write", "file_path"),
-            ("MultiEdit", "file_path"),
-            ("NotebookEdit", "notebook_path"),
-        ] {
-            let r = tool(
-                name,
-                json!({key: "src/a.rs", "content": "body", "new_string": "body"}),
-            );
-            assert_eq!(r.kind, Kind::FileChange, "{name}");
-            assert_eq!(r.text, "src/a.rs");
-            assert_eq!(r.path.as_deref(), Some("src/a.rs"));
-            assert_eq!(r.tool.as_deref(), Some(name));
-        }
-    }
-
-    #[test]
-    fn commands_keep_the_command() {
-        for name in ["Bash", "PowerShell"] {
-            let r = tool(name, json!({"command": "cargo test", "description": "x"}));
-            assert_eq!((r.kind, r.text.as_str()), (Kind::Command, "cargo test"));
-            assert_eq!(r.tool.as_deref(), Some(name));
-        }
-    }
-
-    #[test]
-    fn other_tools_keep_their_name_and_path() {
-        let r = tool("Read", json!({"file_path": "a.md"}));
-        assert_eq!((r.kind, r.text.as_str()), (Kind::Tool, "Read"));
-        assert_eq!(r.path.as_deref(), Some("a.md"));
-        let r = tool("Grep", json!({"pattern": "x", "path": "src"}));
-        assert_eq!(r.path.as_deref(), Some("src"));
-        let r = tool("WebSearch", json!({"query": "x"}));
-        assert_eq!((r.text.as_str(), r.path), ("WebSearch", None));
-    }
-
-    #[test]
-    fn tool_results_are_never_stored() {
-        let v = line(
-            "user",
-            json!([{"type": "tool_result", "tool_use_id": "t", "content": "output"}]),
-        );
-        assert!(parse(&v).is_empty());
-    }
-
-    #[test]
-    fn long_text_is_shortened() {
-        let long = "a".repeat(9000);
-        for kind in ["user", "assistant"] {
-            let v = line(kind, json!([{"type": "text", "text": long}]));
-            let text = texts(&v).pop().unwrap();
-            assert_eq!(text.chars().count(), 8000);
-            assert!(text.ends_with('…'));
-        }
-        let r = tool("Bash", json!({"command": long}));
-        assert_eq!(r.text.chars().count(), 300);
-        assert!(r.text.ends_with('…'));
-    }
-
-    #[test]
-    fn multibyte_text_is_cut_on_a_character() {
-        let r = tool("Bash", json!({"command": "é€😀".repeat(200)}));
-        assert_eq!(r.text.chars().count(), 300);
-    }
-
-    #[test]
-    fn secrets_are_removed_from_every_kind() {
-        let key = format!("{}{}", concat!("gh", "p_"), "Ab1dEf2hIj3lMn4pQr5tUv6x");
-        let text = format!("use {key}");
-        for v in [
-            line("user", json!(text)),
-            line("assistant", json!([{"type": "text", "text": text}])),
-        ] {
-            assert_eq!(texts(&v), ["use [removed: api key]"]);
-        }
-        assert_eq!(
-            tool("Bash", json!({"command": text})).text,
-            "use [removed: api key]"
-        );
-    }
-
-    #[test]
-    fn secret_across_the_cut_is_removed() {
-        let key = format!("{}{}", concat!("gh", "p_"), "Ab1dEf2hIj3lMn4pQr5tUv6x");
-        let command = format!("{} {key} tail", "x".repeat(290));
-        let r = tool("Bash", json!({"command": command}));
-        assert!(!r.text.contains("ghp"), "{}", r.text);
-    }
-
-    #[test]
-    fn secret_paths_keep_only_the_file_name() {
-        for name in ["Write", "Read"] {
-            let r = tool(name, json!({"file_path": "/work/app/.env"}));
-            assert_eq!(r.path.as_deref(), Some(".env"));
-            assert!(!r.text.contains("work"));
-        }
-        let r = tool("Edit", json!({"file_path": "C:\\work\\key.pem"}));
-        assert_eq!(
-            (r.text.as_str(), r.path.as_deref()),
-            ("key.pem", Some("key.pem"))
-        );
-    }
-
-    #[test]
-    fn unknown_type_is_ignored() {
-        assert!(parse(&line("progress", json!("x"))).is_empty());
-        assert!(parse(&json!({"type": "user"})).is_empty());
-        assert!(parse(&json!([1, 2])).is_empty());
-    }
-
-    #[test]
-    fn bad_json_and_invalid_utf8_give_nothing() {
-        assert!(parse_line(b"{not json").is_empty());
-        assert!(parse_line(b"").is_empty());
-        let mut bytes = line("user", json!("hi there")).to_string().into_bytes();
-        let at = bytes.windows(2).position(|w| w == b"hi").unwrap();
-        bytes[at] = 0xff;
-        assert!(parse_line(&bytes).is_empty());
-    }
-
-    #[test]
-    fn missing_uuid_is_ignored() {
-        let mut v = line("user", json!("hello"));
-        v.as_object_mut().unwrap().remove("uuid");
-        assert!(parse(&v).is_empty());
-    }
-}
+mod tests;

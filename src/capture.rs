@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension, Transaction};
 
-use crate::project::{ProjectRef, identify, norm};
-use crate::store::{Store, insert, project_id, session_row};
+use crate::project::{identify, norm};
+use crate::store::{Store, find_session, insert, project_id, session_row};
 use crate::transcript::parse_line;
+use serde_json::Value;
 
 /// Lines over this length are skipped.
 const MAX_LINE: usize = 16 * 1024 * 1024;
@@ -25,7 +26,7 @@ pub fn baseline(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()> 
     }
     // Walked before taking the lock, so that other hooks are not kept waiting.
     let files = transcripts(projects_dir, DEPTH);
-    store.write(|tx| {
+    store.write(|tx| -> rusqlite::Result<()> {
         if baselined(tx)? {
             return Ok(());
         }
@@ -69,8 +70,42 @@ fn transcripts(dir: &Path, depth: usize) -> Vec<PathBuf> {
 /// The chat whose files are being read.
 struct Chat<'a> {
     session_id: &'a str,
-    project: ProjectRef,
-    cwd: String,
+    transcript: &'a Path,
+    /// The hook's folder, which may have changed since the chat started.
+    cwd: &'a Path,
+}
+
+impl Chat<'_> {
+    /// The chat's row. A chat keeps the project it was first given; a new one belongs to
+    /// the folder it started in.
+    fn session(&self, tx: &Transaction) -> rusqlite::Result<i64> {
+        if let Some(id) = find_session(tx, self.session_id)? {
+            return Ok(id);
+        }
+        let start = first_cwd(self.transcript).unwrap_or_else(|| self.cwd.to_path_buf());
+        let project = project_id(tx, &identify(self.transcript, &start))?;
+        session_row(tx, self.session_id, project, &start.to_string_lossy())
+    }
+}
+
+/// The first folder recorded near the start of a transcript.
+fn first_cwd(transcript: &Path) -> Option<PathBuf> {
+    let mut reader = BufReader::new(File::open(transcript).ok()?);
+    let mut line = Vec::new();
+    let mut passed = 0;
+    while passed < BATCH {
+        passed += next_line(&mut reader, &mut line).ok()??;
+        if !line.windows(5).any(|w| w == b"\"cwd\"") {
+            continue;
+        }
+        let value: Value = serde_json::from_slice(&line).unwrap_or_default();
+        if let Some(cwd) = value["cwd"].as_str().map(PathBuf::from)
+            && cwd.is_absolute()
+        {
+            return Some(cwd);
+        }
+    }
+    None
 }
 
 /// What one transaction did.
@@ -80,6 +115,7 @@ struct Step {
 }
 
 /// Stores what is new in a chat's transcript and its subagents'; returns how many records.
+/// A file that cannot be read does not stop the others, and is reported at the end.
 pub fn capture_session(
     store: &mut Store,
     session_id: &str,
@@ -88,23 +124,37 @@ pub fn capture_session(
 ) -> Result<usize, Box<dyn Error>> {
     let chat = Chat {
         session_id,
-        project: identify(transcript, cwd),
-        cwd: cwd.to_string_lossy().into_owned(),
+        transcript,
+        cwd,
     };
     let subagents = transcript.with_extension("").join("subagents");
     let mut files = vec![transcript.to_path_buf()];
     files.extend(transcripts(&subagents, DEPTH));
     let mut added = 0;
+    let mut unreadable = Vec::new();
     for file in files {
         loop {
-            let step = store.write(|tx| Ok(read_batch(tx, &chat, &file)))??;
-            added += step.added;
-            if !step.more {
-                break;
+            match store.write(|tx| read_batch(tx, &chat, &file)) {
+                Ok(step) => {
+                    added += step.added;
+                    if !step.more {
+                        break;
+                    }
+                }
+                // A database error would only repeat, after another wait, for every file.
+                Err(e) if e.is::<io::Error>() => {
+                    unreadable.push(format!("{}: {e}", file.display()));
+                    break;
+                }
+                Err(e) => return Err(e),
             }
         }
     }
-    Ok(added)
+    if unreadable.is_empty() {
+        Ok(added)
+    } else {
+        Err(unreadable.join("; ").into())
+    }
 }
 
 /// Reads whole lines from the saved offset, up to about `BATCH` bytes, and saves the new one.
@@ -144,11 +194,7 @@ fn read_batch(tx: &Transaction, chat: &Chat, path: &Path) -> Result<Step, Box<dy
         for record in parse_line(&line) {
             let session = match session {
                 Some(id) => id,
-                None => {
-                    let project = project_id(tx, &chat.project)?;
-                    let id = session_row(tx, chat.session_id, project, &chat.cwd)?;
-                    *session.insert(id)
-                }
+                None => *session.insert(chat.session(tx)?),
             };
             step.added += usize::from(insert(tx, session, &record)?);
         }
@@ -186,193 +232,4 @@ fn next_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Option
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::{Value, json};
-    use std::fs::{self, OpenOptions};
-    use std::io::Write;
-    use std::path::PathBuf;
-
-    struct Home {
-        dir: tempfile::TempDir,
-        store: Store,
-    }
-
-    impl Home {
-        fn new() -> Home {
-            let dir = tempfile::tempdir().unwrap();
-            fs::create_dir_all(dir.path().join("projects/p")).unwrap();
-            let store = Store::open(&dir.path().join("data")).unwrap();
-            Home { dir, store }
-        }
-
-        fn projects(&self) -> PathBuf {
-            self.dir.path().join("projects")
-        }
-
-        fn file(&self, rel: &str) -> PathBuf {
-            let path = self.projects().join("p").join(rel);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            path
-        }
-
-        fn append(&self, rel: &str, bytes: &[u8]) {
-            let mut file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(self.file(rel))
-                .unwrap();
-            file.write_all(bytes).unwrap();
-        }
-
-        fn capture(&mut self, session: &str) -> usize {
-            let transcript = self.file(&format!("{session}.jsonl"));
-            let cwd = self.dir.path().to_path_buf();
-            capture_session(&mut self.store, session, &transcript, &cwd).unwrap()
-        }
-
-        /// Every stored record as `session agent text`, oldest first.
-        fn stored(&mut self) -> Vec<String> {
-            self.store
-                .write(|tx| {
-                    tx.prepare(
-                        "SELECT s.session_id || ' ' || coalesce(r.agent_id, '-') || ' ' || r.text
-                         FROM records r JOIN sessions s ON s.id = r.session_id ORDER BY r.id",
-                    )?
-                    .query_map([], |row| row.get(0))?
-                    .collect()
-                })
-                .unwrap()
-        }
-    }
-
-    fn line(value: Value) -> Vec<u8> {
-        format!("{value}\n").into_bytes()
-    }
-
-    fn prompt(uuid: &str, text: &str) -> Vec<u8> {
-        line(json!({"type": "user", "uuid": uuid, "message": {"content": text}}))
-    }
-
-    fn agent_edit(uuid: &str, path: &str) -> Vec<u8> {
-        line(
-            json!({"type": "assistant", "uuid": uuid, "agentId": "a1", "isSidechain": true,
-            "message": {"content": [{"type": "tool_use", "name": "Edit",
-                                     "input": {"file_path": path}}]}}),
-        )
-    }
-
-    #[test]
-    fn second_run_adds_nothing() {
-        let mut home = Home::new();
-        home.append("s1.jsonl", &prompt("u1", "one"));
-        assert_eq!(home.capture("s1"), 1);
-        assert_eq!(home.capture("s1"), 0);
-        home.append("s1.jsonl", &prompt("u2", "two"));
-        assert_eq!(home.capture("s1"), 1);
-        assert_eq!(home.stored(), ["s1 - one", "s1 - two"]);
-    }
-
-    #[test]
-    fn half_written_line_waits() {
-        let mut home = Home::new();
-        let whole = prompt("u2", "two");
-        let (start, rest) = whole.split_at(20);
-        home.append("s1.jsonl", &prompt("u1", "one"));
-        home.append("s1.jsonl", start);
-        assert_eq!(home.capture("s1"), 1);
-        home.append("s1.jsonl", rest);
-        assert_eq!(home.capture("s1"), 1);
-        assert_eq!(home.stored(), ["s1 - one", "s1 - two"]);
-    }
-
-    #[test]
-    fn truncated_file_is_reread_without_duplicates() {
-        let mut home = Home::new();
-        home.append("s1.jsonl", &prompt("u1", "one"));
-        home.append("s1.jsonl", &prompt("u2", "two with a much longer text"));
-        assert_eq!(home.capture("s1"), 2);
-        let shorter = [prompt("u1", "one"), prompt("u3", "new")].concat();
-        fs::write(home.file("s1.jsonl"), shorter).unwrap();
-        assert_eq!(home.capture("s1"), 1);
-        assert_eq!(home.stored().len(), 3);
-    }
-
-    #[test]
-    fn forked_chat_is_stored_once() {
-        let mut home = Home::new();
-        home.append("s1.jsonl", &prompt("u1", "one"));
-        home.capture("s1");
-        home.append("s2.jsonl", &prompt("u1", "one"));
-        home.append("s2.jsonl", &prompt("u2", "two"));
-        assert_eq!(home.capture("s2"), 1);
-        assert_eq!(home.stored(), ["s1 - one", "s2 - two"]);
-    }
-
-    #[test]
-    fn subagent_changes_belong_to_the_parent() {
-        let mut home = Home::new();
-        home.append("s1.jsonl", &prompt("u1", "one"));
-        home.append("s1/subagents/agent-a1.jsonl", &agent_edit("u2", "a.rs"));
-        home.append(
-            "s1/subagents/flow/agent-a2.jsonl",
-            &agent_edit("u3", "b.rs"),
-        );
-        home.append("s1/subagents/agent-a1.meta.json", b"{}\n");
-        assert_eq!(home.capture("s1"), 3);
-        assert_eq!(home.stored(), ["s1 - one", "s1 a1 a.rs", "s1 a1 b.rs"]);
-    }
-
-    #[test]
-    fn late_subagent_file_is_collected() {
-        let mut home = Home::new();
-        home.append("s1.jsonl", &prompt("u1", "one"));
-        assert_eq!(home.capture("s1"), 1);
-        home.append("s1/subagents/agent-a1.jsonl", &agent_edit("u2", "a.rs"));
-        assert_eq!(home.capture("s1"), 1);
-    }
-
-    #[test]
-    fn existing_transcripts_are_baselined() {
-        let mut home = Home::new();
-        home.append("s1.jsonl", &prompt("u1", "old"));
-        home.append("s1/subagents/agent-a1.jsonl", &agent_edit("u2", "old.rs"));
-        let projects = home.projects();
-        baseline(&mut home.store, &projects).unwrap();
-        assert_eq!(home.capture("s1"), 0);
-        home.append("s1.jsonl", &prompt("u3", "new"));
-        home.append("s2.jsonl", &prompt("u4", "later chat"));
-        baseline(&mut home.store, &projects).unwrap();
-        home.capture("s1");
-        home.capture("s2");
-        assert_eq!(home.stored(), ["s1 - new", "s2 - later chat"]);
-    }
-
-    #[test]
-    fn bad_line_does_not_stop_later_lines() {
-        let mut home = Home::new();
-        home.append("s1.jsonl", b"\xff\xfe not text\n");
-        home.append("s1.jsonl", &prompt("u1", &"x".repeat(17 * 1024 * 1024)));
-        home.append("s1.jsonl", &prompt("u2", "good"));
-        assert_eq!(home.capture("s1"), 1);
-        assert_eq!(home.stored(), ["s1 - good"]);
-        assert_eq!(home.capture("s1"), 0);
-    }
-
-    #[test]
-    fn long_backlog_is_read_in_full() {
-        let mut home = Home::new();
-        let filler = "x".repeat(1024 * 1024);
-        for n in 0..10 {
-            home.append("s1.jsonl", &prompt(&format!("u{n}"), &filler));
-        }
-        assert_eq!(home.capture("s1"), 10);
-    }
-
-    #[test]
-    fn missing_file_is_ok() {
-        let mut home = Home::new();
-        assert_eq!(home.capture("gone"), 0);
-        assert!(home.stored().is_empty());
-    }
-}
+mod tests;

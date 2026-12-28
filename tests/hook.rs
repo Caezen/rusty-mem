@@ -109,6 +109,14 @@ fn captures_a_chat() {
         home.hook(event, &home.input());
         assert_eq!(home.count(), expected);
     }
+    let offset: i64 = Connection::open(home.database())
+        .unwrap()
+        .query_row("SELECT offset FROM sources", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        offset as u64,
+        fs::metadata(home.transcript()).unwrap().len()
+    );
     assert_eq!(home.log(), "");
 }
 
@@ -149,6 +157,37 @@ fn locked_database() {
     other.execute_batch("BEGIN EXCLUSIVE").unwrap();
     home.hook("Stop", &home.input());
     assert!(home.log().contains("locked"), "{}", home.log());
+    other.execute_batch("ROLLBACK").unwrap();
+    home.hook("Stop", &home.input());
+    assert_eq!(home.count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn data_is_private_to_its_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    let home = Home::new();
+    home.hook("SessionStart", &home.input());
+    home.write_replies(1);
+    // Held open, so that the -wal and -shm files are still there to look at.
+    let other = Connection::open(home.database()).unwrap();
+    other
+        .query_row("SELECT count(*) FROM records", [], |_| Ok(()))
+        .unwrap();
+    home.hook("Stop", &home.input());
+    home.hook("Stop", b"not json");
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&home.data()), 0o700);
+    for name in [
+        "rusty-mem.db",
+        "rusty-mem.db-wal",
+        "rusty-mem.db-shm",
+        "rusty-mem.log",
+    ] {
+        assert_eq!(mode(&home.data().join(name)), 0o600, "{name}");
+    }
 }
 
 #[test]

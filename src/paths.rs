@@ -1,14 +1,40 @@
 //! Where Rusty-Mem keeps its local data.
 
 use std::env;
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::fs::{DirBuilder, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
 
 /// `RUSTY_MEM_DATA_DIR` if set, else the platform's local data folder.
 pub fn data_dir() -> Option<PathBuf> {
+    data_dir_from(|name| env::var_os(name))
+}
+
+/// Creates the data folder; on Unix only its owner may enter it.
+pub fn create_private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+/// Options for creating a data file that, on Unix, only its owner can read.
+pub fn private_file() -> OpenOptions {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+}
+
+fn data_dir_from(read: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let var = |name| {
-        env::var_os(name)
-            .filter(|v| !v.is_empty())
+        read(name)
             .map(PathBuf::from)
+            // A relative folder would depend on where each hook happens to run.
+            .filter(|dir| dir.is_absolute())
     };
     if let Some(dir) = var("RUSTY_MEM_DATA_DIR") {
         return Some(dir);
@@ -24,4 +50,24 @@ pub fn data_dir() -> Option<PathBuf> {
         }
     };
     Some(base.join("rusty-mem"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_folders_are_ignored() {
+        let home = std::env::temp_dir();
+        let dir = data_dir_from(|name| match name {
+            "RUSTY_MEM_DATA_DIR" | "XDG_DATA_HOME" => Some("relative/data".into()),
+            "HOME" | "LOCALAPPDATA" => Some(home.clone().into_os_string()),
+            _ => None,
+        })
+        .unwrap();
+        assert!(dir.is_absolute() && dir.starts_with(&home), "{dir:?}");
+        let chosen = home.join("chosen");
+        let dir = data_dir_from(|_| Some(chosen.clone().into_os_string()));
+        assert_eq!(dir, Some(chosen.clone()));
+    }
 }
