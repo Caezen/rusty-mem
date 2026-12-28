@@ -13,14 +13,47 @@ function Install-RustyMem {
     $repo = 'https://github.com/Caezen/rusty-mem'
     $help = "$repo#if-something-goes-wrong"
     $dir = $null
-    $failed = $false
+    $failed = $null
+    $protocols = $null
+    # HTTPS, or for tests a server on this PC: of the address given and of each redirect.
+    $allowed = '^https://'
 
+    # Redirects are followed here, one by one: Windows PowerShell would follow one that
+    # leaves HTTPS.
     function Get-ReleaseFile($file) {
-        try {
-            Invoke-WebRequest -Uri "$from/$file" -OutFile (Join-Path $dir $file) -UseBasicParsing
-        } catch {
-            throw "could not download $from/$file; nothing was changed"
+        $at = [Uri]"$from/$file"
+        for ($hop = 0; $hop -lt 10; $hop++) {
+            $response = $null
+            try {
+                $request = [Net.WebRequest]::Create($at)
+                $request.AllowAutoRedirect = $false
+                $request.UserAgent = 'rusty-mem-install'
+                try {
+                    $response = $request.GetResponse()
+                } catch {
+                    # PowerShell 7 gives a redirect as an error that holds the response.
+                    $response = $_.Exception.InnerException.Response
+                    if ($null -eq $response) { throw }
+                }
+                $status = [int]$response.StatusCode
+                if ($status -eq 200) {
+                    $out = [IO.File]::Create((Join-Path $dir $file))
+                    try { $response.GetResponseStream().CopyTo($out) } finally { $out.Dispose() }
+                    return
+                }
+                if ($status -lt 300 -or $status -gt 399) { break }
+                $next = New-Object Uri $at, ([string]$response.Headers['Location'])
+            } catch {
+                break
+            } finally {
+                if ($response) { $response.Close() }
+            }
+            if ($next.AbsoluteUri -notmatch $allowed) {
+                throw "the download was sent on to an address that is not https; nothing was changed"
+            }
+            $at = $next
         }
+        throw "could not download $from/$file; nothing was changed"
     }
 
     try {
@@ -43,7 +76,9 @@ function Install-RustyMem {
         }
         $base = $env:RUSTY_MEM_BASE_URL
         if (-not $base) { $base = "$repo/releases" }
-        if ($base -notmatch '^(https://|http://(127\.0\.0\.1|localhost):[0-9])') {
+        $local = '^http://(127\.0\.0\.1|localhost):[0-9]+(/|$)'
+        if ($base -match $local) { $allowed = "$allowed|$local" }
+        if ($base -notmatch $allowed) {
             throw 'RUSTY_MEM_BASE_URL must be an https address; nothing was changed'
         }
         $from = "$base/$path"
@@ -102,9 +137,9 @@ function Install-RustyMem {
         }
         if ($LASTEXITCODE -ne 0) { throw 'install did not finish; see the messages above' }
     } catch {
-        $failed = $true
-        [Console]::Error.WriteLine('rusty-mem: ' + ($_.Exception.Message -replace '\s+', ' '))
+        $failed = 'rusty-mem: ' + ($_.Exception.Message -replace '\s+', ' ')
     } finally {
+        if ($null -ne $protocols) { [Net.ServicePointManager]::SecurityProtocol = $protocols }
         # A scanner may hold the program for a moment after it has run.
         for ($try = 0; $dir -and (Test-Path -LiteralPath $dir) -and $try -lt 60; $try++) {
             if ($try) { Start-Sleep -Milliseconds 250 }
@@ -112,10 +147,14 @@ function Install-RustyMem {
         }
     }
     if ($failed) {
-        # `exit` would close the window of someone who ran this with `| iex`.
-        if ($PSCommandPath) { exit 1 }
-        $global:LASTEXITCODE = 1
+        # Run as a file. With `| iex` there is none, and `exit` would close the window.
+        if ($PSCommandPath) {
+            [Console]::Error.WriteLine($failed)
+            exit 1
+        }
+        throw $failed
     }
 }
 
-Install-RustyMem
+# `| iex` runs this in your own session, so the function is taken out of it again.
+try { Install-RustyMem } finally { Remove-Item -LiteralPath function:Install-RustyMem }

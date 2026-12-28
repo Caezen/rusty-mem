@@ -6,7 +6,9 @@ reasons behind the choices are in the [design](superpowers/specs/2026-12-27-rust
 ## Capture
 
 Four hooks (`SessionStart`, `Stop`, `PreCompact`, `SessionEnd`) read what is new in Claude
-Code's transcript. There is no hook on each tool call. Chats that already exist at install are
+Code's transcript. There is no hook on each tool call. Kept are prompts, replies (subagents'
+too), shortened commands, the paths of files changed, and the names of other tools with any
+path they were given. The output of tools is not kept. Chats that already exist at install are
 not captured, nor is anything said while Rusty-Mem was uninstalled.
 
 A project is told by its Claude Code memory folder, so subfolders and worktrees of one git
@@ -18,6 +20,9 @@ When a chat ends or is compacted, `claude -p` is run once, with your own login a
 MCP servers, settings or saved session. A chat with no file changes and fewer than three
 prompts is skipped. A new chat also picks up earlier chats that were never summarised and have
 been idle for 30 minutes. `rusty-mem summarise` runs whatever is due.
+
+The process that does this outlives the chat for a short time: it takes up to ten chats that
+are waiting, one after another, and exits.
 
 It writes a summary to `chats-<year>-<month>-<PC>.md` and up to three `decision-*.md` or
 `lesson-*.md` notes in the project's memory folder. Notes that Rusty-Mem did not write,
@@ -50,7 +55,15 @@ rusty-mem search <words> [--also <rewording>]... [--project <name>] [--kind <kin
           [--since <date>] [--until <date>] [--limit <n>] [--json]
 ```
 
-It searches captured chats, imported history and Claude Code's memory notes. It matches by
+It searches captured chats, imported history and Claude Code's memory notes, **of every
+project** unless `--project`, or the `project` argument of Claude's tool, names one. What
+Claude finds becomes part of the chat it is in, and so goes to Anthropic, even if it came from
+another project. No setting limits this, and Claude Code profiles share one database.
+
+The notes are copied into the database when a search or `list` runs, and those of the current
+project when a chat starts: every `*.md` file in every memory folder, hand-written ones
+included, and in `extra_note_folders` and `autoMemoryDirectory`, except `MEMORY.md` and files
+over 1 MB. It matches by
 keyword and by meaning, with a small lookup-table [model](../assets/README.md) built into the
 program.
 

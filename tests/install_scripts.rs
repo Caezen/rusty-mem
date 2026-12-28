@@ -59,6 +59,73 @@ fn downloads_only_over_https() {
         let elsewhere = [("RUSTY_MEM_BASE_URL", "http://example.invalid")];
         let output = world.run_with(shell.script().1, &elsewhere);
         world.refused(&output, "https");
+
+        // Not this PC, whatever it looks like.
+        let world = World::new(&shell);
+        for host in ["localhost", "127.0.0.1"] {
+            let disguised = format!("http://{host}:1@example.invalid/");
+            let envs = [("RUSTY_MEM_BASE_URL", disguised.as_str())];
+            world.refused(&world.run_with(shell.script().1, &envs), "https");
+        }
+    }
+}
+
+/// As GitHub answers for a release's files.
+fn moved_to(world: &World, to: &str) {
+    let mut served = world.served.lock().unwrap();
+    let files = [world.shell.archive(), "SHA256SUMS"];
+    served.redirects = files
+        .map(|file| (format!("/latest/download/{file}"), format!("{to}/{file}")))
+        .into();
+}
+
+#[test]
+fn follows_a_redirect_but_never_off_https() {
+    for shell in shells() {
+        let world = World::new(&shell);
+        world.release_in("elsewhere", &built());
+        moved_to(&world, &format!("{}/elsewhere", world.url));
+        world.installed(&world.run());
+
+        let world = World::new(&shell);
+        world.release();
+        moved_to(&world, "http://example.invalid");
+        // `curl` refuses it itself, and can only say that the download failed.
+        let why = match shell {
+            Shell::PowerShell(_) => "https",
+            Shell::Sh(_) => "could not download",
+        };
+        world.refused(&world.run(), why);
+    }
+}
+
+/// `irm | iex` runs in the session it is typed in, which must be left as it was.
+#[test]
+fn powershell_session_is_left_as_it_was() {
+    for shell in shells() {
+        if matches!(shell, Shell::Sh(_)) {
+            continue;
+        }
+        for good in [true, false] {
+            let world = World::new(&shell);
+            if good {
+                world.release();
+            }
+            world.put("/install.ps1", PS1);
+            let line = format!(
+                "[Net.ServicePointManager]::SecurityProtocol = 'Tls'; \
+                 try {{ irm '{}/install.ps1' | iex }} catch {{ \"caught $_\" }}; \
+                 \"tls $([Net.ServicePointManager]::SecurityProtocol)\"; \
+                 \"left $(Test-Path function:Install-RustyMem)\"",
+                world.url
+            );
+            let output = world.powershell(&line, &[]);
+            let text = said(&output);
+            // The session went on to the end.
+            assert!(text.contains("tls Tls\r\n"), "{text}");
+            assert!(text.contains("left False"), "{text}");
+            assert_eq!(text.contains("caught rusty-mem: "), !good, "{text}");
+        }
     }
 }
 
@@ -226,6 +293,7 @@ fn works_with_wget_alone() {
         "gzip",
         "chmod",
         "cat",
+        "grep",
         "sha256sum",
         "shasum",
     ] {
@@ -233,6 +301,16 @@ fn works_with_wget_alone() {
             std::os::unix::fs::symlink(found, only.join(name)).unwrap();
         }
     }
-    let output = world.run_with(SH, &[("PATH", only.to_str().unwrap())]);
-    world.installed(&output);
+    let path = [("PATH", only.to_str().unwrap())];
+    world.installed(&world.run_with(SH, &path));
+
+    let redirected = World::new(&shell);
+    redirected.release_in("elsewhere", &built());
+    moved_to(&redirected, &format!("{}/elsewhere", redirected.url));
+    redirected.installed(&redirected.run_with(SH, &path));
+
+    let redirected = World::new(&shell);
+    redirected.release();
+    moved_to(&redirected, "http://example.invalid");
+    redirected.refused(&redirected.run_with(SH, &path), "https");
 }

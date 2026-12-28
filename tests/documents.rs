@@ -82,6 +82,12 @@ fn the_change_log_has_this_version() {
     assert!(read("CHANGELOG.md").lines().any(|line| line == heading));
 }
 
+#[test]
+fn the_third_party_list_has_the_standard_library_notice() {
+    let list = read("THIRD-PARTY.md");
+    assert!(list.contains("Copyright (c) The Rust Project Contributors"));
+}
+
 /// A heading as GitHub names it in a link.
 fn anchor(heading: &str) -> String {
     heading

@@ -13,10 +13,49 @@ die() {
     exit 1
 }
 
+# HTTPS, or for tests a server on this PC, when the address given was one.
+allowed() { # <address>
+    case $1 in
+        https://*) return 0 ;;
+        http://127.0.0.1:* | http://localhost:*)
+            port=${1#http://*:}
+            port=${port%%/*}
+            # Digits only: `http://localhost:1@example.com/` is another computer.
+            case $port in '' | *[!0-9]*) return 1 ;; esac
+            [ "$scheme" = http ] ;;
+        *) return 1 ;;
+    esac
+}
+
+# `wget` follows a redirect wherever it leads, so it is told not to and each one is checked.
+follow() { # <file>
+    address="$from/$1"
+    hops=0
+    until LC_ALL=C wget -S --max-redirect=0 -O "$dir/$1" "$address" 2>"$dir/headers"; do
+        next=$(awk '$1 == "Location:" { sub(/\r$/, "", $2); print $2; exit }' "$dir/headers")
+        hops=$((hops + 1))
+        if [ -z "$next" ] || [ "$hops" -gt 10 ]; then
+            die "could not download $from/$1; nothing was changed"
+        fi
+        case $next in
+            /*)
+                host=${address#*://}
+                next="${address%%://*}://${host%%/*}$next" ;;
+        esac
+        allowed "$next" ||
+            die "the download was sent on to an address that is not https; nothing was changed"
+        address=$next
+    done
+}
+
 fetch() { # <file>: from the release into the temporary folder
     if command -v curl >/dev/null 2>&1; then
         curl -fsSL --proto-redir "=$scheme" -o "$dir/$1" "$from/$1" 2>/dev/null
+    elif wget --help 2>&1 | grep -q max-redirect; then
+        follow "$1"
     else
+        # A `wget` that cannot be told not to follow, such as BusyBox's, would also follow a
+        # redirect away from HTTPS. The checksum comes the same way, so it would not notice.
         wget -q -O "$dir/$1" "$from/$1" 2>/dev/null
     fi || die "could not download $from/$1; nothing was changed"
 }
@@ -47,10 +86,10 @@ main() {
     fi
     base=${RUSTY_MEM_BASE_URL:-$repo/releases}
     case $base in
-        https://*) scheme=https ;;
-        http://127.0.0.1:* | http://localhost:*) scheme=http ;;
-        *) die "RUSTY_MEM_BASE_URL must be an https address; nothing was changed" ;;
+        http://*) scheme=http ;;
+        *) scheme=https ;;
     esac
+    allowed "$base" || die "RUSTY_MEM_BASE_URL must be an https address; nothing was changed"
     from="$base/$path"
 
     command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 ||

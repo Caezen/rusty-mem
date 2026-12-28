@@ -20,7 +20,8 @@ of claude-mem.
 - Starts each new chat with the current decisions and lessons, the last five summaries and open
   to-do items.
 - Gives Claude tools to search past chats by meaning as well as by exact words.
-- Runs no background process or service between chats.
+- Installs no service and leaves no resident process. When a chat ends, a short-lived process
+  summarises it, and up to ten chats that are waiting, using your allowance, then exits.
 
 ## Install
 
@@ -66,22 +67,39 @@ attention.
 
 ## Your data
 
-**What is stored**: your prompts and Claude's replies (long ones shortened), the paths of files
-changed, commands (shortened) and the names of other tools used, subagents' work included. The
-output of tools is not stored.
+**What is stored**, with secrets removed (see below):
+
+- your prompts and Claude's replies (long ones shortened), subagents' replies included;
+- commands (shortened), the paths of files changed, and the names of other tools used with any
+  path they were given, such as a file read or a folder searched;
+- the folder each chat was in, and the summaries;
+- the text of the notes in Claude Code's memory folders, **for every project, including notes
+  you wrote yourself**, and of notes in `extra_note_folders` and `autoMemoryDirectory`, copied
+  so that they can be searched. `MEMORY.md` and files over 1 MB are left out;
+- anything you import from claude-mem.
+
+The output of tools is not stored.
 
 **Where**: in a database on your PC, in `%LOCALAPPDATA%\rusty-mem`,
 `~/Library/Application Support/rusty-mem` or `~/.local/share/rusty-mem`; and as notes in the
-project's Claude Code memory folder, under `~/.claude/projects`.
+project's Claude Code memory folder, under `~/.claude/projects`. Neither is encrypted.
 
-**What is sent to Anthropic.** Rusty-Mem itself makes no network connections. It runs
-`claude`, with your own login:
+**What is sent to Anthropic.** Rusty-Mem itself makes no network connections. Text reaches
+Anthropic through Claude Code, with your own login:
 
-- To summarise a chat, up to 100 KB of what is new in it, with the names and descriptions of
-  the project's existing notes, goes to the `sonnet` model. **This uses your Claude usage
-  allowance.** If `ANTHROPIC_API_KEY` is set, `claude` may bill that key instead.
-- What a new chat is started with, and what Claude finds by searching, becomes part of that
-  chat, like anything else Claude reads.
+- To summarise a chat, up to 100 KB of what is new in it (prompts, replies, commands and files
+  changed), with the names and descriptions of the decisions and lessons already saved for the
+  project, goes to the `sonnet` model. **This uses your Claude usage allowance.** If
+  `ANTHROPIC_API_KEY` is set, `claude` may bill that key instead.
+- A new chat is started with the project's decisions and lessons, recent summaries and open
+  items from its `todo.md`.
+- What Claude finds by searching becomes part of that chat.
+
+**Search covers every project** unless it is told to keep to one. A chat in one project can
+bring in text from another, which then goes to Anthropic as part of that chat. There is no
+setting that stops this. **If you must keep clients or employers apart, do not count on
+Rusty-Mem to do it.** Separate Claude Code profiles do not help, because they share one
+database.
 
 **Turning summaries off**: `rusty-mem install --model none`. Capture and search still work.
 Nothing is then sent for summarising, and no summaries or notes are written by themselves.
@@ -96,9 +114,11 @@ You can browse, edit and delete what is kept: see
 
 ## Between PCs
 
-Notes are plain Markdown files in Claude Code's memory folder. If you already sync that folder,
-the other PC sees them. Each PC writes its own file of chat summaries, so two PCs do not write
-the same file. Rusty-Mem does no syncing itself, and the database stays on each PC.
+Notes are plain Markdown files in Claude Code's memory folder. Rusty-Mem does no syncing
+itself, and the database stays on each PC. Claude Code names a memory folder after the
+project's path, so if the project is at a different path on another PC, the two see each
+other's notes only if your sync maps one folder to the other. Each PC writes its own file of
+chat summaries, so two PCs do not write the same file.
 
 ## Coming from claude-mem
 
@@ -117,7 +137,7 @@ Measured on one older Windows laptop:
 | | |
 |---|---|
 | Program | about 13 MB |
-| Between chats | no background process or service |
+| Between chats | no service or resident process |
 | Helper for search, while a chat is open | 24-25 MB of memory |
 | Each hook | usually 40-60 ms |
 | Search with 35,000 items | about 0.1 s |
@@ -135,7 +155,8 @@ rusty-mem uninstall
 
 It removes the hooks, the MCP server and the program, and keeps your data.
 `uninstall --delete-data` removes the database, log and settings too. Notes in memory folders
-are always kept, as are the copies of `settings.json` made beside it.
+are always kept, as are the copies of `settings.json` made beside it. On Windows a program
+that is still running is moved to the temporary folder, and may be left there.
 
 ## If something goes wrong
 
@@ -166,8 +187,20 @@ The checksum shows that the file arrived whole. It comes from the same place as 
 is not proof of who built it. Releases also carry a build provenance attestation, which
 `gh attestation verify <archive> --repo Caezen/rusty-mem` checks.
 
-**Another version**: set `RUSTY_MEM_VERSION` to it, such as `v0.1.0`, before running the
-install script.
+**Another version** than the latest, such as `v0.1.0`. On macOS and Linux, put the variable on
+the `sh` side of the pipe, or the latest is installed:
+
+```sh
+curl -fsSL https://github.com/Caezen/rusty-mem/releases/latest/download/install.sh | RUSTY_MEM_VERSION=v0.1.0 sh
+```
+
+In PowerShell, set it first and clear it afterwards:
+
+```powershell
+$env:RUSTY_MEM_VERSION = 'v0.1.0'
+irm https://github.com/Caezen/rusty-mem/releases/latest/download/install.ps1 | iex
+Remove-Item Env:RUSTY_MEM_VERSION
+```
 
 ## Build from source
 

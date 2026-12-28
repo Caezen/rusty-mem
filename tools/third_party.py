@@ -74,9 +74,7 @@ def sqlite_version(packages):
     raise SystemExit("no SQLite version found")
 
 
-MUSL = """Copyright (c) 2005-2020 Rich Felker, et al.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+MIT_TERMS = """Permission is hereby granted, free of charge, to any person obtaining a copy of this software
 and associated documentation files (the "Software"), to deal in the Software without
 restriction, including without limitation the rights to use, copy, modify, merge, publish,
 distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
@@ -90,6 +88,49 @@ BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR P
 NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
 DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE."""
+
+MUSL = f"Copyright (c) 2005-2020 Rich Felker, et al.\n\n{MIT_TERMS}"
+RUST = f"Copyright (c) The Rust Project Contributors\n\n{MIT_TERMS}"
+# For the Unicode tables in the standard library.
+UNICODE_V3 = """UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2024 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder."""
 
 
 def block(body):
@@ -130,9 +171,13 @@ def main():
         out.append(block(body))
     out += [
         "## Rust standard library\n",
-        "Every program includes parts of the Rust standard library, copyright the Rust Project\n"
-        "Developers, under the MIT licence or Apache-2.0. Its notices are in\n"
-        "[the Rust repository](https://github.com/rust-lang/rust).\n",
+        "Every program includes parts of the Rust standard library, which is offered under the\n"
+        "MIT licence or Apache-2.0 and is used here under the MIT licence:\n",
+        block(RUST),
+        "Its Unicode tables are under the Unicode Licence v3:\n",
+        block(UNICODE_V3),
+        "The standard library has dependencies of its own. Their notices are in\n"
+        "`COPYRIGHT-library.html`, which comes with Rust.\n",
         "## C runtime\n",
         "The Windows program includes parts of Microsoft's C runtime, under the terms of\n"
         "Visual Studio. The Linux program includes musl, under this licence:\n",

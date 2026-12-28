@@ -76,6 +76,8 @@ impl Shell {
 #[derive(Default)]
 pub struct Served {
     pub files: Vec<(String, Vec<u8>)>,
+    /// Paths that answer with another address.
+    pub redirects: Vec<(String, String)>,
     pub cut_short: Option<String>,
     asked: Vec<String>,
 }
@@ -83,9 +85,9 @@ pub struct Served {
 pub struct World {
     _dir: tempfile::TempDir,
     pub root: PathBuf,
-    url: String,
+    pub url: String,
     pub served: Arc<Mutex<Served>>,
-    shell: Shell,
+    pub shell: Shell,
 }
 
 impl World {
@@ -183,6 +185,7 @@ impl World {
             .env_remove("XDG_DATA_HOME")
             // Set in a 32-bit process, and would hide the processor a test gives.
             .env_remove("PROCESSOR_ARCHITEW6432")
+            .env("NO_COLOR", "1")
             // Windows PowerShell cannot load its modules with PowerShell 7's list of them.
             .env_remove("PSModulePath");
         for proxy in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"] {
@@ -195,14 +198,10 @@ impl World {
     pub fn run_with(&self, script: &str, envs: &[(&str, &str)]) -> Output {
         let (name, _) = self.shell.script();
         match &self.shell {
-            Shell::PowerShell(shell) => {
+            Shell::PowerShell(_) => {
                 self.put(&format!("/{name}"), script);
-                let line = format!("irm '{}/{name}' | iex; exit $LASTEXITCODE", self.url);
-                self.command(Path::new(shell))
-                    .args(["-NoProfile", "-NonInteractive", "-Command", &line])
-                    .envs(envs.iter().copied())
-                    .output()
-                    .unwrap()
+                // As the README says to, with nothing added: the exit code is its own.
+                self.powershell(&format!("irm '{}/{name}' | iex", self.url), envs)
             }
             Shell::Sh(sh) => {
                 let mut command = self.command(sh);
@@ -225,6 +224,18 @@ impl World {
                 child.wait_with_output().unwrap()
             }
         }
+    }
+
+    /// Runs a line of PowerShell.
+    pub fn powershell(&self, line: &str, envs: &[(&str, &str)]) -> Output {
+        let Shell::PowerShell(shell) = &self.shell else {
+            panic!("not PowerShell");
+        };
+        self.command(Path::new(shell))
+            .args(["-NoProfile", "-NonInteractive", "-Command", line])
+            .envs(envs.iter().copied())
+            .output()
+            .unwrap()
     }
 
     pub fn run(&self) -> Output {
@@ -269,13 +280,24 @@ impl World {
         self.tidy();
     }
 
-    /// It stopped with one line saying why, having changed nothing.
+    /// It stopped saying why, having changed nothing.
     pub fn refused(&self, output: &Output, why: &str) {
         let text = said(output);
         assert!(!output.status.success(), "{text}");
-        let lines: Vec<&str> = text.lines().filter(|l| l.contains("rusty-mem: ")).collect();
-        assert_eq!(lines.len(), 1, "{text}");
-        assert!(lines[0].contains(why), "{why}: {text}");
+        match self.shell {
+            // PowerShell wraps an error to the window's width, and shows it its own way.
+            Shell::PowerShell(_) => {
+                let squashed = squash(&text);
+                assert!(squashed.contains("rusty-mem:"), "{text}");
+                assert!(squashed.contains(&squash(why)), "{why}: {text}");
+            }
+            // One line.
+            Shell::Sh(_) => {
+                let lines: Vec<&str> = text.lines().filter(|l| l.contains("rusty-mem: ")).collect();
+                assert_eq!(lines.len(), 1, "{text}");
+                assert!(lines[0].contains(why), "{why}: {text}");
+            }
+        }
         self.untouched(&text);
     }
 
@@ -308,14 +330,24 @@ pub fn serve(served: Arc<Mutex<Served>>) -> String {
                 header.clear();
             }
             let path = request.split_whitespace().nth(1).unwrap_or_default();
-            let (body, cut) = {
+            let (body, cut, moved) = {
                 let mut served = served.lock().unwrap();
                 served.asked.push(path.to_string());
                 let found = served.files.iter().find(|(known, _)| known == path);
                 let cut = served.cut_short.as_deref() == Some(path);
-                (found.map(|(_, body)| body.clone()), cut)
+                let moved = served.redirects.iter().find(|(known, _)| known == path);
+                let moved = moved.map(|(_, to)| to.clone());
+                (found.map(|(_, body)| body.clone()), cut, moved)
             };
             let mut stream = reader.into_inner();
+            if let Some(to) = moved {
+                let head = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\
+                     Connection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(head.as_bytes());
+                continue;
+            }
             let status = if body.is_some() {
                 "200 OK"
             } else {
@@ -403,6 +435,13 @@ pub fn fraction(prime: u32, root: u32) -> u32 {
         _ => f64::from(prime).cbrt(),
     };
     (value.fract() * 4_294_967_296.0) as u32
+}
+
+/// Without the spaces, line breaks and margins that wrapping adds.
+pub fn squash(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace() && *c != '|')
+        .collect()
 }
 
 pub fn said(output: &Output) -> String {
