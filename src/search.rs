@@ -351,7 +351,8 @@ fn by_meaning(
     }
     let mut lists: Vec<Vec<Likeness>> = vec![Vec::new(); vectors.len()];
     let mut statement = conn.prepare(&format!(
-        "SELECT d.id, d.vec, d.at FROM docs d WHERE d.vec IS NOT NULL{}",
+        "SELECT d.id, v.vec, d.at FROM doc_vectors v CROSS JOIN docs d ON d.id = v.doc_id
+         WHERE 1{}",
         filter.sql
     ))?;
     let mut rows = statement.query(params_from_iter(&filter.values))?;
@@ -366,18 +367,18 @@ fn by_meaning(
             let alike = embed::similarity(vector, stored);
             if alike >= ALIKE {
                 list.push(((alike * 1e6) as i32, date, id));
+                if list.len() == 4 * DEPTH as usize {
+                    list.select_nth_unstable_by_key(DEPTH as usize, |found| Reverse(*found));
+                    list.truncate(DEPTH as usize);
+                }
             }
         }
     }
     Ok(lists
         .into_iter()
         .map(|mut list| {
-            let keep = list.len().min(DEPTH as usize);
-            if keep < list.len() {
-                list.select_nth_unstable_by_key(keep, |found| Reverse(*found));
-                list.truncate(keep);
-            }
             list.sort_unstable_by_key(|found| Reverse(*found));
+            list.truncate(DEPTH as usize);
             list.into_iter().map(|(_, _, id)| id).collect()
         })
         .collect())

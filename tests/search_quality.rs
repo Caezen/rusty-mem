@@ -159,7 +159,7 @@ fn finds_notes_asked_about_in_other_words() {
     // With no vectors left, only the keyword search remains.
     Connection::open(data.join("rusty-mem.db"))
         .unwrap()
-        .execute("UPDATE docs SET vec = NULL", [])
+        .execute("DELETE FROM doc_vectors", [])
         .unwrap();
     let keywords = found(&store);
     println!(

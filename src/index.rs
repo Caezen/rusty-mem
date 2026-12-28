@@ -41,10 +41,11 @@ pub fn add(
         }
     };
     tx.prepare_cached(
-        "UPDATE docs SET project_id = ?2, session_id = ?3, kind = ?4, at = ?5, superseded = 0,
-             vec = ?6 WHERE id = ?1",
+        "UPDATE docs SET project_id = ?2, session_id = ?3, kind = ?4, at = ?5, superseded = 0
+         WHERE id = ?1",
     )?
-    .execute((id, project, session, kind, at, vec))?;
+    .execute((id, project, session, kind, at))?;
+    set_vector(tx, id, vec)?;
     tx.prepare_cached("INSERT INTO docs_fts(rowid, title, body) VALUES (?1, ?2, ?3)")?
         .execute((id, title, body))?;
     Ok(id)
@@ -54,6 +55,7 @@ pub fn add(
 pub fn remove(tx: &Transaction, src: &str, src_id: i64) -> rusqlite::Result<()> {
     if let Some(id) = find(tx, src, src_id)? {
         unindex(tx, id)?;
+        set_vector(tx, id, None)?;
         tx.prepare_cached("DELETE FROM docs WHERE id = ?1")?
             .execute([id])?;
     }
@@ -69,6 +71,19 @@ fn find(tx: &Transaction, src: &str, src_id: i64) -> rusqlite::Result<Option<i64
 fn unindex(tx: &Transaction, id: i64) -> rusqlite::Result<()> {
     tx.prepare_cached("DELETE FROM docs_fts WHERE rowid = ?1")?
         .execute([id])?;
+    Ok(())
+}
+
+/// Stores an item's vector, or drops the one it had.
+fn set_vector(tx: &Transaction, id: i64, vec: Option<Vec<u8>>) -> rusqlite::Result<()> {
+    match vec {
+        Some(vec) => tx
+            .prepare_cached("INSERT OR REPLACE INTO doc_vectors(doc_id, vec) VALUES (?1, ?2)")?
+            .execute((id, vec))?,
+        None => tx
+            .prepare_cached("DELETE FROM doc_vectors WHERE doc_id = ?1")?
+            .execute([id])?,
+    };
     Ok(())
 }
 
@@ -165,7 +180,6 @@ fn rebuild(tx: &Transaction, after: i64) -> rusqlite::Result<Option<i64>> {
          WHERE d.id > ?1 ORDER BY d.id LIMIT ?2",
     )?;
     let mut rows = statement.query((after, REBUILD as i64))?;
-    let mut update = tx.prepare("UPDATE docs SET vec = ?2 WHERE id = ?1")?;
     let mut last = None;
     let text = |value: Option<String>| value.unwrap_or_default();
     while let Some(row) = rows.next()? {
@@ -178,7 +192,7 @@ fn rebuild(tx: &Transaction, after: i64) -> rusqlite::Result<Option<i64>> {
         } else {
             None
         };
-        update.execute((id, vec))?;
+        set_vector(tx, id, vec)?;
         last = Some(id);
     }
     Ok(last)

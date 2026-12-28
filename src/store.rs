@@ -39,9 +39,11 @@ PRAGMA user_version = 1;
 /// Version 2 adds the search index and the notes it covers.
 const SEARCH_SCHEMA: &str = "
 CREATE TABLE docs(
-    id INTEGER PRIMARY KEY, src TEXT NOT NULL, src_id INTEGER NOT NULL,
+    id INTEGER PRIMARY KEY AUTOINCREMENT, src TEXT NOT NULL, src_id INTEGER NOT NULL,
     project_id INTEGER NOT NULL, session_id INTEGER, kind TEXT NOT NULL, at TEXT NOT NULL,
-    superseded INTEGER NOT NULL DEFAULT 0, vec BLOB, UNIQUE(src, src_id));
+    superseded INTEGER NOT NULL DEFAULT 0, UNIQUE(src, src_id));
+-- Apart from `docs`, so that filtering there does not read every vector.
+CREATE TABLE doc_vectors(doc_id INTEGER PRIMARY KEY, vec BLOB NOT NULL);
 CREATE VIRTUAL TABLE docs_fts USING fts5(
     title, body, content='', contentless_delete=1, tokenize='porter unicode61');
 CREATE TABLE notes(

@@ -86,8 +86,8 @@ fn a_note_header_is_read() {
         "chats-2026-01-desk:chats ferry times:decision lesson-unsigned:note"
     );
     assert_eq!(home.matching("boats"), 1);
-    let dated = "SELECT count(*) FROM docs WHERE src = 'note' AND length(vec) = 256
-                 AND at LIKE '20__-__-__T%'";
+    let dated = "SELECT count(*) FROM docs d JOIN doc_vectors v ON v.doc_id = d.id
+                 WHERE d.src = 'note' AND length(v.vec) = 256 AND d.at LIKE '20__-__-__T%'";
     assert_eq!(home.value::<i64>(dated), 3);
 }
 
@@ -199,15 +199,15 @@ fn model_change_rebuilds_vectors() {
     let mut home = Home::new();
     home.write("tides.md", "The pelican nests here.");
     home.refresh(&[]);
-    let before: Vec<u8> = home.value("SELECT vec FROM docs");
+    let before: Vec<u8> = home.value("SELECT vec FROM doc_vectors");
     home.store
         .write(|tx| {
             tx.execute("UPDATE meta SET value = 'older' WHERE key = 'model'", [])?;
-            tx.execute("UPDATE docs SET vec = zeroblob(256)", [])
+            tx.execute("UPDATE doc_vectors SET vec = zeroblob(256)", [])
         })
         .unwrap();
     home.refresh(&[]);
-    assert_eq!(home.value::<Vec<u8>>("SELECT vec FROM docs"), before);
+    assert_eq!(home.value::<Vec<u8>>("SELECT vec FROM doc_vectors"), before);
     let model = "SELECT value FROM meta WHERE key = 'model'";
     assert_eq!(home.value::<String>(model), crate::embed::MODEL_ID);
 }

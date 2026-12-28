@@ -63,7 +63,7 @@ fn migrates_a_version_1_database() {
     let mut store = Store::open(dir.path()).unwrap();
     assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 2);
     assert_eq!(matching(&mut store, "lighthouse"), 1);
-    let vectors = "SELECT count(*) FROM docs WHERE length(vec) = 256";
+    let vectors = "SELECT count(*) FROM doc_vectors WHERE length(vec) = 256";
     assert_eq!(one::<i64>(&mut store, vectors), 1);
     let model = "SELECT value FROM meta WHERE key = 'model'";
     assert_eq!(one::<String>(&mut store, model), crate::embed::MODEL_ID);
@@ -86,7 +86,8 @@ fn captured_text_is_searchable() {
     // The porter tokeniser matches other forms of a word.
     assert_eq!(matching(&mut store, "timetables"), 1);
     assert_eq!(matching(&mut store, "title:bash AND body:tides"), 1);
-    let row = "SELECT group_concat(kind || ':' || (vec IS NOT NULL), ' ' ORDER BY id) FROM docs";
+    let row = "SELECT group_concat(kind || ':' || EXISTS(
+             SELECT 1 FROM doc_vectors WHERE doc_id = docs.id), ' ' ORDER BY id) FROM docs";
     assert_eq!(one::<String>(&mut store, row), "reply:1 command:0");
 }
 
@@ -227,4 +228,31 @@ fn linking_later_keeps_the_id() {
     );
     let alias = "SELECT value FROM project_aliases WHERE kind = 'path'";
     assert_eq!(one::<String>(&mut store, alias), norm(&after.root));
+}
+
+#[test]
+fn vectors_follow_their_item_and_ids_are_never_reused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let add = |store: &mut Store, src_id, body: &str, by_meaning| {
+        store
+            .write(|tx| {
+                index::add(
+                    tx, "note", src_id, 1, None, "note", "", "", body, by_meaning,
+                )
+            })
+            .unwrap()
+    };
+    let vectors = "SELECT count(*) FROM doc_vectors";
+    let first = add(&mut store, 1, "the pelican", true);
+    let second = add(&mut store, 2, "the cormorant", true);
+    assert_eq!(one::<i64>(&mut store, vectors), 2);
+    // Replaced by text with no meaning to compare: the old vector goes.
+    assert_eq!(add(&mut store, 2, "the gannet", false), second);
+    assert_eq!(one::<i64>(&mut store, vectors), 1);
+    assert_eq!(add(&mut store, 2, "the heron", true), second);
+    store.write(|tx| index::remove(tx, "note", 2)).unwrap();
+    assert_eq!(one::<i64>(&mut store, vectors), 1);
+    let third = add(&mut store, 3, "the puffin", true);
+    assert!(third > second && second > first, "{first} {second} {third}");
 }
