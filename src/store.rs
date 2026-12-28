@@ -1,10 +1,12 @@
 //! The local database. One per PC; it is not synced.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+};
 
 use crate::index;
 use crate::paths::create_private_dir;
@@ -52,6 +54,7 @@ PRAGMA user_version = 2;
 
 pub struct Store {
     conn: Connection,
+    file: PathBuf,
 }
 
 impl Store {
@@ -64,9 +67,9 @@ impl Store {
         // SQLite gives its -wal and -shm files the same permissions as the database.
         #[cfg(unix)]
         make_private(&file);
-        let conn = Connection::open(file)?;
+        let conn = Connection::open(&file)?;
         conn.busy_timeout(BUSY)?;
-        let mut store = Store { conn };
+        let mut store = Store { conn, file };
         let version = store.version()?;
         if version > VERSION {
             return Err(newer(version));
@@ -114,6 +117,11 @@ impl Store {
         &self.conn
     }
 
+    /// Where the database is, for `reader`.
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
     /// Runs `f` in a `BEGIN IMMEDIATE` transaction and commits if it succeeds.
     pub fn write<T, E: From<rusqlite::Error>>(
         &mut self,
@@ -137,6 +145,13 @@ fn add_search(tx: &Transaction) -> rusqlite::Result<()> {
         index::record(tx, row.get(0)?)?;
     }
     index::save_model(tx)
+}
+
+/// A read-only connection to a database already opened, for reading on another thread.
+pub fn reader(file: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(BUSY)?;
+    Ok(conn)
 }
 
 #[cfg(unix)]

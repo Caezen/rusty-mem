@@ -2,17 +2,20 @@
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::thread;
 
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
 use serde_json::{Value, json};
 
 use crate::embed::{self, Vector};
-use crate::store::Store;
+use crate::store::{self, Store};
 
 /// The most wordings of one question that are searched.
 const WORDINGS: usize = 4;
 /// How far down each ranking is read.
 const DEPTH: i64 = 50;
+/// How many keyword matches are looked up to order equal ones by date.
+const LEADING: i64 = 4 * DEPTH;
 /// How alike two vectors must be to count as a match by meaning.
 const ALIKE: f32 = 0.25;
 /// The most words of one wording that are searched.
@@ -79,12 +82,28 @@ pub fn search(store: &Store, q: &Query) -> rusqlite::Result<Vec<Hit>> {
         .map(String::as_str)
         .collect();
     let terms: Vec<Vec<String>> = wordings.iter().map(|text| terms(text)).collect();
-    let mut lists = Vec::new();
-    for words in terms.iter().filter(|words| !words.is_empty()) {
-        lists.push(by_keyword(conn, words, &filter)?);
-    }
     let vectors: Vec<Vector> = wordings.iter().filter_map(|t| embed::embed(t)).collect();
-    lists.extend(by_meaning(conn, &vectors, &filter)?);
+    // Scoring every match takes tens of milliseconds a wording over many records, so each
+    // wording has its own thread and connection while this one compares the vectors.
+    let lists = thread::scope(|scope| -> rusqlite::Result<_> {
+        let filter = &filter;
+        let keywords: Vec<_> = terms
+            .iter()
+            .filter(|words| !words.is_empty())
+            .map(|words| {
+                let file = store.file();
+                scope.spawn(move || by_keyword(&store::reader(file)?, words, filter))
+            })
+            .collect();
+        let mut lists = by_meaning(conn, &vectors, filter)?;
+        for keyword in keywords {
+            match keyword.join() {
+                Ok(list) => lists.push(list?),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        Ok(lists)
+    })?;
 
     let mut scores: HashMap<i64, f64> = HashMap::new();
     for list in &lists {
@@ -97,13 +116,17 @@ pub fn search(store: &Store, q: &Query) -> rusqlite::Result<Vec<Hit>> {
     )?;
     let mut ranked = Vec::new();
     for (id, mut score) in scores {
-        let (superseded, age, at) = weigh.query_row([id], |r| {
+        let found = weigh.query_row([id], |r| {
             Ok((
                 r.get::<_, bool>(0)?,
                 r.get::<_, Option<f64>>(1)?,
                 r.get::<_, String>(2)?,
             ))
-        })?;
+        });
+        // Another process may have dropped it since it was ranked.
+        let Some((superseded, age, at)) = found.optional()? else {
+            continue;
+        };
         if superseded {
             score *= 0.5;
         }
@@ -289,12 +312,25 @@ fn terms(text: &str) -> Vec<String> {
 fn by_keyword(conn: &Connection, words: &[String], filter: &Filter) -> rusqlite::Result<Vec<i64>> {
     // Words hold letters and digits only, so quoting them leaves no query syntax.
     let quoted: Vec<String> = words.iter().map(|word| format!("\"{word}\"")).collect();
-    let mut statement = conn.prepare(&format!(
-        "SELECT d.id FROM docs_fts CROSS JOIN docs d ON d.id = docs_fts.rowid
-         WHERE docs_fts MATCH ?{}
-         ORDER BY bm25(docs_fts, 3.0, 1.0), d.at DESC, d.id DESC LIMIT {DEPTH}",
-        filter.sql
-    ))?;
+    let score = "bm25(docs_fts, 3.0, 1.0)";
+    // `docs` rows are large and there can be a match in most of them. Without filters only
+    // the leading matches are looked up; with them every match must be.
+    let sql = if filter.sql.is_empty() {
+        format!(
+            "SELECT d.id FROM (SELECT rowid AS id, {score} AS score FROM docs_fts
+                 WHERE docs_fts MATCH ? ORDER BY score, rowid DESC LIMIT {LEADING}) found
+             CROSS JOIN docs d ON d.id = found.id
+             ORDER BY found.score, d.at DESC, d.id DESC LIMIT {DEPTH}"
+        )
+    } else {
+        format!(
+            "SELECT d.id FROM docs_fts CROSS JOIN docs d ON d.id = docs_fts.rowid
+             WHERE docs_fts MATCH ?{}
+             ORDER BY {score}, d.at DESC, d.id DESC LIMIT {DEPTH}",
+            filter.sql
+        )
+    };
+    let mut statement = conn.prepare(&sql)?;
     let values = std::iter::once(quoted.join(" OR ")).chain(filter.values.iter().cloned());
     statement
         .query_map(params_from_iter(values), |r| r.get(0))?
