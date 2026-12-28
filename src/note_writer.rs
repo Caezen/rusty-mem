@@ -71,6 +71,12 @@ pub fn new_id() -> String {
         .collect()
 }
 
+/// The name of a note's file, without `.md`.
+pub(crate) fn note_name(n: &NewNote, id: &str) -> String {
+    let title = slug(&scrub(&n.title), "note");
+    format!("{}-{title}-{id}", n.kind.as_str())
+}
+
 /// Writes one decision or lesson. A file that is already there is left as it is, and
 /// reported as `AlreadyExists`.
 pub fn write_note(
@@ -83,11 +89,7 @@ pub fn write_note(
     if id.len() != 4 || !id.bytes().all(|b| ID_CHARS.contains(&b)) {
         return Err(invalid("a note ID is four letters or digits"));
     }
-    let name = format!(
-        "{}-{}-{id}",
-        n.kind.as_str(),
-        slug(&scrub(&n.title), "note")
-    );
+    let name = note_name(n, id);
     let mut description = one_line(&n.description, MAX_DESCRIPTION);
     if description.is_empty() {
         description = one_line(&n.title, MAX_DESCRIPTION);
@@ -132,10 +134,7 @@ pub fn append_chat(
     };
     let (year, month) = (&date[..4], &date[5..7]);
     let machine = slug(machine, "pc");
-    let key: String = key
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || ":_-".contains(*c))
-        .collect();
+    let key = chat_key(key);
     let marker = format!("<!-- rusty-mem:{key} -->");
     // Stored text must not pass for a marker.
     let safe = |text: &str| one_line(text, MAX_TEXT).replace("<!--", "<! --");
@@ -198,6 +197,44 @@ pub fn append_chat(
         }
     };
     Ok(path)
+}
+
+/// A chat entry's key as its marker has it.
+pub(crate) fn chat_key(key: &str) -> String {
+    key.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || ":_-".contains(*c))
+        .collect()
+}
+
+/// A chat file without the entries whose keys are wanted gone, and how many went. An entry
+/// runs from the blank line before its dated heading to its marker; every other byte is
+/// kept.
+pub(crate) fn without_entries(text: &str, wanted: impl Fn(&str) -> bool) -> (String, usize) {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut kept = vec![true; lines.len()];
+    let (mut heading, mut count) = (None, 0);
+    for (at, line) in lines.iter().enumerate() {
+        let dated = line.strip_prefix("## ").and_then(|rest| rest.get(..10));
+        if dated.is_some_and(is_date) {
+            heading = Some(at);
+        }
+        let marked = line
+            .trim_end()
+            .strip_prefix("<!-- rusty-mem:")
+            .and_then(|rest| rest.strip_suffix(" -->"));
+        let Some(key) = marked else {
+            continue;
+        };
+        if let Some(start) = heading.take()
+            && wanted(key)
+        {
+            let blank = start > 0 && lines[start - 1].trim().is_empty();
+            kept[start - usize::from(blank)..=at].fill(false);
+            count += 1;
+        }
+    }
+    let text = lines.iter().zip(kept).filter(|(_, kept)| *kept);
+    (text.map(|(line, _)| *line).collect(), count)
 }
 
 /// This PC's name as it appears in chat file names.
@@ -311,7 +348,7 @@ fn temporary(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 }
 
 /// Puts a new file in place whole, never over another.
-fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temp = temporary(path, bytes)?;
     // Unlike a rename, a hard link cannot replace a file.
     let done = fs::hard_link(&temp, path).or_else(|e| {
@@ -329,7 +366,7 @@ fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Puts a new version of one of our own files in place whole.
-fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // A linked file stays a link.
     let path = fs::canonicalize(path)?;
     let temp = temporary(&path, bytes)?;

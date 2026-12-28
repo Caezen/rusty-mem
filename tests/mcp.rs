@@ -34,7 +34,11 @@ impl Server {
             .env("RUSTY_MEM_DATA_DIR", home.path().join("data"))
             .env("CLAUDE_CONFIG_DIR", home.path().join("claude"))
             .env("CLAUDE_PROJECT_DIR", home.path().join("work"))
-            .env_remove("RUSTY_MEM_PROJECTS_DIR")
+            .env(
+                "RUSTY_MEM_PROJECTS_DIR",
+                home.path().join("claude/projects"),
+            )
+            .env("RUSTY_MEM_BIN_DIR", home.path().join("bin"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

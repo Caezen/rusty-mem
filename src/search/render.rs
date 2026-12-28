@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::Hit;
+use super::{Hit, Item};
 
 const SNIPPET: usize = 200;
 
@@ -61,6 +61,27 @@ pub fn label(hit: &Hit) -> String {
         label += " (superseded)";
     }
     label
+}
+
+/// An item in full, with a note's file and the items around it in the same chat.
+pub fn full(item: &Item, file: Option<&str>) -> String {
+    let mut text = format!("{}\n", label(&item.hit));
+    if let Some(file) = file {
+        text += &format!("  File: {file}\n");
+    }
+    // Indented, so that stored text cannot pass for part of what is around it.
+    for line in item.text.lines() {
+        text += &format!("    {line}\n");
+    }
+    for (heading, hits) in [("Before", &item.before), ("After", &item.after)] {
+        if !hits.is_empty() {
+            text += &format!("  {heading}, in the same chat:\n");
+        }
+        for hit in hits {
+            text += &format!("    {}: {}\n", label(hit), hit.snippet);
+        }
+    }
+    text
 }
 
 /// The hits as text, one label and snippet each.

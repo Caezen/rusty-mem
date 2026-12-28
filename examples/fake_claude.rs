@@ -113,6 +113,17 @@ fn main() -> ExitCode {
             json!({"type": "result", "subtype": "error_max_structured_output_retries",
                 "is_error": true})
         ),
+        // Answers once the test has made `<log>.go`, so that it can act meanwhile.
+        Some("wait") => {
+            let go = PathBuf::from(format!("{log}.go"));
+            for _ in 0..600 {
+                if go.exists() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            result(false, reply);
+        }
         Some("hang") => {
             thread::sleep(Duration::from_secs(4));
             // Only reached if nobody stopped it.

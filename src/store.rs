@@ -75,7 +75,8 @@ ALTER TABLE sessions ADD COLUMN memory TEXT;
 PRAGMA user_version = 3;
 ";
 
-/// Version 4 adds history imported from other tools.
+/// Version 4 adds history imported from other tools and the list of what has been deleted,
+/// and stops IDs being used again.
 const IMPORT_SCHEMA: &str = "
 -- `origin` is the tool an item came from and `source_id` what tells it apart there.
 -- `meaning` is what its vector is made from, where that is not the body.
@@ -84,8 +85,39 @@ CREATE TABLE imports(
     source_id TEXT NOT NULL, project_id INTEGER NOT NULL, kind TEXT NOT NULL,
     title TEXT NOT NULL, body TEXT NOT NULL, meaning TEXT, at TEXT NOT NULL,
     UNIQUE(origin, source, source_id));
+-- What the user has deleted, by the identity capture and import go by. It holds no text.
+CREATE TABLE deleted(
+    kind TEXT NOT NULL, key TEXT NOT NULL, at TEXT NOT NULL DEFAULT '',
+    UNIQUE(kind, key, at));
+-- A deleted row's ID must never be another's: a chat is summarised up to a record ID, and a
+-- running summariser holds the IDs of its chat and summary.
+CREATE TABLE sessions_4(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL UNIQUE,
+    project_id INTEGER NOT NULL, cwd TEXT NOT NULL, first_at TEXT, last_at TEXT,
+    summarised_to INTEGER, projects TEXT, memory TEXT);
+INSERT INTO sessions_4 SELECT * FROM sessions;
+DROP TABLE sessions;
+ALTER TABLE sessions_4 RENAME TO sessions;
+CREATE TABLE records_4(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, uid TEXT NOT NULL UNIQUE,
+    agent_id TEXT, kind TEXT NOT NULL, text TEXT NOT NULL, tool TEXT, path TEXT,
+    at TEXT NOT NULL);
+INSERT INTO records_4 SELECT * FROM records;
+DROP TABLE records;
+ALTER TABLE records_4 RENAME TO records;
+CREATE INDEX records_by_session ON records(session_id, id);
+CREATE TABLE summaries_4(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL,
+    from_record INTEGER NOT NULL, to_record INTEGER NOT NULL, title TEXT NOT NULL,
+    body TEXT NOT NULL, at TEXT NOT NULL, reply TEXT NOT NULL,
+    written INTEGER NOT NULL DEFAULT 0);
+INSERT INTO summaries_4 SELECT * FROM summaries;
+DROP TABLE summaries;
+ALTER TABLE summaries_4 RENAME TO summaries;
 PRAGMA user_version = 4;
 ";
+
+pub mod deleted;
 
 pub struct Store {
     conn: Connection,
@@ -110,6 +142,8 @@ impl Store {
             return Err(newer(version));
         }
         store.use_wal()?;
+        // Freed space is overwritten, so that deleted text does not linger in the file.
+        store.conn.pragma_update(None, "secure_delete", "ON")?;
         store.conn.pragma_update(None, "synchronous", "NORMAL")?;
         if version < VERSION {
             store.write(|tx| -> rusqlite::Result<()> {
@@ -369,7 +403,7 @@ fn prompt_twin(tx: &Transaction, session: i64, r: &Record) -> rusqlite::Result<b
 
 /// Stores a record; false if it was already there.
 pub fn insert(tx: &Transaction, session: i64, r: &Record) -> rusqlite::Result<bool> {
-    if prompt_twin(tx, session, r)? {
+    if deleted::record_is_deleted(tx, r)? || prompt_twin(tx, session, r)? {
         return Ok(false);
     }
     let mut statement = tx.prepare_cached(

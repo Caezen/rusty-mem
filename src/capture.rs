@@ -10,6 +10,7 @@ use std::time::Duration;
 use rusqlite::{OptionalExtension, Transaction};
 
 use crate::project::{folder_key, identify, memory_path, norm};
+use crate::store::deleted::{CHAT, is_deleted};
 use crate::store::{Store, find_session, insert, project_id, session_row};
 use crate::transcript::parse_line;
 use serde_json::Value;
@@ -267,6 +268,15 @@ fn read_batch(tx: &Transaction, chat: &Chat, path: &Path) -> Result<Step, Box<dy
         .unwrap_or(0);
     let len = file.metadata()?.len();
     let mut offset = saved as u64;
+    // Nothing more of a deleted chat is stored, and what there is counts as read.
+    if len != offset && is_deleted(tx, CHAT, chat.session_id)? {
+        tx.execute(
+            "INSERT INTO sources(path, offset) VALUES (?1, ?2)
+             ON CONFLICT(path) DO UPDATE SET offset = excluded.offset",
+            (&key, len as i64),
+        )?;
+        return Ok(step);
+    }
     if len == offset {
         return Ok(step);
     }

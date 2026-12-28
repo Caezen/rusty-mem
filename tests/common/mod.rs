@@ -196,6 +196,7 @@ impl Home {
             .env("RUSTY_MEM_DATA_DIR", self.data())
             .env("RUSTY_MEM_PROJECTS_DIR", self.projects())
             .env("CLAUDE_CONFIG_DIR", self.dir.path().join("claude"))
+            .env("RUSTY_MEM_BIN_DIR", self.dir.path().join("bin"))
             .env("FAKE_CLAUDE_LOG", self.call_log())
             .env_remove("FAKE_CLAUDE_REPLY")
             .env_remove("FAKE_CLAUDE_MODE")

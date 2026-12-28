@@ -265,3 +265,154 @@ fn vectors_follow_their_item_and_ids_are_never_reused() {
     let third = add(&mut store, 3, "the puffin", true);
     assert!(third > second && second > first, "{first} {second} {third}");
 }
+
+#[test]
+fn a_deleted_row_does_not_give_its_id_to_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    assert!(add(&mut store, &record("a:0", "2026-01-02")));
+    let first: i64 = one(&mut store, "SELECT max(id) FROM records");
+    store
+        .write(|tx| tx.execute("DELETE FROM records", []))
+        .unwrap();
+    assert!(add(&mut store, &record("b:0", "2026-01-03")));
+    assert!(one::<i64>(&mut store, "SELECT max(id) FROM records") > first);
+    assert_eq!(one::<i64>(&mut store, "PRAGMA secure_delete"), 1);
+}
+
+/// A database as version 3 left it, with a chat, its summary, a waiting job and the search
+/// rows of all three kinds of item.
+fn version_3(dir: &Path) -> Connection {
+    let mut old = Connection::open(dir.join("rusty-mem.db")).unwrap();
+    old.execute_batch(SCHEMA).unwrap();
+    let tx = old.transaction().unwrap();
+    tx.execute_batch(SEARCH_SCHEMA).unwrap();
+    tx.execute_batch(SUMMARY_SCHEMA).unwrap();
+    tx.execute_batch(
+        "INSERT INTO projects(id, key, name) VALUES (1, '/k', 'demo');
+         INSERT INTO sessions VALUES
+             (3, 's', 1, '/w', '2026-01-02', '2026-01-03', 7, '/p', '/p/demo/memory');
+         INSERT INTO records VALUES
+             (5, 3, 'a:0', NULL, 'prompt', 'paint the lighthouse', NULL, NULL, '2026-01-02'),
+             (7, 3, 'a:1', 'x', 'file_change', '/w/pier.rs', 'Edit', '/w/pier.rs', '2026-01-03');
+         INSERT INTO summaries VALUES
+             (2, 3, 0, 7, 'Harbour', 'Painted the buoy.', '2026-01-03', '{}', 1);
+         INSERT INTO jobs VALUES (3, 1, 2, 3, 'why', 7, 4);",
+    )
+    .unwrap();
+    index::record(&tx, 5).unwrap();
+    index::record(&tx, 7).unwrap();
+    let (title, body) = ("Harbour", "Painted the buoy.");
+    index::add(
+        &tx,
+        "summary",
+        2,
+        1,
+        None,
+        "summary",
+        "2026-01-03",
+        title,
+        body,
+        Some(body),
+    )
+    .unwrap();
+    index::save_model(&tx).unwrap();
+    tx.commit().unwrap();
+    old
+}
+
+/// Every row of the tables version 4 rebuilds, and of the ones beside them, as text.
+fn contents(conn: &Connection) -> Vec<String> {
+    let mut all = Vec::new();
+    for table in [
+        "sessions",
+        "records",
+        "summaries",
+        "jobs",
+        "docs",
+        "doc_vectors",
+    ] {
+        let mut statement = conn
+            .prepare(&format!("SELECT * FROM {table} ORDER BY 1"))
+            .unwrap();
+        let columns = statement.column_count();
+        let mut rows = statement.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let values: Vec<_> = (0..columns)
+                .map(|i| format!("{:?}", row.get_ref(i).unwrap()))
+                .collect();
+            all.push(format!("{table}: {}", values.join(" | ")));
+        }
+    }
+    all
+}
+
+/// The source and row of each item a word finds.
+fn finds(conn: &Connection, word: &str) -> Vec<(String, i64)> {
+    conn.prepare(
+        "SELECT d.src, d.src_id FROM docs_fts JOIN docs d ON d.id = docs_fts.rowid
+         WHERE docs_fts MATCH ?1",
+    )
+    .unwrap()
+    .query_map([word], |r| Ok((r.get(0)?, r.get(1)?)))
+    .unwrap()
+    .collect::<rusqlite::Result<_>>()
+    .unwrap()
+}
+
+#[test]
+fn migrating_version_3_loses_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = version_3(dir.path());
+    let before = contents(&old);
+    drop(old);
+    let mut store = Store::open(dir.path()).unwrap();
+    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 4);
+    let conn = store.conn();
+    assert_eq!(contents(conn), before);
+    for (word, src, id) in [
+        ("lighthouse", "record", 5),
+        ("pier", "record", 7),
+        ("buoy", "summary", 2),
+    ] {
+        assert_eq!(finds(conn, word), [(src.to_string(), id)], "{word}");
+    }
+    let broken: i64 = conn
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(broken, 0);
+    assert_eq!(
+        one::<String>(
+            &mut store,
+            "SELECT group_concat(integrity_check) FROM pragma_integrity_check"
+        ),
+        "ok"
+    );
+    assert!(add(&mut store, &record("b:0", "2026-01-04")));
+    assert_eq!(one::<i64>(&mut store, "SELECT max(id) FROM records"), 8);
+}
+
+#[test]
+fn a_migration_that_fails_leaves_version_3() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = version_3(dir.path());
+    // In the way of a table made partway through.
+    old.execute_batch("CREATE TABLE summaries_4(x)").unwrap();
+    let before = contents(&old);
+    let tables = |conn: &Connection| -> String {
+        let sql = "SELECT group_concat(sql, ';') FROM sqlite_master ORDER BY name";
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let schema = tables(&old);
+    drop(old);
+    assert!(Store::open(dir.path()).is_err());
+    let after = Connection::open(dir.path().join("rusty-mem.db")).unwrap();
+    let version: i64 = after
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 3);
+    assert_eq!(tables(&after), schema);
+    assert_eq!(contents(&after), before);
+}

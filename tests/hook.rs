@@ -61,6 +61,9 @@ impl Home {
         command
             .args(args)
             .env("RUSTY_MEM_DATA_DIR", self.data())
+            .env("RUSTY_MEM_PROJECTS_DIR", self.dir.path().join("projects"))
+            .env("RUSTY_MEM_BIN_DIR", self.dir.path().join("bin"))
+            .env("CLAUDE_CONFIG_DIR", self.dir.path())
             .env_remove("RUSTY_MEM_CHILD")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

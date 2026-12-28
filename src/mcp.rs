@@ -287,19 +287,7 @@ fn run_get(data_dir: &Path, arguments: &Map<String, Value>) -> Result<String, St
         text += &format!("No item has the ID {id}.\n");
     }
     for item in &items {
-        text += &format!("{}\n", search::label(&item.hit));
-        // Indented, so that stored text cannot pass for part of the reply around it.
-        for line in item.text.lines() {
-            text += &format!("    {line}\n");
-        }
-        for (heading, hits) in [("Before", &item.before), ("After", &item.after)] {
-            if !hits.is_empty() {
-                text += &format!("  {heading}, in the same chat:\n");
-            }
-            for hit in hits {
-                text += &format!("    {}: {}\n", search::label(hit), hit.snippet);
-            }
-        }
+        text += &search::full(item, None);
         text += "\n";
     }
     Ok(cut(text))

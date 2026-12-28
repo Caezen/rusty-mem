@@ -4,12 +4,14 @@ use std::env;
 use std::error::Error;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::capture::{baseline, capture_session};
 use crate::config::{self, Config};
 use crate::project::{ProjectRef, identify, is_own_folder, memory_dir, memory_path};
+use crate::store::deleted::empty_log;
 use crate::store::{Store, find_session, project_id, project_ref};
 use crate::{context, detach, log, notes, scrub, summary};
 
@@ -44,6 +46,8 @@ pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, 
     if event == "Stop" {
         return Ok(None);
     }
+    // What a delete could not finish; not waited for, so as not to hold up the chat.
+    empty_log(store.conn(), Duration::ZERO, true)?;
     let config = config::load_for(data_dir, Some(projects));
     let summaries = summary::allowed(&mut store, data_dir, &config)?;
     if event != "SessionStart" {

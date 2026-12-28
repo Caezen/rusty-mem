@@ -26,6 +26,11 @@ impl Home {
             .args(args)
             .env("RUSTY_MEM_DATA_DIR", self.dir.path().join("data"))
             .env("CLAUDE_CONFIG_DIR", self.dir.path().join("claude"))
+            .env(
+                "RUSTY_MEM_PROJECTS_DIR",
+                self.dir.path().join("claude/projects"),
+            )
+            .env("RUSTY_MEM_BIN_DIR", self.dir.path().join("bin"))
             .output()
             .unwrap()
     }
