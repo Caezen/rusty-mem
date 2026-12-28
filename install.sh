@@ -51,7 +51,8 @@ follow() { # <file>
 fetch() { # <file>: from the release into the temporary folder
     if command -v curl >/dev/null 2>&1; then
         curl -fsSL --proto-redir "=$scheme" -o "$dir/$1" "$from/$1" 2>/dev/null
-    elif wget --help 2>&1 | grep -q max-redirect; then
+    # Not wget2, which has the option too but takes a refused redirect as success.
+    elif wget --version 2>/dev/null | grep -q '^GNU Wget 1\.'; then
         follow "$1"
     else
         # A `wget` that cannot be told not to follow, such as BusyBox's, would also follow a

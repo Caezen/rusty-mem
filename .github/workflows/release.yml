@@ -124,7 +124,7 @@ jobs:
       - name: Only a public repo
         if: github.event.repository.visibility != 'public'
         run: |
-          echo '::error::the repository is not public, so nothing is published'
+          echo '::error::the repository was not public when this tag was pushed, so nothing is published; make it public, then delete the tag and push it again'
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
