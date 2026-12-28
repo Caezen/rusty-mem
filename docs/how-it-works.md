@@ -1,0 +1,128 @@
+# How it works
+
+The [README](../README.md) covers installing, what is stored and sent, and removal. The
+reasons behind the choices are in the [design](superpowers/specs/2026-12-27-rusty-mem-design.md).
+
+## Capture
+
+Four hooks (`SessionStart`, `Stop`, `PreCompact`, `SessionEnd`) read what is new in Claude
+Code's transcript. There is no hook on each tool call. Chats that already exist at install are
+not captured, nor is anything said while Rusty-Mem was uninstalled.
+
+A project is told by its Claude Code memory folder, so subfolders and worktrees of one git
+repo count as one project.
+
+## Summaries
+
+When a chat ends or is compacted, `claude -p` is run once, with your own login and no tools,
+MCP servers, settings or saved session. A chat with no file changes and fewer than three
+prompts is skipped. A new chat also picks up earlier chats that were never summarised and have
+been idle for 30 minutes. `rusty-mem summarise` runs whatever is due.
+
+It writes a summary to `chats-<year>-<month>-<PC>.md` and up to three `decision-*.md` or
+`lesson-*.md` notes in the project's memory folder. Notes that Rusty-Mem did not write,
+`MEMORY.md` and `todo.md` are never changed. Claude Code itself may create a `MEMORY.md` in a
+memory folder that has notes and none.
+
+`claude` is run with your environment as it is. `ANTHROPIC_API_KEY` is left alone because some
+people sign in that way.
+
+If `claude` cannot answer at all (not signed in, at its limit, not found), summaries pause for
+10 minutes, then an hour, then 6 hours at a time, and nothing is given up. A chat that gets an
+unusable reply is tried five times, and so is one that `claude` keeps refusing while it answers
+others; `rusty-mem summarise --retry` tries those again. If a memory folder cannot be written,
+the reply is kept and written later. Chats that were last active over 7 days ago, or while
+summaries were off, are not caught up.
+
+## Start of a chat
+
+At most 6,000 characters for the current project: current decisions and lessons, one line
+each; the last five chat summaries; and up to five open `- [ ]` items from the memory folder's
+`todo.md`, if it has one.
+
+## Search
+
+Claude has three tools: `search`, `get` for the full text of a result, and `remember` to save
+a decision or lesson straight away. You can search too:
+
+```
+rusty-mem search <words> [--also <rewording>]... [--project <name>] [--kind <kind>]
+          [--since <date>] [--until <date>] [--limit <n>] [--json]
+```
+
+It searches captured chats, imported history and Claude Code's memory notes. It matches by
+keyword and by meaning, with a small lookup-table [model](../assets/README.md) built into the
+program.
+
+## Looking after memories
+
+```
+rusty-mem list [--project <name>] [--kind <kind>] [--since <date>] [--until <date>]
+          [--limit <n>] [--json]
+rusty-mem show <id>... [--around <n>] [--json]
+rusty-mem edit <id>
+rusty-mem delete <id>... | --chat <session or record id> | --project <name>
+          [--yes] [--dry-run]
+```
+
+The IDs are those `search` and `list` print. These commands are for you; Claude is not offered
+them. They only ever change files Rusty-Mem wrote, in a memory folder. `MEMORY.md`, `todo.md`
+and notes without `source: rusty-mem` are shown but never changed.
+
+`edit` opens a copy of a decision or lesson in `VISUAL`, `EDITOR`, or Notepad (`vi` elsewhere);
+put quotes around a path with spaces if arguments follow it. An editor that returns at once
+needs its waiting option, such as `code --wait`. Secrets are removed from what you save. If the
+note changed meanwhile, say by sync, it is not overwritten and your copy is kept. If you break
+the header, the note as it was is kept beside it as `<name>.md.original`.
+
+`delete` shows what will go and asks first; `--yes` skips the question and is needed where
+there is no terminal, and `--dry-run` only shows.
+
+- An ID is a record, a summary (with its entry in the chat file), an imported item or a
+  Rusty-Mem note (the file is removed).
+- `--chat` is everything from one chat, including what is said in it later. Decisions and
+  lessons noted in it are kept; delete those by their IDs.
+- `--project` is everything the database holds for a project. Its Markdown notes are listed,
+  not deleted.
+
+What is deleted stays deleted when transcripts are read again or claude-mem is imported again.
+The list kept for this holds IDs and hashes, not text. The text is overwritten in Rusty-Mem's
+database. It is still in Claude Code's own transcripts, and may be in a summary or note made
+from it, in synced copies of a note and in git history. `uninstall --delete-data` removes the
+list with the rest of the data, so a later import would bring imported items back.
+
+## Importing from claude-mem
+
+```
+rusty-mem import claude-mem [<file>]
+```
+
+claude-mem may stay running. Running the import again adds only what is new, and another PC's
+database can be copied across and imported too. Imported items are not turned into notes.
+
+## Profiles and settings
+
+Each Claude Code profile (`CLAUDE_CONFIG_DIR`) is installed and uninstalled by itself and has
+its own queue of summaries. The program and data are shared, and are kept while another profile
+still has the hooks. A chat's notes go to the memory folder of the profile it was in, and a new
+chat is told of that folder only. On Windows a running program cannot be deleted, so
+`uninstall` moves it to the temporary folder.
+
+Settings are in `config.json` in the data folder:
+
+- `model`: `sonnet` unless set; `none` turns summaries off.
+- `claude_path`: where `claude` is, if it is not on the `PATH`.
+- `machine_name`: what this PC is called in chat file names.
+- `extra_note_folders`: other folders of Markdown notes to search, such as
+  `["/absolute/path/to/notes"]`. A leading `~` means your home folder; relative paths are
+  ignored with a warning.
+
+While `config.json` cannot be read, nothing is summarised; the log says why. Claude Code's
+`autoMemoryDirectory` setting is followed, and a note there belongs to the project named by
+`metadata.project` in its header. A note that is a symbolic link is only read if it points at
+a Markdown file.
+
+`RUSTY_MEM_DATA_DIR` moves the data folder and `RUSTY_MEM_BIN_DIR` the installed program.
+`RUSTY_MEM_PROJECTS_DIR` moves the projects folder, and `settings.json` is read from the folder
+above it. To try it without touching your own notes, set the first and last to temporary
+folders; `claude` keeps your login.

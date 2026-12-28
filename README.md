@@ -1,159 +1,188 @@
 # Rusty-Mem
 
-A small memory tool for Claude Code, written in Rust.
+A small memory for [Claude Code](https://code.claude.com), written in Rust. It keeps a note of
+what was done, decided and learnt in your chats, shows the recent part when a new chat starts,
+and lets Claude search the rest.
 
-**Under construction.** There are no downloads yet; it can be built from source and installed.
+**This is an early version.** Tests cover it, but it has not been used in interactive chats over
+long periods, and updating it while a chat is open has not been tried. On macOS and Linux it has
+only been tested automatically.
 
-## What it will do
+Rusty-Mem is an independent project. It is not made or endorsed by Anthropic, or by the authors
+of claude-mem.
 
-- Keep a note of what was done, decided and learnt in each chat.
-- Show recent work, decisions and lessons at the start of a chat.
-- Let Claude search past chats by meaning as well as by exact words.
-- Run nothing in the background between chats.
-- Remove secrets before anything is stored or sent. Scrubbing works by pattern, so it cannot catch everything.
+## What it does
+
+- Records each chat in a database on your PC: what you asked, what Claude replied, which files
+  were changed and which commands were run.
+- When a chat ends, has Claude summarise it, and saves decisions and lessons as Markdown notes
+  in Claude Code's own memory folder.
+- Starts each new chat with the current decisions and lessons, the last five summaries and open
+  to-do items.
+- Gives Claude tools to search past chats by meaning as well as by exact words.
+- Runs no background process or service between chats.
 
 ## Install
 
-```
-cargo run --release -- install [--model <name|none>] [--dry-run]
-```
+You need Claude Code 2.1.139 or later, signed in. There are downloads for Windows (x64), macOS
+(Apple silicon and Intel) and Linux (x86_64). Windows 10 is the one Windows it has been tried on.
 
-`install` copies the program to `%LOCALAPPDATA%\rusty-mem\bin` on Windows or `~/.local/bin`
-elsewhere (`RUSTY_MEM_BIN_DIR` overrides it), adds four hooks to Claude Code's
-`settings.json` and registers an MCP server with `claude mcp add`. The rest of your settings
-keeps its order, and a backup is made before the file is changed. Running it again updates an
-older copy. Chats that already exist are not captured, nor is anything said while it was
-uninstalled. It needs Claude Code 2.1.139 or later.
+Windows, in PowerShell, without administrator rights:
 
-Each Claude Code profile is installed and uninstalled by itself. The program and data are
-shared, and are kept while another profile still has the hooks. On Windows a running program
-cannot be deleted, so `uninstall` moves it to the temporary folder.
-
-`rusty-mem status [--json]` shows whether it is switched on and working, and exits with 1 if
-something needs attention. `rusty-mem summarise --retry` tries again the chats that were
-given up. `rusty-mem uninstall` takes out what `install` added and keeps your data;
-`--delete-data` removes the database, log and settings too. Notes in memory folders are
-always kept.
-
-## Bringing in claude-mem's history
-
-```
-rusty-mem import claude-mem [<file>]
+```powershell
+irm https://github.com/Caezen/rusty-mem/releases/latest/download/install.ps1 | iex
 ```
 
-It copies observations, session summaries and prompts from claude-mem's database
-(`~/.claude-mem/claude-mem.db` unless another is named) into Rusty-Mem's, with secrets removed,
-so that they can be searched. claude-mem's database is only read, and claude-mem may stay
-running. Running it again adds only what is new. Another PC's database can be copied across
-and imported too. Imported items are not turned into notes.
+macOS and Linux:
 
-Import is best done once, when switching over from claude-mem: a chat that both tools recorded
-would otherwise appear twice.
-
-Claude Code itself may create a `MEMORY.md` in a memory folder that has notes and none,
-listing them, Rusty-Mem's included. Rusty-Mem never writes that file.
-
-## Summaries
-
-When a chat ends or is compacted, `claude -p` is run once, with your own login and no tools,
-to summarise what is new. It writes the summary to `chats-<year>-<month>-<PC>.md` and up to
-three `decision-*.md` or `lesson-*.md` notes in the project's memory folder. Notes that
-Rusty-Mem did not write, `MEMORY.md` and `todo.md` are never changed. A new chat is then
-started with the current decisions and lessons, the last five summaries and open to-do items.
-`rusty-mem summarise` runs whatever is due.
-
-Each summary is one model call, which comes out of your Claude usage allowance. `claude` is
-run with your environment as it is, so if `ANTHROPIC_API_KEY` is set, `claude -p` may bill
-that key instead. The variable is left alone because some people sign in that way.
-
-If `claude` cannot answer at all (not signed in, at its limit, not found), summaries pause for
-10 minutes, then an hour, then 6 hours at a time, and nothing is given up. A chat that gets an
-unusable reply is tried five times, and so is one that `claude` keeps refusing while it answers
-others. If a memory folder cannot be written, the reply is kept and written later. Chats that
-were last active over 7 days ago, or while summaries were off, are not caught up. While
-`config.json` cannot be read, nothing is summarised; the log says why.
-
-Each Claude Code profile (`CLAUDE_CONFIG_DIR`) has its own queue. A chat's notes go to the
-memory folder of the profile it was in, and a new chat is told of that folder only, even where
-two profiles work in the same repo.
-
-These can be set in `config.json`, described below:
-
-- `model`: `sonnet` unless set; `none` turns summaries off.
-- `claude_path`: where `claude` is, if it is not on the `PATH`.
-- `machine_name`: what this PC is called in chat file names.
-
-To try it without touching your own notes, set `RUSTY_MEM_DATA_DIR` and
-`RUSTY_MEM_PROJECTS_DIR` to temporary folders; `claude` keeps your login, and
-`settings.json` is read from the folder above the projects folder.
-
-## Search
-
-```
-rusty-mem search <words> [--also <rewording>]... [--project <name>] [--kind <kind>]
-          [--since <date>] [--until <date>] [--limit <n>] [--json]
+```sh
+curl -fsSL https://github.com/Caezen/rusty-mem/releases/latest/download/install.sh | sh
 ```
 
-It searches captured chats and Claude Code's memory notes. Notes are
-looked for in `projects/*/memory` under `~/.claude`, or under `CLAUDE_CONFIG_DIR` if that is set.
-Other folders of Markdown notes can be listed in `config.json` in the data folder:
+With `wget`, use `wget -qO-` in place of `curl -fsSL`. You can open either script in a browser
+and read it first. It downloads the release, compares it with the published checksum and runs
+`rusty-mem install`, which:
 
-```json
-{ "extra_note_folders": ["/absolute/path/to/notes"] }
+- copies the program to `%LOCALAPPDATA%\rusty-mem\bin` on Windows, or `~/.local/bin`;
+- adds four hooks to Claude Code's `settings.json`, after saving a copy of the file beside it;
+- registers an MCP server named `rusty-mem` with Claude Code.
+
+Run the same command again to update. There is no automatic update. Chats that already exist
+when you install are not captured.
+
+The program is **not added to your `PATH`** by the installer. Where this page says `rusty-mem`,
+give the full path:
+
+```powershell
+& "$env:LOCALAPPDATA\rusty-mem\bin\rusty-mem.exe" status
 ```
 
-A leading `~` means your home folder; relative paths are ignored with a warning. Claude
-Code's `autoMemoryDirectory` setting is read too, and a note there belongs to the project
-named by `metadata.project` in its header. A note that is a symbolic link is only read if it
-points at a Markdown file.
-
-The data folder is `%LOCALAPPDATA%\rusty-mem` on Windows, `~/Library/Application Support/rusty-mem`
-on macOS and `~/.local/share/rusty-mem` on Linux. `RUSTY_MEM_DATA_DIR` overrides it.
-
-`rusty-mem mcp` serves Claude Code as an MCP server: `search` and `get` for the same search,
-and `remember` to save a decision or lesson straight away.
-
-The search model is described in [assets/README.md](assets/README.md).
-
-The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-27-rusty-mem-design.md).
-
-## Looking after memories
-
-```
-rusty-mem list [--project <name>] [--kind <kind>] [--since <date>] [--until <date>]
-          [--limit <n>] [--json]
-rusty-mem show <id>... [--around <n>] [--json]
-rusty-mem edit <id>
-rusty-mem delete <id>... | --chat <session or record id> | --project <name>
-          [--yes] [--dry-run]
+```sh
+~/.local/bin/rusty-mem status
 ```
 
-The IDs are those `search` and `list` print. These commands are for you; Claude is not offered
-them. They only ever change files Rusty-Mem wrote, in a memory folder. `MEMORY.md`, `todo.md`
-and notes without `source: rusty-mem` are shown but never changed.
+`status` shows whether it is switched on and working, and exits with 1 if something needs
+attention.
 
-`edit` opens a copy of a decision or lesson in `VISUAL`, `EDITOR`, or Notepad (`vi` elsewhere);
-put quotes around a path with spaces if arguments follow it. An editor that returns at once
-needs its waiting option, such as `code --wait`. Secrets are removed from what you save. If the
-note changed meanwhile, say by sync, it is not overwritten and your copy is kept. If you break
-the header, the note as it was is kept beside it as `<name>.md.original`.
+## Your data
 
-`delete` shows what will go and asks first; `--yes` skips the question and is needed where
-there is no terminal, and `--dry-run` only shows.
+**What is stored**: your prompts and Claude's replies (long ones shortened), the paths of files
+changed, commands (shortened) and the names of other tools used, subagents' work included. The
+output of tools is not stored.
 
-- An ID is a record, a summary (with its entry in the chat file), an imported item or a
-  Rusty-Mem note (the file is removed).
-- `--chat` is everything from one chat, including what is said in it later. Decisions and
-  lessons noted in it are kept; delete those by their IDs.
-- `--project` is everything the database holds for a project. Its Markdown notes are listed,
-  not deleted.
+**Where**: in a database on your PC, in `%LOCALAPPDATA%\rusty-mem`,
+`~/Library/Application Support/rusty-mem` or `~/.local/share/rusty-mem`; and as notes in the
+project's Claude Code memory folder, under `~/.claude/projects`.
 
-What is deleted stays deleted when transcripts are read again or claude-mem is imported again.
-The list kept for this holds IDs and hashes, not text. The text is overwritten in Rusty-Mem's
-database. It is still in Claude Code's own transcripts, and may be in a summary or note made
-from it, in synced copies of a note and in git history. `uninstall --delete-data` removes the
-list with the rest of the data, so a later import would bring imported items back.
+**What is sent to Anthropic.** Rusty-Mem itself makes no network connections. It runs
+`claude`, with your own login:
 
-## Licence
+- To summarise a chat, up to 100 KB of what is new in it, with the names and descriptions of
+  the project's existing notes, goes to the `sonnet` model. **This uses your Claude usage
+  allowance.** If `ANTHROPIC_API_KEY` is set, `claude` may bill that key instead.
+- What a new chat is started with, and what Claude finds by searching, becomes part of that
+  chat, like anything else Claude reads.
 
-[MIT](LICENSE)
+**Turning summaries off**: `rusty-mem install --model none`. Capture and search still work.
+Nothing is then sent for summarising, and no summaries or notes are written by themselves.
+
+**Secrets**: keys, tokens, passwords and private keys that match known patterns are replaced
+with `[removed: <kind>]` before text is stored, sent or written to a note, and only the name is
+kept of files such as `.env`. **Patterns cannot catch everything.** A secret written some other
+way will be stored and may be sent. Claude Code's own transcripts are not changed.
+
+You can browse, edit and delete what is kept: see
+[looking after memories](docs/how-it-works.md#looking-after-memories).
+
+## Between PCs
+
+Notes are plain Markdown files in Claude Code's memory folder. If you already sync that folder,
+the other PC sees them. Each PC writes its own file of chat summaries, so two PCs do not write
+the same file. Rusty-Mem does no syncing itself, and the database stays on each PC.
+
+## Coming from claude-mem
+
+```
+rusty-mem import claude-mem
+```
+
+It copies observations, session summaries and prompts from `~/.claude-mem/claude-mem.db` (or a
+file you name) so that they can be searched, with secrets removed. That database is only read.
+It is best done once, when you switch over: a chat that both tools recorded appears twice.
+
+## What it costs your PC
+
+Measured on one older Windows laptop:
+
+| | |
+|---|---|
+| Program | about 13 MB |
+| Between chats | no background process or service |
+| Helper for search, while a chat is open | 24-25 MB of memory |
+| Each hook | usually 40-60 ms |
+| Search with 35,000 items | about 0.1 s |
+| Importing 35,000 items from claude-mem | about 20 s, giving a database of about 145 MB |
+| A summary | runs Claude Code briefly: about 5 s and 180 MB |
+
+On 60 questions over one real history, the right note was in the top ten 80% of the time when
+Claude added rewordings of the question, and 67% without. Your history will differ.
+
+## Uninstall
+
+```
+rusty-mem uninstall
+```
+
+It removes the hooks, the MCP server and the program, and keeps your data.
+`uninstall --delete-data` removes the database, log and settings too. Notes in memory folders
+are always kept, as are the copies of `settings.json` made beside it.
+
+## If something goes wrong
+
+Start with `rusty-mem status`, which also shows the last lines of the log.
+
+**Windows may warn about the program.** It is not code-signed, so SmartScreen or your antivirus
+may warn about it or block it. Microsoft Defender flagged one development build as a threat,
+which was a false positive. Do not take that on trust for the copy you have: check that its
+checksum matches the one published with the release, and do not run it if it does not. If your
+protection blocks a copy that does match, leave your protection as it is; you can
+[report the false positive to Microsoft](https://www.microsoft.com/en-us/wdsi/filesubmission),
+wait for the next release, or build from source.
+
+**Checking a download yourself.** Each release has a `SHA256SUMS` file. Download it and the
+archive for your system, then:
+
+```powershell
+(Get-FileHash rusty-mem-windows-x64.zip).Hash
+Get-Content SHA256SUMS   # the same, apart from the case of the letters
+```
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS      # Linux
+shasum -a 256 --check --ignore-missing SHA256SUMS  # macOS
+```
+
+The checksum shows that the file arrived whole. It comes from the same place as the file, so it
+is not proof of who built it. Releases also carry a build provenance attestation, which
+`gh attestation verify <archive> --repo Caezen/rusty-mem` checks.
+
+**Another version**: set `RUSTY_MEM_VERSION` to it, such as `v0.1.0`, before running the
+install script.
+
+## Build from source
+
+You need a current stable [Rust](https://rustup.rs) and a C compiler, which builds SQLite.
+
+```sh
+git clone https://github.com/Caezen/rusty-mem
+cd rusty-mem
+cargo run --release --locked -- install
+```
+
+`install --dry-run` shows what would change without changing it.
+
+## More
+
+- [How it works](docs/how-it-works.md): summaries, search, commands and settings
+- [Security](SECURITY.md), [changes](CHANGELOG.md), [third-party software](THIRD-PARTY.md)
+- [MIT licence](LICENSE), copyright Caezen Ltd
