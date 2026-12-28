@@ -226,8 +226,10 @@ impl Home {
     }
 
     pub fn calls(&self) -> Vec<Value> {
-        fs::read_to_string(self.call_log())
-            .unwrap_or_default()
+        let log = fs::read_to_string(self.call_log()).unwrap_or_default();
+        // A call still being written has no line end yet.
+        let whole = log.rfind('\n').map_or("", |end| &log[..end]);
+        whole
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
