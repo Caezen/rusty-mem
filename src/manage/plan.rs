@@ -1,15 +1,28 @@
 //! Works out what a `delete` would remove, and how to show it, before anything is asked.
 
 use std::error::Error;
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
-use super::delete::chat_files;
-use super::{note_path, own_note, real_name};
+use super::files::{Folders, chat_files, copies, own_note};
+use super::{note_path, real_name};
 use crate::note_writer::chat_key;
+use crate::project::norm;
 use crate::search::{self, Item};
+use crate::store::deleted::{CHAT, ID, PROJECT, hash, is_deleted};
 use crate::store::{Store, projects_called};
+
+/// A note that is to go.
+pub(super) struct Note {
+    /// Where it is.
+    pub(super) file: PathBuf,
+    /// Its path in the index.
+    pub(super) stored: String,
+    /// What it held when it was shown.
+    pub(super) was: Vec<u8>,
+}
 
 /// What is to go, worked out before anything is asked.
 #[derive(Default)]
@@ -20,25 +33,42 @@ pub(super) struct Plan {
     pub(super) summaries: Vec<i64>,
     pub(super) imports: Vec<i64>,
     pub(super) projects: Vec<i64>,
-    /// Note files to remove: where each is, and its path in the index.
-    pub(super) notes: Vec<(PathBuf, String)>,
+    pub(super) notes: Vec<Note>,
     /// Keys of the entries to take out of chat files; one ending in `:` means every entry
     /// of a chat.
     pub(super) entries: Vec<String>,
+    /// The project as it was asked for.
+    pub(super) project: Option<String>,
     /// What the user is shown.
     pub(super) shown: String,
+    /// Why some of it cannot be deleted now.
+    pub(super) problems: Vec<String>,
+}
+
+impl Plan {
+    /// Whether all that was asked for has gone already.
+    pub(super) fn is_empty(&self) -> bool {
+        self.chats.is_empty()
+            && self.records.is_empty()
+            && self.summaries.is_empty()
+            && self.imports.is_empty()
+            && self.projects.is_empty()
+            && self.notes.is_empty()
+    }
 }
 
 /// Where an item is kept: its source, its row there and its kind.
-fn item(conn: &Connection, id: i64) -> Result<(String, i64, String), Box<dyn Error>> {
-    let found = conn
-        .query_row(
-            "SELECT src, src_id, kind FROM docs WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    Ok(found.ok_or_else(|| format!("No item has the ID {id}."))?)
+fn item(conn: &Connection, id: i64) -> rusqlite::Result<Option<(String, i64, String)>> {
+    conn.query_row(
+        "SELECT src, src_id, kind FROM docs WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .optional()
+}
+
+fn unknown(id: i64) -> Box<dyn Error> {
+    format!("No item has the ID {id}.").into()
 }
 
 /// The chat and end of a summary, which its entry in a chat file is marked with.
@@ -57,7 +87,8 @@ fn summary_key(conn: &Connection, summary: i64) -> rusqlite::Result<Option<Strin
 
 pub(super) fn by_ids(
     store: &Store,
-    folders: &[PathBuf],
+    data_dir: &Path,
+    folders: &Folders,
     ids: &[i64],
 ) -> Result<Plan, Box<dyn Error>> {
     let conn = store.conn();
@@ -66,7 +97,14 @@ pub(super) fn by_ids(
     ids.sort_unstable();
     ids.dedup();
     for &id in &ids {
-        let (src, row, _) = item(conn, id)?;
+        let Some((src, row, kind)) = item(conn, id)? else {
+            if !is_deleted(conn, ID, &id.to_string())? {
+                return Err(unknown(id));
+            }
+            plan.shown += &format!("  [{id}] was already deleted.\n");
+            continue;
+        };
+        let mut note = None;
         match src.as_str() {
             "record" => plan.records.push(row),
             "summary" => {
@@ -76,32 +114,57 @@ pub(super) fn by_ids(
             "import" => plan.imports.push(row),
             _ => {
                 let stored = note_path(conn, id)?.ok_or("the note has gone")?;
-                let real = own_note(folders, Path::new(&stored))?;
-                plan.notes.push((real, stored));
+                let file = own_note(folders, Path::new(&stored))?;
+                if kind == "chats" {
+                    return Err(format!(
+                        "{id} is a chat file, with the entries of every chat that month. \
+                         Delete a summary by its ID, or a chat with --chat."
+                    )
+                    .into());
+                }
+                let was = fs::read(&file)?;
+                note = Some(Note { file, stored, was });
             }
         }
         for Item { hit, .. } in search::get(store, &[id], 0)? {
             plan.shown += &format!("  {}\n      {}\n", search::label(&hit), hit.snippet);
         }
-        if let Some(path) = note_path(conn, id)? {
-            plan.shown += &format!("      the file {}\n", real_name(&path));
+        if let Some(note) = note {
+            plan.shown += &format!("      the file {}\n", shown(&note.file));
+            for copy in copies(data_dir, &note.file)? {
+                plan.shown += &format!("      and the copy of it {}\n", shown(&copy));
+            }
+            plan.notes.push(note);
         }
     }
-    for (file, _, count) in chat_files(folders, &plan.entries)? {
+    let (files, problems) = chat_files(folders, &plan.entries);
+    for (file, _, count) in files {
         plan.shown += &entries_in(&file, count);
     }
+    plan.problems = problems;
     Ok(plan)
 }
 
 pub(super) fn by_chat(
     store: &Store,
-    folders: &[PathBuf],
+    folders: &Folders,
     wanted: &str,
 ) -> Result<Plan, Box<dyn Error>> {
     let conn = store.conn();
     let session = match wanted.parse::<i64>() {
         Ok(id) => {
-            let (src, row, kind) = item(conn, id)?;
+            let Some((src, row, kind)) = item(conn, id)? else {
+                if !is_deleted(conn, ID, &id.to_string())? {
+                    return Err(unknown(id));
+                }
+                return Ok(Plan {
+                    shown: format!(
+                        "[{id}] was already deleted. If its chat is still there, name it \
+                         by its session ID.\n"
+                    ),
+                    ..Plan::default()
+                });
+            };
             let table = match src.as_str() {
                 "record" => "records",
                 "summary" => "summaries",
@@ -141,10 +204,17 @@ pub(super) fn by_chat(
             |r| r.get::<_, String>(0),
         )
         .optional()?;
-    let files = chat_files(folders, &plan.entries)?;
-    if known.is_none() && files.is_empty() {
+    let (files, problems) = chat_files(folders, &plan.entries);
+    if known.is_none() && files.is_empty() && problems.is_empty() {
+        if is_deleted(conn, CHAT, &session)? {
+            return Ok(Plan {
+                shown: format!("Chat {session} was already deleted.\n"),
+                ..Plan::default()
+            });
+        }
         return Err(format!("No chat {session} is known.").into());
     }
+    plan.problems = problems;
     plan.shown = format!(
         "  chat {session} ({}): {}, {}, and whatever is said in it later\n",
         known.unwrap_or_else(|| "not captured on this PC".to_string()),
@@ -170,24 +240,85 @@ pub(super) fn by_chat(
     Ok(plan)
 }
 
+/// The projects `wanted` names: by key, else by folder, else by name.
+fn named(conn: &Connection, wanted: &str) -> rusqlite::Result<Vec<i64>> {
+    let ids = |sql: &str, one: &str, other: &str| -> rusqlite::Result<Vec<i64>> {
+        conn.prepare(sql)?
+            .query_map(params![one, other], |r| r.get(0))?
+            .collect()
+    };
+    let path = Path::new(wanted);
+    let sql = "SELECT id FROM projects WHERE key IN (?1, ?2) ORDER BY id";
+    let mut found = ids(sql, wanted, &norm(path))?;
+    if found.is_empty() && wanted.contains(['/', '\\']) {
+        let typed: PathBuf = path
+            .components()
+            .filter(|part| *part != Component::CurDir)
+            .collect();
+        let real = fs::canonicalize(path).unwrap_or_else(|_| typed.clone());
+        found = ids(
+            "SELECT DISTINCT project_id FROM project_aliases
+             WHERE kind = 'path' AND value IN (?1, ?2) ORDER BY project_id",
+            &norm(&typed),
+            &norm(&real),
+        )?;
+    }
+    match found.is_empty() {
+        true => projects_called(conn, wanted),
+        false => Ok(found),
+    }
+}
+
+/// A project's name, its key and every folder it is known by.
+fn described(conn: &Connection, project: i64) -> rusqlite::Result<String> {
+    let (name, key): (String, String) = conn.query_row(
+        "SELECT name, key FROM projects WHERE id = ?1",
+        [project],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mut folders = conn
+        .prepare(
+            "SELECT value FROM project_aliases WHERE project_id = ?1 AND kind = 'path'
+             UNION SELECT memory FROM sessions WHERE project_id = ?1 AND memory IS NOT NULL",
+        )?
+        .query_map([project], |r| Ok(norm(Path::new(&r.get::<_, String>(0)?))))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    folders.sort();
+    folders.dedup();
+    let mut text = format!("  project {name}\n    key: {key}\n");
+    for folder in folders {
+        text += &format!("    folder: {folder}\n");
+    }
+    Ok(text)
+}
+
 pub(super) fn by_project(store: &Store, name: &str) -> Result<Plan, Box<dyn Error>> {
     let conn = store.conn();
-    let projects = projects_called(conn, name)?;
+    let projects = named(conn, name)?;
     if projects.is_empty() {
+        if is_deleted(conn, PROJECT, &hash(name))? {
+            return Ok(Plan {
+                shown: format!("The project {name} was already deleted.\n"),
+                ..Plan::default()
+            });
+        }
         let unknown = search::unknown_project(store, name)?;
         return Err(unknown.unwrap_or_default().into());
+    }
+    if projects.len() > 1 {
+        let mut all = format!("More than one project is called {name}:\n");
+        for &project in &projects {
+            all += &described(conn, project)?;
+        }
+        return Err(format!("{all}Give the key or a folder of the one to delete.").into());
     }
     let mut plan = Plan::default();
     let mut kept = String::new();
     for &project in &projects {
         let number = |sql: &str| conn.query_row(sql, [project], |r| r.get::<_, i64>(0));
-        let (called, key): (String, String) = conn.query_row(
-            "SELECT name, key FROM projects WHERE id = ?1",
-            [project],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        plan.shown += &described(conn, project)?;
         plan.shown += &format!(
-            "  project {called} ({key}):\n    chats: {}, records: {}, summaries: {}, \
+            "    chats: {}, records: {}, summaries: {}, \
              imported items: {}\n",
             number("SELECT count(*) FROM sessions WHERE project_id = ?1")?,
             number(
@@ -210,7 +341,12 @@ pub(super) fn by_project(store: &Store, name: &str) -> Result<Plan, Box<dyn Erro
         plan.shown += &format!("These Markdown notes are kept, and stay searchable:\n{kept}");
     }
     plan.projects = projects;
+    plan.project = Some(name.to_string());
     Ok(plan)
+}
+
+fn shown(path: &Path) -> String {
+    real_name(&path.to_string_lossy())
 }
 
 fn counted(number: i64, one: &str, many: &str) -> String {
@@ -222,6 +358,6 @@ fn entries_in(file: &Path, count: usize) -> String {
     format!(
         "  {} in {}\n",
         counted(count as i64, "entry", "entries"),
-        real_name(&file.to_string_lossy())
+        shown(file)
     )
 }

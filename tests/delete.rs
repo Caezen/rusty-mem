@@ -1,10 +1,9 @@
 //! Runs `delete` as a person would, and checks that what was deleted stays so.
-//! long-file: ok, the cases share one set of helpers.
+//! long-file: ok, one case for each way something deleted could stay or come back.
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,88 +11,9 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 mod common;
+mod deleting;
 use common::*;
-
-/// A word found nowhere else, so that its bytes can be looked for.
-const WORD: &str = "zyzzogeton";
-
-fn run(home: &Home, args: &[&str]) -> Output {
-    home.command(args)
-        .env_remove("RUSTY_MEM_TEST_TERMINAL")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
-}
-
-fn said(out: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    )
-}
-
-fn ok(home: &Home, args: &[&str]) -> String {
-    let out = run(home, args);
-    assert!(out.status.success(), "{out:?}");
-    String::from_utf8(out.stdout).unwrap()
-}
-
-/// Answers the question a terminal would be asked.
-fn answer(home: &Home, args: &[&str], typed: &str) -> Output {
-    let mut child = home
-        .command(args)
-        .env("RUSTY_MEM_TEST_TERMINAL", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(typed.as_bytes()).unwrap();
-    drop(stdin);
-    child.wait_with_output().unwrap()
-}
-
-/// The ID of the item whose text holds `word`, of a kind.
-fn id(home: &Home, kind: &str, word: &str) -> String {
-    let text = ok(home, &["list", "--kind", kind, "--limit", "100", "--json"]);
-    let found: Value = serde_json::from_str(&text).unwrap();
-    let hit = found.as_array().unwrap().iter().find(|hit| {
-        let holds = |key: &str| hit[key].as_str().unwrap().contains(word);
-        holds("snippet") || holds("title")
-    });
-    hit.unwrap_or_else(|| panic!("{word}: {text}"))["id"].to_string()
-}
-
-fn records(home: &Home) -> i64 {
-    home.number("SELECT count(*) FROM records")
-}
-
-/// Forgets how far the transcripts were read, so that they are read from the start.
-fn read_again(home: &Home, session: &str) {
-    home.database().execute("DELETE FROM sources", []).unwrap();
-    home.hook("Stop", session);
-}
-
-/// Whether the word is anywhere in the data folder's files.
-fn held(dir: &Path, word: &str) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            found.extend(held(&path, word));
-        } else if fs::read(&path).is_ok_and(|bytes| {
-            bytes
-                .to_ascii_lowercase()
-                .windows(word.len())
-                .any(|part| part == word.as_bytes())
-        }) {
-            found.push(path);
-        }
-    }
-    found
-}
+use deleting::*;
 
 fn queued(text: &str, at: &str) -> Value {
     json!({"type": "attachment", "at": at, "attachment": {"type": "queued_command",
@@ -168,27 +88,6 @@ fn a_twin_that_arrives_later_is_not_stored() {
     home.write("s1", Some(&later), &[prompt("something else")]);
     home.hook("Stop", "s1");
     assert_eq!(records(&home), 1);
-}
-
-/// Two chats summarised into one chat file, `s1` first.
-fn summarised() -> Home {
-    let home = Home::new();
-    fs::create_dir_all(home.memory()).unwrap();
-    home.chat("s1", &chat_lines());
-    assert_eq!(home.good(), 1);
-    home.chat("s2", &chat_lines());
-    assert_eq!(home.summarise(&[]), 1);
-    home
-}
-
-fn chats_file(home: &Home) -> PathBuf {
-    let notes = home.notes();
-    let name = &notes
-        .iter()
-        .find(|(name, _)| name.starts_with("chats-"))
-        .unwrap()
-        .0;
-    home.memory().join(name)
 }
 
 #[test]
@@ -340,29 +239,6 @@ fn a_deleted_note_is_not_written_again() {
     );
 }
 
-/// A claude-mem database holding one observation for a project.
-fn claude_mem(home: &Home, project: &str) -> PathBuf {
-    let file = home.dir.path().join("claude-mem.db");
-    let db = Connection::open(&file).unwrap();
-    db.execute_batch(
-        "CREATE TABLE observations(id INTEGER PRIMARY KEY, project TEXT, type TEXT,
-             narrative TEXT, created_at TEXT);
-         CREATE TABLE session_summaries(id INTEGER PRIMARY KEY, project TEXT, request TEXT,
-             created_at TEXT);
-         CREATE TABLE sdk_sessions(content_session_id TEXT, project TEXT);
-         CREATE TABLE user_prompts(id INTEGER PRIMARY KEY, content_session_id TEXT,
-             prompt_text TEXT, created_at TEXT);",
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO observations(project, type, narrative, created_at)
-         VALUES (?1, 'discovery', ?2, '2026-03-04T10:00:00Z')",
-        (project, format!("The {WORD} nests here.")),
-    )
-    .unwrap();
-    file
-}
-
 #[test]
 fn deleted_import_stays_deleted() {
     let home = Home::new();
@@ -379,7 +255,10 @@ fn deleted_import_stays_deleted() {
     assert!(text.contains("1 deleted earlier"), "{text}");
     assert_eq!(home.number("SELECT count(*) FROM imports"), 0);
     // Nor after a reinstall, which marks the transcripts as seen and leaves the data.
-    assert_eq!(home.number("SELECT count(*) FROM deleted"), 1);
+    assert_eq!(
+        home.number("SELECT count(*) FROM deleted WHERE kind = 'import'"),
+        1
+    );
 }
 
 #[test]

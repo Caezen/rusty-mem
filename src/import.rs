@@ -10,7 +10,7 @@ use rusqlite::{Connection, OpenFlags, Row, Transaction};
 
 use crate::index;
 use crate::scrub::scrub;
-use crate::store::deleted::{IMPORT, fnv, import_key, is_deleted};
+use crate::store::deleted::{CHAT, IMPORT, fnv, import_key, is_deleted};
 use crate::store::{Store, projects_called};
 
 mod words;
@@ -84,12 +84,15 @@ struct Old {
     project: String,
     /// What tells it apart from every other row, on whichever PC it is read.
     key: String,
+    /// Claude Code's ID of the chat it came from, where claude-mem says.
+    chat: String,
     fields: Vec<String>,
 }
 
 /// An item to store.
 struct Item {
     key: String,
+    chat: String,
     project: String,
     words: Words,
     at: String,
@@ -121,14 +124,18 @@ pub fn claude_mem(file: &Path, data_dir: &Path) -> Result<(), Box<dyn Error>> {
     for table in &tables {
         columns.push(check(&source, table.name, table.required).map_err(wrong)?);
     }
-    check(&source, SESSIONS.0, SESSIONS.1).map_err(wrong)?;
+    let chats = check(&source, SESSIONS.0, SESSIONS.1).map_err(wrong)?;
+    // What the chats table calls the ID that observations and summaries hold.
+    let link = ["memory_session_id", "sdk_session_id"]
+        .into_iter()
+        .find(|name| chats.contains(*name));
     let mut store = Store::open(data_dir)?;
     let mut projects = HashMap::new();
     let mut tallies = Vec::new();
     let mut read = 0;
     for (table, columns) in tables.iter().zip(&columns) {
         let mut tally = Tally::default();
-        let mut statement = source.prepare(&select(table, columns))?;
+        let mut statement = source.prepare(&select(table, columns, link))?;
         let mut rows = statement.query([])?;
         let mut batch = Vec::new();
         loop {
@@ -161,6 +168,17 @@ pub fn claude_mem(file: &Path, data_dir: &Path) -> Result<(), Box<dyn Error>> {
             println!("    {} deleted earlier and left out", tally.deleted);
         }
     }
+    let deleted_chats: bool = store.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM deleted WHERE kind = ?1)",
+        [CHAT],
+        |r| r.get(0),
+    )?;
+    if link.is_none() && deleted_chats {
+        println!(
+            "In this database the observations and session summaries of a deleted chat \
+             cannot be told from others, so any it has were imported."
+        );
+    }
     println!("Nothing in claude-mem was changed.");
     Ok(())
 }
@@ -184,8 +202,9 @@ fn check(source: &Connection, table: &str, required: &[&str]) -> Result<HashSet<
     }
 }
 
-/// `id, created_at, project, session, ID where it was made` and the table's text fields.
-fn select(table: &Table, columns: &HashSet<String>) -> String {
+/// `id, created_at, project, session, ID where it was made, chat` and the table's text
+/// fields.
+fn select(table: &Table, columns: &HashSet<String>, link: Option<&str>) -> String {
     let column = |name: &str| match columns.contains(name) {
         true => format!("t.{name}"),
         false => "NULL".to_string(),
@@ -208,8 +227,15 @@ fn select(table: &Table, columns: &HashSet<String>) -> String {
         (project, session)
     };
     let fields: Vec<String> = table.fields.iter().map(|name| column(name)).collect();
+    let chat = match link {
+        _ if table.name == PROMPTS.name => session.clone(),
+        Some(link) => format!(
+            "(SELECT s.content_session_id FROM sdk_sessions s WHERE s.{link} = {session} LIMIT 1)"
+        ),
+        None => "NULL".to_string(),
+    };
     format!(
-        "SELECT t.id, t.created_at, {project}, {session}, {}, {} FROM {} t ORDER BY t.id",
+        "SELECT t.id, t.created_at, {project}, {session}, {}, {chat}, {} FROM {} t ORDER BY t.id",
         column("origin_local_id"),
         fields.join(", "),
         table.name
@@ -236,16 +262,17 @@ fn old(row: &Row, table: &Table) -> rusqlite::Result<Old> {
     let at = text(row, 1)?;
     let made = text(row, 4)?;
     let id = if made.is_empty() { text(row, 0)? } else { made };
-    let chat = if table.name == PROMPTS.name || at.is_empty() {
+    let named = if table.name == PROMPTS.name || at.is_empty() {
         text(row, 3)?
     } else {
         String::new()
     };
-    let identity = format!("{}\0{id}\0{at}\0{chat}", table.name);
+    let identity = format!("{}\0{id}\0{at}\0{named}", table.name);
     Ok(Old {
         project: text(row, 2)?,
         key: format!("{:016x}", fnv(identity.as_bytes())),
-        fields: (5..5 + table.fields.len())
+        chat: text(row, 5)?,
+        fields: (6..6 + table.fields.len())
             .map(|column| text(row, column))
             .collect::<rusqlite::Result<_>>()?,
         at,
@@ -267,7 +294,7 @@ fn save(
             tally.there += 1;
             continue;
         }
-        if was_deleted(store.conn(), table.source, &old.key)? {
+        if was_deleted(store.conn(), table.source, &old.key, &old.chat)? {
             tally.deleted += 1;
             continue;
         }
@@ -277,6 +304,7 @@ fn save(
         };
         items.push(Item {
             key: old.key.clone(),
+            chat: old.chat.clone(),
             project: project_name(&old.project),
             words,
             at: old.at.clone(),
@@ -304,8 +332,12 @@ fn has(conn: &Connection, source: &str, key: &str) -> rusqlite::Result<bool> {
     .query_row((ORIGIN, source, key), |r| r.get(0))
 }
 
-fn was_deleted(conn: &Connection, source: &str, key: &str) -> rusqlite::Result<bool> {
-    is_deleted(conn, IMPORT, &import_key(ORIGIN, source, key))
+/// Whether the item, or the chat it came from, has been deleted.
+fn was_deleted(conn: &Connection, source: &str, key: &str, chat: &str) -> rusqlite::Result<bool> {
+    Ok(
+        is_deleted(conn, IMPORT, &import_key(ORIGIN, source, key))?
+            || is_deleted(conn, CHAT, chat)?,
+    )
 }
 
 /// Stores and indexes an item; false if it was there already, or has been deleted.
@@ -316,7 +348,7 @@ fn insert(
     projects: &mut HashMap<String, i64>,
 ) -> rusqlite::Result<bool> {
     // Two rows of one batch may be the same one.
-    if has(tx, source, &item.key)? || was_deleted(tx, source, &item.key)? {
+    if has(tx, source, &item.key)? || was_deleted(tx, source, &item.key, &item.chat)? {
         return Ok(false);
     }
     let project = match projects.get(&item.project.to_lowercase()) {
