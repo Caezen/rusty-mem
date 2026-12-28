@@ -2,8 +2,9 @@
 //!
 //! `cargo build --release && cargo run --release --example bench_search`
 //!
-//! The few words used here are a hard case for keyword search: nearly every record matches
-//! every query.
+//! It does so twice. With the few words listed below nearly every record matches every
+//! query, which is the worst case for keyword search. The wide vocabulary is nearer to real
+//! text. Each is searched with no filter and then by project, kind and date.
 
 use std::env;
 use std::error::Error;
@@ -14,13 +15,16 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rusty_mem::project;
 use rusty_mem::store::{Store, insert, project_id, session_row};
 use rusty_mem::transcript::{Kind, Record};
-use rusty_mem::{project, search};
 use serde_json::{Value, json};
 
 const RECORDS: usize = 50_000;
 const RUNS: usize = 30;
+const PROJECTS: usize = 5;
+/// The size of the wide vocabulary.
+const WIDE: usize = 20_000;
 const WORDS: &str = "the a to of and is in it on for was with this that file test build error \
     page user login report chart export import table column query index server client cache \
     timeout retry button form field date price order invoice payment email message upload \
@@ -48,32 +52,62 @@ impl Random {
             .wrapping_add(1);
         ((self.0 >> 33) as usize) % limit
     }
+}
 
-    /// Words from the front of the list come up far more often, as in real text.
-    fn sentence(&mut self, words: &[&str], length: usize) -> String {
-        let pick = |random: &mut Random| {
-            let at = random.below(words.len()) * random.below(words.len()) / words.len();
-            words[at]
-        };
-        let text: Vec<&str> = (0..length).map(|_| pick(self)).collect();
-        text.join(" ")
+/// Where the words of the invented text come from. Common ones come up far more often, as
+/// in real text.
+struct Vocabulary {
+    words: Vec<&'static str>,
+    wide: bool,
+}
+
+impl Vocabulary {
+    fn word(&self, random: &mut Random) -> String {
+        let count = self.words.len();
+        if !self.wide {
+            let at = random.below(count) * random.below(count) / count;
+            return self.words[at].to_string();
+        }
+        // Zipf's law over the listed words and then invented ones.
+        let share = random.below(1_000_000) as f64 / 1_000_000.0;
+        let at = (WIDE as f64).powf(share) as usize;
+        if let Some(word) = self.words.get(at) {
+            return word.to_string();
+        }
+        const SYLLABLES: [&str; 20] = [
+            "ka", "lo", "mi", "ren", "tu", "sa", "vel", "or", "pin", "da", "gro", "ne", "qua",
+            "bi", "shu", "zet", "mar", "fo", "ly", "ix",
+        ];
+        [1, 20, 400, 8000]
+            .iter()
+            .map(|place| SYLLABLES[(at / place) % 20])
+            .collect()
+    }
+
+    fn sentence(&self, random: &mut Random, length: usize) -> String {
+        let words: Vec<String> = (0..length).map(|_| self.word(random)).collect();
+        words.join(" ")
     }
 }
 
-fn fill(data: &Path, words: &[&str], random: &mut Random) -> Result<(), Box<dyn Error>> {
-    let mut store = Store::open(data)?;
-    let folder = project::ProjectRef {
-        key: "/bench/memory".to_string(),
-        name: "bench".to_string(),
-        root: "/bench".into(),
+fn folder(n: usize) -> project::ProjectRef {
+    project::ProjectRef {
+        key: format!("/bench-{n}/memory"),
+        name: format!("bench-{n}"),
+        root: format!("/bench-{n}").into(),
         own_root: true,
-    };
+    }
+}
+
+fn fill(data: &Path, words: &Vocabulary, random: &mut Random) -> Result<(), Box<dyn Error>> {
+    let mut store = Store::open(data)?;
     let numbers: Vec<usize> = (0..RECORDS).collect();
     for batch in numbers.chunks(5000) {
         store.write(|tx| -> rusqlite::Result<()> {
-            let project = project_id(tx, &folder)?;
             for &n in batch {
-                let session = session_row(tx, &format!("chat-{}", n / 100), project, "/bench")?;
+                let chat = n / 100;
+                let project = project_id(tx, &folder(chat % PROJECTS))?;
+                let session = session_row(tx, &format!("chat-{chat}"), project, "/bench")?;
                 let (kind, tool, length) = match n % 10 {
                     0 | 1 => (Kind::Prompt, None, 5 + random.below(30)),
                     2..=6 => (Kind::Reply, None, 20 + random.below(100)),
@@ -90,7 +124,7 @@ fn fill(data: &Path, words: &[&str], random: &mut Random) -> Result<(), Box<dyn 
                     uid: format!("bench-{n}:0"),
                     agent_id: None,
                     kind,
-                    text: random.sentence(words, length),
+                    text: words.sentence(random, length),
                     tool: tool.map(String::from),
                     path: None,
                     at,
@@ -163,137 +197,186 @@ fn program() -> Result<PathBuf, Box<dyn Error>> {
     Ok(path)
 }
 
+/// A temporary home holding a filled database and a few notes.
+struct Home {
+    dir: tempfile::TempDir,
+    program: PathBuf,
+}
+
+impl Home {
+    fn new(
+        program: &Path,
+        words: &Vocabulary,
+        random: &mut Random,
+    ) -> Result<Home, Box<dyn Error>> {
+        let home = Home {
+            dir: tempfile::tempdir()?,
+            program: program.to_path_buf(),
+        };
+        let memory = home.chats().join("memory");
+        fs::create_dir_all(&memory)?;
+        for n in 0..50 {
+            fs::write(
+                memory.join(format!("note-{n}.md")),
+                words.sentence(random, 80),
+            )?;
+        }
+        let start = Instant::now();
+        fill(&home.data(), words, random)?;
+        println!(
+            "indexed {RECORDS} records in {:.1} s",
+            start.elapsed().as_secs_f64()
+        );
+        Ok(home)
+    }
+
+    fn data(&self) -> PathBuf {
+        self.dir.path().join("data")
+    }
+
+    fn chats(&self) -> PathBuf {
+        self.dir.path().join("claude/projects/-bench")
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .args(args)
+            .env("RUSTY_MEM_DATA_DIR", self.data())
+            .env("CLAUDE_CONFIG_DIR", self.dir.path().join("claude"))
+            .env_remove("RUSTY_MEM_CHILD")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        command
+    }
+
+    /// Searches through the MCP server, and reports on the server's process.
+    fn search(&self, words: &Vocabulary, random: &mut Random) -> Result<(), Box<dyn Error>> {
+        let mut child = self.command(&["mcp"]).spawn()?;
+        let input = child.stdin.take().ok_or("no stdin")?;
+        let output = BufReader::new(child.stdout.take().ok_or("no stdout")?);
+        let mut server = Server {
+            child,
+            input,
+            output,
+        };
+        server.call("initialize", json!({"protocolVersion": "2025-06-18"}))?;
+        println!("idle, before searching: {}", process(server.child.id())?);
+        // The first call also indexes the notes, so it is not timed.
+        server.call(
+            "tools/call",
+            json!({"name": "search", "arguments": {"query": "warm up"}}),
+        )?;
+        let cases = [
+            ("no filter", json!({})),
+            ("by project", json!({"project": "bench-1"})),
+            ("by kind", json!({"kind": "reply"})),
+            ("since a date", json!({"since": "2026-07-01"})),
+        ];
+        for (name, filter) in cases {
+            let mut times = Vec::new();
+            for _ in 0..RUNS {
+                let mut arguments = filter.clone();
+                arguments["query"] = words.sentence(random, 6).into();
+                arguments["rewordings"] = (0..3)
+                    .map(|_| words.sentence(random, 5))
+                    .collect::<Vec<_>>()
+                    .into();
+                let params = json!({"name": "search", "arguments": arguments});
+                let start = Instant::now();
+                let reply = server.call("tools/call", params)?;
+                times.push(start.elapsed());
+                if !reply.contains("\"isError\":false") || reply.contains("Nothing found") {
+                    return Err(reply.into());
+                }
+            }
+            println!("search {name}, three rewordings: {}", spread(times));
+        }
+        println!("after the searches: {}", process(server.child.id())?);
+        thread::sleep(Duration::from_secs(10));
+        println!("10 s idle later:    {}", process(server.child.id())?);
+        drop(server.input);
+        server.child.wait()?;
+        Ok(())
+    }
+
+    /// Times the `Stop` hook with one new reply each run.
+    fn hook(&self, words: &Vocabulary, random: &mut Random) -> Result<(), Box<dyn Error>> {
+        let transcript = self.chats().join("session.jsonl");
+        let input = json!({"session_id": "bench-hook", "transcript_path": transcript,
+            "cwd": self.dir.path()})
+        .to_string();
+        let hook = || -> Result<Duration, Box<dyn Error>> {
+            let start = Instant::now();
+            let mut child = self.command(&["hook", "Stop"]).spawn()?;
+            child
+                .stdin
+                .take()
+                .ok_or("no stdin")?
+                .write_all(input.as_bytes())?;
+            child.wait()?;
+            Ok(start.elapsed())
+        };
+        // The first run records the baseline.
+        hook()?;
+        let mut times = Vec::new();
+        for n in 0..RUNS {
+            let line = json!({"type": "assistant", "uuid": format!("hook-{n}"),
+                "timestamp": "2026-12-01T00:00:00.000Z",
+                "message": {"content": [
+                    {"type": "text", "text": words.sentence(random, 120)}]}});
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&transcript)?;
+            writeln!(file, "{line}")?;
+            drop(file);
+            times.push(hook()?);
+        }
+        println!("hook with one new reply: {}", spread(times));
+        let stored: i64 = Store::open(&self.data())?.conn().query_row(
+            "SELECT count(*) FROM records WHERE uid LIKE 'hook-%'",
+            [],
+            |r| r.get(0),
+        )?;
+        println!("  replies it stored: {stored} of {RUNS}");
+        let mut times = Vec::new();
+        for _ in 0..RUNS {
+            let start = Instant::now();
+            self.command(&["--version"]).spawn()?.wait_with_output()?;
+            times.push(start.elapsed());
+        }
+        println!("  starting the program alone: {}", spread(times));
+        Ok(())
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let program = program()?;
     let size = fs::metadata(&program)
         .map_err(|e| format!("{}: {e}; build it first", program.display()))?
         .len();
-    let words: Vec<&str> = WORDS.split_whitespace().collect();
-    let mut random = Random(7);
-    let home = tempfile::tempdir()?;
-    let data = home.path().join("data");
-    let projects = home.path().join("claude/projects");
-    let chat = projects.join("-bench");
-    fs::create_dir_all(chat.join("memory"))?;
-    for n in 0..50 {
-        let text = random.sentence(&words, 80);
-        fs::write(chat.join(format!("memory/note-{n}.md")), text)?;
-    }
-
-    let start = Instant::now();
-    fill(&data, &words, &mut random)?;
-    println!(
-        "indexed {RECORDS} records in {:.1} s",
-        start.elapsed().as_secs_f64()
-    );
-
-    let command = |args: &[&str]| {
-        let mut command = Command::new(&program);
-        command
-            .args(args)
-            .env("RUSTY_MEM_DATA_DIR", &data)
-            .env("CLAUDE_CONFIG_DIR", home.path().join("claude"))
-            .env_remove("RUSTY_MEM_CHILD")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        command
-    };
-    let mut child = command(&["mcp"]).spawn()?;
-    let input = child.stdin.take().ok_or("no stdin")?;
-    let output = BufReader::new(child.stdout.take().ok_or("no stdout")?);
-    let mut server = Server {
-        child,
-        input,
-        output,
-    };
-    server.call("initialize", json!({"protocolVersion": "2025-06-18"}))?;
-    println!("idle, before searching: {}", process(server.child.id())?);
-
-    // The first call also indexes the notes, so it is not timed.
-    let call = |query: String, others: Vec<String>| json!({"name": "search", "arguments": {"query": query, "rewordings": others}});
-    server.call("tools/call", call("warm up".to_string(), Vec::new()))?;
-    let mut times = Vec::new();
-    for _ in 0..RUNS {
-        let query = random.sentence(&words, 6);
-        let others = (0..3).map(|_| random.sentence(&words, 5)).collect();
-        let params = call(query, others);
-        let start = Instant::now();
-        let reply = server.call("tools/call", params)?;
-        times.push(start.elapsed());
-        if !reply.contains("\"isError\":false") {
-            return Err(reply.into());
-        }
-    }
-    println!("search, three rewordings: {}", spread(times));
-    let store = Store::open(&data)?;
-    let mut times = Vec::new();
-    for _ in 0..RUNS {
-        let query = search::Query {
-            text: random.sentence(&words, 6),
-            rewordings: (0..3).map(|_| random.sentence(&words, 5)).collect(),
-            ..search::Query::default()
-        };
-        let start = Instant::now();
-        search::search(&store, &query)?;
-        times.push(start.elapsed());
-    }
-    drop(store);
-    println!("  of which ranking alone: {}", spread(times));
-    let after = process(server.child.id())?;
-    println!("after {RUNS} searches: {after}");
-    thread::sleep(Duration::from_secs(10));
-    println!("10 s idle later:    {}", process(server.child.id())?);
-    drop(server.input);
-    server.child.wait()?;
-
-    let transcript = chat.join("session.jsonl");
-    let input = json!({"session_id": "bench-hook", "transcript_path": transcript,
-        "cwd": home.path()})
-    .to_string();
-    let hook = || -> Result<Duration, Box<dyn Error>> {
-        let start = Instant::now();
-        let mut child = command(&["hook", "Stop"]).spawn()?;
-        child
-            .stdin
-            .take()
-            .ok_or("no stdin")?
-            .write_all(input.as_bytes())?;
-        child.wait()?;
-        Ok(start.elapsed())
-    };
-    // The first run records the baseline.
-    hook()?;
-    let mut times = Vec::new();
-    for n in 0..RUNS {
-        let line = json!({"type": "assistant", "uuid": format!("hook-{n}"),
-            "timestamp": "2026-12-01T00:00:00.000Z",
-            "message": {"content": [{"type": "text", "text": random.sentence(&words, 120)}]}});
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&transcript)?;
-        writeln!(file, "{line}")?;
-        drop(file);
-        times.push(hook()?);
-    }
-    println!("hook with one new reply: {}", spread(times));
-    let mut times = Vec::new();
-    for _ in 0..RUNS {
-        let start = Instant::now();
-        command(&["--version"]).spawn()?.wait_with_output()?;
-        times.push(start.elapsed());
-    }
-    println!("  starting the program alone: {}", spread(times));
-    let stored: i64 = Store::open(&data)?.conn().query_row(
-        "SELECT count(*) FROM records WHERE uid LIKE 'hook-%'",
-        [],
-        |r| r.get(0),
-    )?;
-    println!("  replies it stored: {stored} of {RUNS}");
     println!("program size: {:.2} MB", size as f64 / 1024.0 / 1024.0);
-    println!(
-        "database size: {:.1} MB",
-        fs::metadata(data.join("rusty-mem.db"))?.len() as f64 / 1024.0 / 1024.0
-    );
+    let mut words = Vocabulary {
+        words: WORDS.split_whitespace().collect(),
+        wide: false,
+    };
+    for wide in [false, true] {
+        words.wide = wide;
+        println!(
+            "\n== {} vocabulary",
+            if wide { "wide" } else { "worst-case" }
+        );
+        let mut random = Random(7);
+        let home = Home::new(&program, &words, &mut random)?;
+        home.search(&words, &mut random)?;
+        if !wide {
+            home.hook(&words, &mut random)?;
+        }
+        println!(
+            "database size: {:.1} MB",
+            fs::metadata(home.data().join("rusty-mem.db"))?.len() as f64 / 1024.0 / 1024.0
+        );
+    }
     Ok(())
 }
