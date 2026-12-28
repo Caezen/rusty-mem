@@ -30,6 +30,18 @@ given up. `rusty-mem uninstall` takes out what `install` added and keeps your da
 `--delete-data` removes the database, log and settings too. Notes in memory folders are
 always kept.
 
+## Bringing in claude-mem's history
+
+```
+rusty-mem import claude-mem [<file>]
+```
+
+It copies observations, session summaries and prompts from claude-mem's database
+(`~/.claude-mem/claude-mem.db` unless another is named) into Rusty-Mem's, with secrets removed,
+so that they can be searched. claude-mem's database is only read, and claude-mem may stay
+running. Running it again adds only what is new. Another PC's database can be copied across
+and imported too. Imported items are not turned into notes.
+
 ## Summaries
 
 When a chat ends or is compacted, `claude -p` is run once, with your own login and no tools,

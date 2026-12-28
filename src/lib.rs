@@ -7,6 +7,7 @@ pub mod context;
 pub mod detach;
 pub mod embed;
 pub mod hook;
+pub mod import;
 pub mod index;
 pub mod install;
 pub mod log;

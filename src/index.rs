@@ -173,8 +173,10 @@ pub(crate) fn update_model(store: &mut Store) -> rusqlite::Result<()> {
 /// Rebuilds the next batch of vectors and returns the last ID done, or `None` at the end.
 fn rebuild(tx: &Transaction, after: i64) -> rusqlite::Result<Option<i64>> {
     let mut statement = tx.prepare(
-        "SELECT d.id, d.src, d.kind, r.text, n.name, n.description, n.body, m.title, m.body
+        "SELECT d.id, d.src, d.kind, r.text, n.name, n.description, n.body,
+             coalesce(m.title, i.title), coalesce(m.body, i.body)
          FROM docs d
+         LEFT JOIN imports i ON d.src = 'import' AND i.id = d.src_id
          LEFT JOIN records r ON d.src = 'record' AND r.id = d.src_id
          LEFT JOIN notes n ON d.src = 'note' AND n.id = d.src_id
          LEFT JOIN summaries m ON d.src = 'summary' AND m.id = d.src_id
@@ -189,7 +191,7 @@ fn rebuild(tx: &Transaction, after: i64) -> rusqlite::Result<Option<i64>> {
         let vec = if src == "note" {
             let title = note_title(&text(row.get(4)?), &text(row.get(5)?));
             vector(&title, &text(row.get(6)?))
-        } else if src == "summary" {
+        } else if src == "summary" || src == "import" {
             vector(&text(row.get(7)?), &text(row.get(8)?))
         } else if has_meaning(&row.get::<_, String>(2)?) {
             vector("", &text(row.get(3)?))

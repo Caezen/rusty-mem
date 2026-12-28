@@ -125,6 +125,7 @@ fn database(
         "records": count("SELECT count(*) FROM records")?,
         "notes": count("SELECT count(*) FROM notes")?,
         "summaries": count("SELECT count(*) FROM summaries")?,
+        "imported": count("SELECT count(*) FROM imports")?,
     });
     value["waiting"] = json!(count(&format!(
         "SELECT count(*) FROM jobs WHERE attempts < {MAX_ATTEMPTS}"
@@ -233,10 +234,17 @@ impl Report {
         } else {
             let megabytes = database["bytes"].as_u64().unwrap_or_default() as f64 / 1_048_576.0;
             out += &format!("Database: {}, {megabytes:.1} MB\n", text(&database["path"]));
-            let counts: Vec<String> = ["projects", "chats", "records", "notes", "summaries"]
-                .iter()
-                .map(|name| format!("{} {name}", database[name]))
-                .collect();
+            let counts: Vec<String> = [
+                "projects",
+                "chats",
+                "records",
+                "notes",
+                "summaries",
+                "imported",
+            ]
+            .iter()
+            .map(|name| format!("{} {name}", database[name]))
+            .collect();
             out += &format!("Stored: {}\n", counts.join(", "));
         }
         if let Some(model) = value["model"].as_str() {

@@ -6,7 +6,7 @@ use std::slice;
 
 use rusty_mem::search::{self, Query};
 use rusty_mem::store::Store;
-use rusty_mem::{hook, install, log, mcp, notes, paths, scrub, status, summary};
+use rusty_mem::{hook, import, install, log, mcp, notes, paths, scrub, status, summary};
 
 const USAGE: &str = "usage: rusty-mem hook <event>
        rusty-mem search <words> [--also <words>]... [--project <name>] [--kind <kind>]
@@ -16,6 +16,7 @@ const USAGE: &str = "usage: rusty-mem hook <event>
        rusty-mem install [--model <name|none>] [--dry-run]
        rusty-mem uninstall [--delete-data]
        rusty-mem status [--json]
+       rusty-mem import claude-mem [<file>]
        rusty-mem --version";
 
 fn main() -> ExitCode {
@@ -32,6 +33,7 @@ fn main() -> ExitCode {
         Some("install") => return run_install(&args[1..]),
         Some("uninstall") => return run_uninstall(&args[1..]),
         Some("status") => return run_status(&args[1..]),
+        Some("import") => return run_import(&args[1..]),
         _ => return usage(),
     }
     ExitCode::SUCCESS
@@ -109,6 +111,27 @@ fn run_status(args: &[String]) -> ExitCode {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+fn run_import(args: &[String]) -> ExitCode {
+    let file = match args {
+        [from] if from == "claude-mem" => {
+            paths::home_dir().map(|home| home.join(".claude-mem/claude-mem.db"))
+        }
+        [from, file] if from == "claude-mem" => Some(file.into()),
+        _ => return usage(),
+    };
+    let (Some(file), Some(dir)) = (file, paths::data_dir()) else {
+        eprintln!("rusty-mem: no home folder");
+        return ExitCode::FAILURE;
+    };
+    match import::claude_mem(&file, &dir) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("rusty-mem: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 
