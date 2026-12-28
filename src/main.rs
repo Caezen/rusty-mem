@@ -6,11 +6,12 @@ use std::slice;
 
 use rusty_mem::search::{self, Query};
 use rusty_mem::store::Store;
-use rusty_mem::{hook, log, notes, paths, scrub};
+use rusty_mem::{hook, log, mcp, notes, paths, scrub};
 
 const USAGE: &str = "usage: rusty-mem hook <event>
        rusty-mem search <words> [--also <words>]... [--project <name>] [--kind <kind>]
                  [--since <date>] [--until <date>] [--limit <n>] [--json]
+       rusty-mem mcp
        rusty-mem --version";
 
 fn main() -> ExitCode {
@@ -22,6 +23,7 @@ fn main() -> ExitCode {
         Some("--version") => println!("rusty-mem {}", env!("CARGO_PKG_VERSION")),
         Some("hook") => run_hook(args.get(1).map_or("", String::as_str)),
         Some("search") => return run_search(&args[1..]),
+        Some("mcp") => return run_mcp(),
         _ => return usage(),
     }
     ExitCode::SUCCESS
@@ -30,6 +32,21 @@ fn main() -> ExitCode {
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
     ExitCode::from(2)
+}
+
+/// Serves Claude Code until it closes stdin.
+fn run_mcp() -> ExitCode {
+    let Some(dir) = paths::data_dir() else {
+        eprintln!("rusty-mem: no data folder");
+        return ExitCode::FAILURE;
+    };
+    match mcp::serve(&dir, io::stdin().lock(), io::stdout().lock()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("rusty-mem: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Brings the notes up to date, searches and prints.

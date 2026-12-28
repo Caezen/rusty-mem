@@ -30,6 +30,9 @@ Other folders of Markdown notes can be listed in `config.json` in the data folde
 The data folder is `%LOCALAPPDATA%\rusty-mem` on Windows, `~/Library/Application Support/rusty-mem`
 on macOS and `~/.local/share/rusty-mem` on Linux. `RUSTY_MEM_DATA_DIR` overrides it.
 
+`rusty-mem mcp` serves the same search to Claude Code as an MCP server, with a `search` and a
+`get` tool.
+
 The search model is described in [assets/README.md](assets/README.md).
 
 The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-27-rusty-mem-design.md).

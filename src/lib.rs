@@ -7,6 +7,7 @@ pub mod embed;
 pub mod hook;
 pub mod index;
 pub mod log;
+pub mod mcp;
 pub mod notes;
 pub mod paths;
 pub mod project;
