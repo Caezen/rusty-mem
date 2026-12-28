@@ -1,16 +1,21 @@
 use std::env;
 use std::io::{self, Read, Write};
 use std::panic;
+use std::path::Path;
 use std::process::ExitCode;
 use std::slice;
 
 use rusty_mem::search::{self, Query};
 use rusty_mem::store::Store;
-use rusty_mem::{hook, import, install, log, mcp, notes, paths, scrub, status, summary};
+use rusty_mem::{hook, import, install, log, manage, mcp, notes, paths, scrub, status, summary};
 
 const USAGE: &str = "usage: rusty-mem hook <event>
        rusty-mem search <words> [--also <words>]... [--project <name>] [--kind <kind>]
                  [--since <date>] [--until <date>] [--limit <n>] [--json]
+       rusty-mem list [--project <name>] [--kind <kind>] [--since <date>]
+                 [--until <date>] [--limit <n>] [--json]
+       rusty-mem show <id>... [--around <n>] [--json]
+       rusty-mem edit <id>
        rusty-mem mcp
        rusty-mem summarise [--retry] [--projects <folder>]
        rusty-mem install [--model <name|none>] [--dry-run]
@@ -28,6 +33,9 @@ fn main() -> ExitCode {
         Some("--version") => println!("rusty-mem {}", env!("CARGO_PKG_VERSION")),
         Some("hook") => run_hook(args.get(1).map_or("", String::as_str)),
         Some("search") => return run_search(&args[1..]),
+        Some("list") => return run_list(&args[1..]),
+        Some("show") => return run_show(&args[1..]),
+        Some("edit") => return run_edit(&args[1..]),
         Some("mcp") => return run_mcp(),
         Some("summarise") => return run_summarise(&args[1..]),
         Some("install") => return run_install(&args[1..]),
@@ -213,8 +221,77 @@ fn run_search(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn run_list(args: &[String]) -> ExitCode {
+    let (query, json) = match parse_query(args) {
+        Ok((query, json)) if query.text.is_empty() && query.rewordings.is_empty() => (query, json),
+        Ok(_) => return usage(),
+        Err(problem) => {
+            eprintln!("rusty-mem: {problem}");
+            return usage();
+        }
+    };
+    managed(|dir| manage::list(dir, &query, json))
+}
+
+fn run_show(args: &[String]) -> ExitCode {
+    let (mut ids, mut around, mut json) = (Vec::new(), 0, false);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--json" => json = true,
+            "--around" => match args.next().and_then(|n| n.parse().ok()) {
+                Some(n) => around = n,
+                None => return usage(),
+            },
+            id => match id.parse() {
+                Ok(id) => ids.push(id),
+                Err(_) => return usage(),
+            },
+        }
+    }
+    if ids.is_empty() {
+        return usage();
+    }
+    managed(|dir| manage::show(dir, &ids, around, json))
+}
+
+fn run_edit(args: &[String]) -> ExitCode {
+    match args {
+        [id] => match id.parse() {
+            Ok(id) => managed(|dir| manage::edit(dir, id)),
+            Err(_) => usage(),
+        },
+        _ => usage(),
+    }
+}
+
+/// Runs a command that looks after the memories: `false` or an error is a failure.
+fn managed(run: impl FnOnce(&Path) -> manage::Outcome) -> ExitCode {
+    let Some(dir) = paths::data_dir() else {
+        eprintln!("rusty-mem: no data folder");
+        return ExitCode::FAILURE;
+    };
+    match run(&dir) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("rusty-mem: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// The question and whether to print JSON, or what is wrong with the arguments.
 fn parse_search(args: &[String]) -> Result<(Query, bool), String> {
+    let (query, json) = parse_query(args)?;
+    if query.text.is_empty() {
+        return Err("nothing to search for".to_string());
+    }
+    Ok((query, json))
+}
+
+/// The options `search` and `list` share; other words are the question.
+fn parse_query(args: &[String]) -> Result<(Query, bool), String> {
     let mut query = Query::default();
     let mut json = false;
     let mut words: Vec<&str> = Vec::new();
@@ -250,9 +327,6 @@ fn parse_search(args: &[String]) -> Result<(Query, bool), String> {
         }
     }
     query.text = words.join(" ");
-    if words.is_empty() {
-        return Err("nothing to search for".to_string());
-    }
     Ok((query, json))
 }
 

@@ -11,6 +11,7 @@ pub mod import;
 pub mod index;
 pub mod install;
 pub mod log;
+pub mod manage;
 pub mod mcp;
 pub mod note_writer;
 pub mod notes;

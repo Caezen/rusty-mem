@@ -11,8 +11,10 @@ use crate::store::{self, Store, projects_called};
 
 mod render;
 use render::snippet;
-pub use render::{label, list, to_json};
+pub use render::{full, label, list, to_json};
 
+/// The most items one listing shows.
+const LISTED: usize = 1000;
 /// The most wordings of one question that are searched.
 const WORDINGS: usize = 4;
 /// How far down each ranking is read.
@@ -149,6 +151,27 @@ pub fn search(store: &Store, q: &Query) -> rusqlite::Result<Vec<Hit>> {
         if let Some(found) = load(conn, id, &terms)? {
             hits.push(found.hit);
         }
+    }
+    Ok(hits)
+}
+
+/// The newest items that pass the query's filters, newest first. Its words are not used.
+pub fn recent(store: &Store, q: &Query) -> rusqlite::Result<Vec<Hit>> {
+    let conn = store.conn();
+    let Some(filter) = filter(conn, q)? else {
+        return Ok(Vec::new());
+    };
+    let mut statement = conn.prepare(&format!(
+        "SELECT d.id FROM docs d WHERE 1{} ORDER BY d.at DESC, d.id DESC LIMIT {}",
+        filter.sql,
+        q.limit.clamp(1, LISTED)
+    ))?;
+    let ids = statement
+        .query_map(params_from_iter(&filter.values), |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    let mut hits = Vec::new();
+    for id in ids {
+        hits.extend(load(conn, id, &[])?.map(|found| found.hit));
     }
     Ok(hits)
 }

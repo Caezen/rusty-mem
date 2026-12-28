@@ -182,6 +182,17 @@ pub fn refresh_configured(store: &mut Store, data_dir: &Path) -> Vec<String> {
     problems
 }
 
+/// The memory folders there are, links resolved: each project's and the one that
+/// `autoMemoryDirectory` names. Rusty-Mem changes nothing outside these.
+pub(crate) fn memory_folders(projects_dir: &Path, config: &Config) -> Vec<PathBuf> {
+    let config = Config {
+        auto_memory: config.auto_memory.clone(),
+        ..Config::default()
+    };
+    let found = folders(projects_dir, &config);
+    found.into_iter().map(|folder| folder.dir).collect()
+}
+
 /// The folders to read; ones that resolve to the same place appear once.
 fn folders(projects_dir: &Path, config: &Config) -> Vec<Folder> {
     let mut chats: Vec<PathBuf> = fs::read_dir(projects_dir)

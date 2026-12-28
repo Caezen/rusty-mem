@@ -311,7 +311,7 @@ fn temporary(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 }
 
 /// Puts a new file in place whole, never over another.
-fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temp = temporary(path, bytes)?;
     // Unlike a rename, a hard link cannot replace a file.
     let done = fs::hard_link(&temp, path).or_else(|e| {
@@ -329,7 +329,7 @@ fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Puts a new version of one of our own files in place whole.
-fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // A linked file stays a link.
     let path = fs::canonicalize(path)?;
     let temp = temporary(&path, bytes)?;
