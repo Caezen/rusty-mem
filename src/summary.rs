@@ -7,8 +7,9 @@ use std::error::Error;
 use std::fs::TryLockError;
 use std::io::{self, ErrorKind};
 use std::path::Path;
+use std::time::Duration;
 
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 
 use crate::claude::Failure;
 use crate::config::{self, Config};
@@ -16,6 +17,7 @@ use crate::note_writer::{append_chat, machine, note_name, write_note};
 use crate::paths::{create_private_dir, private_file};
 use crate::project::{ProjectRef, folder_key, is_own_folder, memory_dir, notes_dir};
 use crate::scrub::scrub;
+use crate::store::deleted::{CHAT, empty_log, is_deleted};
 use crate::store::{Store, chat_ref};
 use crate::{claude, index, log};
 
@@ -63,6 +65,8 @@ pub fn run(data_dir: &Path, projects_dir: &Path) -> Result<usize, Box<dyn Error>
     let mut store = Store::open(data_dir)?;
     // A saved reply must be on the disk before notes are written from it.
     store.conn().pragma_update(None, "synchronous", "FULL")?;
+    // What a delete could not finish.
+    empty_log(store.conn(), Duration::from_secs(1), true)?;
     if !allowed(&mut store, data_dir, &config)? {
         return Ok(0);
     }
@@ -143,6 +147,9 @@ impl Run<'_> {
             let Some(found) = found else {
                 return Ok(false);
             };
+            if kept_project(tx, session)?.is_none() {
+                return Ok(false);
+            }
             let reply = read_saved(&found)
                 .ok_or_else(|| Trouble::Other("saved reply is damaged".into()))?;
             write_notes(config, projects_dir, &target, &reply, saved.to)
@@ -241,6 +248,12 @@ impl Run<'_> {
             let shared = !is_own_folder(&dir, &target.project.key);
             input::existing_notes(&dir, shared.then_some(target.project.name.as_str()))
         });
+        // Counted first: one deleted from here on means the reply is not to be used.
+        let part = Part {
+            from,
+            to,
+            records: count(conn, session, (from, to))?,
+        };
         let text = input::build(conn, session, (from, to), &notes.unwrap_or_default())?;
         let answer = claude::ask(
             &self.config,
@@ -262,9 +275,7 @@ impl Run<'_> {
             |r| r.get(0),
         )?;
         let reply = reply::check(&value, at).map_err(|why| Trouble::Claude(Failure::Chat(why)))?;
-        let id = self
-            .store
-            .write(|tx| save(tx, session, (from, to), &reply))?;
+        let id = self.store.write(|tx| save(tx, session, &part, &reply))?;
         Ok(id.map(|id| Saved { id, to }))
     }
 }
@@ -329,24 +340,56 @@ pub(crate) fn forget_note(tx: &Transaction, name: &str) -> rusqlite::Result<()> 
     Ok(())
 }
 
+/// The records a reply was made from: how many there were between two IDs.
+struct Part {
+    from: i64,
+    to: i64,
+    records: i64,
+}
+
+fn count(conn: &Connection, session: i64, (from, to): (i64, i64)) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT count(*) FROM records WHERE session_id = ?1 AND id > ?2 AND id <= ?3",
+        [session, from, to],
+        |r| r.get(0),
+    )
+}
+
+/// The project of a chat that has not been deleted.
+fn kept_project(tx: &Transaction, session: i64) -> rusqlite::Result<Option<i64>> {
+    let found: Option<(String, i64)> = tx
+        .query_row(
+            "SELECT session_id, project_id FROM sessions WHERE id = ?1",
+            [session],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match found {
+        Some((chat, project)) if !is_deleted(tx, CHAT, &chat)? => Ok(Some(project)),
+        _ => Ok(None),
+    }
+}
+
 /// Saves a reply and marks the chat summarised that far, in the one transaction.
 fn save(
     tx: &Transaction,
     session: i64,
-    (from, to): (i64, i64),
+    part: &Part,
     reply: &Reply,
 ) -> rusqlite::Result<Option<i64>> {
+    let (from, to) = (part.from, part.to);
     // Deleted while the model was answering.
-    let project: Option<i64> = tx
-        .query_row(
-            "SELECT project_id FROM sessions WHERE id = ?1",
-            [session],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(project) = project else {
+    let Some(project) = kept_project(tx, session)? else {
         return Ok(None);
     };
+    // The reply may say what a deleted record did: the chat waits, and is asked about anew.
+    if count(tx, session, (from, to))? < part.records {
+        tx.execute(
+            "UPDATE jobs SET not_before = unixepoch() + 60 WHERE session_id = ?1",
+            [session],
+        )?;
+        return Ok(None);
+    }
     let body = reply.summary.join("\n");
     tx.execute(
         "INSERT INTO summaries(session_id, from_record, to_record, title, body, at, reply)

@@ -181,7 +181,8 @@ fn edit_reindexes() {
         .filter(|entry| entry.as_ref().unwrap().path().is_dir())
         .count();
     assert_eq!(leftovers, 0);
-    let out = edit_note(&home, "pelicans", "pelicans", &[]);
+    let stayed: (&str, &Path) = ("FAKE_EDITOR_SLEEP_MS", Path::new("3500"));
+    let out = edit_note(&home, "pelicans", "pelicans", &[stayed]);
     assert!(said(&out).contains("Nothing was changed"), "{out:?}");
     let out = edit_note(
         &home,
@@ -284,6 +285,8 @@ fn editor_with_arguments_and_spaces() {
             .env_remove("EDITOR")
             .env(variable, value)
             .env("FAKE_EDITOR_LOG", &log)
+            .env("FAKE_EDITOR_FROM", "with")
+            .env("FAKE_EDITOR_TO", "with ")
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -311,4 +314,49 @@ fn broken_header_keeps_the_original() {
         message.contains("header") && message.contains(".original"),
         "{message}"
     );
+}
+
+/// The path after "kept in ", which is where the edited copy is.
+fn kept(out: &Output) -> PathBuf {
+    let message = said(out);
+    let after = message.split("kept in ").nth(1);
+    let after = after.unwrap_or_else(|| panic!("{message}"));
+    after.lines().next().unwrap().trim().into()
+}
+
+#[test]
+fn an_editor_that_returns_at_once_loses_nothing() {
+    let home = home();
+    // `code` without `--wait`: it is gone before anything is typed.
+    let out = edit_note(&home, "semicolons.", "semicolons.", &[]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(said(&out).contains("--wait"), "{out:?}");
+    assert!(kept(&out).is_file(), "{out:?}");
+}
+
+#[test]
+fn a_failed_save_says_where_the_copy_is() {
+    let home = home();
+    let file = home.memory().join(NOTE);
+    let before = note(&home);
+    for (from, to) in [("semicolons.", "gulls."), ("---\n\n", "gulls.\n")] {
+        let out = edit_note(&home, from, to, &[("FAKE_EDITOR_LOCK", &file)]);
+        unlock(&file);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(fs::read_to_string(kept(&out)).unwrap().contains("gulls."));
+        assert_eq!(note(&home), before);
+    }
+}
+
+// Only reached on Windows, where this clears the one attribute.
+#[allow(clippy::permissions_set_readonly_false)]
+fn unlock(file: &Path) {
+    for path in [file, file.parent().unwrap()] {
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        #[cfg(unix)]
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+        #[cfg(not(unix))]
+        permissions.set_readonly(false);
+        fs::set_permissions(path, permissions).unwrap();
+    }
 }

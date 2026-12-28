@@ -134,19 +134,27 @@ and notes without `source: rusty-mem` are shown but never changed.
 
 `edit` opens a copy of a decision or lesson in `VISUAL`, `EDITOR`, or Notepad (`vi` elsewhere);
 put quotes around a path with spaces if arguments follow it. An editor that returns at once
-needs its waiting option, such as `code --wait`. Secrets are removed from what you save. If the
-note changed meanwhile, say by sync, it is not overwritten and your copy is kept. If you break
-the header, the note as it was is kept beside it as `<name>.md.original`.
+needs its waiting option, such as `code --wait`: if it is gone within three seconds with nothing
+changed, the copy is kept and you are told where. Secrets are removed from what you save. If the
+note changed meanwhile, say by sync, or cannot be saved, your copy is kept. If you break the
+header, the note as it was is kept beside it as `<name>.md.original`.
 
 `delete` shows what will go and asks first; `--yes` skips the question and is needed where
 there is no terminal, and `--dry-run` only shows.
 
 - An ID is a record, a summary (with its entry in the chat file), an imported item or a
-  Rusty-Mem note (the file is removed).
+  Rusty-Mem note (the file and the `.original` copies of it are removed). A chat file holds
+  every chat of a month, so it is not deleted by ID.
 - `--chat` is everything from one chat, including what is said in it later. Decisions and
   lessons noted in it are kept; delete those by their IDs.
 - `--project` is everything the database holds for a project. Its Markdown notes are listed,
-  not deleted.
+  not deleted. If several projects have the name, they are listed with their folders; give the
+  key or a folder instead.
+
+"Deleted." means everything listed has gone. If a file cannot be read or changed, a note
+changed while the question waited, or another program is using the database, it says so and
+exits with 1. What is needed to finish is kept (and a chat you were deleting is no longer
+captured or summarised), so run the same command again.
 
 What is deleted stays deleted when transcripts are read again or claude-mem is imported again.
 The list kept for this holds IDs and hashes, not text. The text is overwritten in Rusty-Mem's

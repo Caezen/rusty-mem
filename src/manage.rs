@@ -4,25 +4,31 @@
 use std::env;
 use std::error::Error;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
 use crate::note_writer::{create, new_id, replace};
+use crate::notes;
 use crate::notes::parse::parse;
-use crate::paths::{self, create_private_dir, private_file};
-use crate::project::norm;
+use crate::paths::{create_private_dir, private_file};
 use crate::scrub::scrub;
 use crate::search::{self, Query};
 use crate::store::Store;
-use crate::{config, notes};
 
 mod delete;
+mod files;
 mod plan;
 pub use delete::{Target, delete};
+use files::{memory_folders, own_note};
 
+/// An editor gone sooner than this, with nothing changed, has most likely only handed the
+/// file to a window of its own.
+const MOMENT: Duration = Duration::from_secs(3);
 /// The most items `show` puts on either side of one.
 const MAX_AROUND: usize = 50;
 
@@ -113,46 +119,6 @@ fn real_name(stored: &str) -> String {
     }
 }
 
-/// The folders whose notes may be changed: this profile's memory folders, and those of the
-/// chats of other profiles.
-fn memory_folders(conn: &Connection, data_dir: &Path) -> rusqlite::Result<Vec<PathBuf>> {
-    let config = config::load(data_dir);
-    let mut folders = paths::projects_dir()
-        .map(|projects| notes::memory_folders(&projects, &config))
-        .unwrap_or_default();
-    let mut statement =
-        conn.prepare("SELECT DISTINCT memory FROM sessions WHERE memory IS NOT NULL")?;
-    for memory in statement.query_map([], |r| r.get::<_, String>(0))? {
-        folders.extend(fs::canonicalize(memory?).ok());
-    }
-    Ok(folders)
-}
-
-/// A file that Rusty-Mem wrote and may change: one of its notes, itself not a link, in a
-/// memory folder. Returns where it really is, or why it is left alone.
-fn own_note(folders: &[PathBuf], path: &Path) -> Result<PathBuf, String> {
-    let refused = |why: &str| format!("{}: {why}, so it is left as it is", path.display());
-    let meta = fs::symlink_metadata(path).map_err(|e| refused(&e.to_string()))?;
-    if !meta.is_file() {
-        return Err(refused("it is a link or not a file"));
-    }
-    let real = fs::canonicalize(path).map_err(|e| refused(&e.to_string()))?;
-    let folder = real.parent().map(norm);
-    if !folders.iter().any(|known| Some(norm(known)) == folder) {
-        return Err(refused("it is not in a memory folder"));
-    }
-    let name = real.file_name().unwrap_or_default().to_string_lossy();
-    let text = fs::read_to_string(&real).map_err(|e| refused(&e.to_string()))?;
-    let stem = name.strip_suffix(".md").unwrap_or(&name);
-    let kept = ["MEMORY.md", "todo.md"]
-        .iter()
-        .any(|kept| name.eq_ignore_ascii_case(kept));
-    if kept || parse(stem, &text).source != "rusty-mem" {
-        return Err(refused("Rusty-Mem did not write it"));
-    }
-    Ok(real)
-}
-
 /// Opens a decision or lesson in an editor and saves what comes back.
 pub fn edit(data_dir: &Path, id: i64) -> Outcome {
     let mut store = open(data_dir)?;
@@ -174,16 +140,25 @@ pub fn edit(data_dir: &Path, id: i64) -> Outcome {
     let work = data_dir.join(format!("edit-{}", new_id()));
     create_private_dir(&work)?;
     let copy = work.join(path.file_name().unwrap_or_default());
-    std::io::Write::write_all(
+    io::Write::write_all(
         &mut private_file().create_new(true).write(true).open(&copy)?,
         &original,
     )?;
+    let started = Instant::now();
     let ran = run_editor(&copy);
+    let quick = started.elapsed() < MOMENT;
     let edited = fs::read_to_string(&copy);
+    let kept = |why: String| format!("{why} Your copy is kept in {}", copy.display());
     if edited
         .as_ref()
         .is_ok_and(|text| text.as_bytes() == original)
     {
+        // Left as it is if the editor may still have it open.
+        if ran.is_ok() && quick {
+            let why = "The editor returned at once, so nothing was saved. If it opens a \
+                       window of its own, give it its waiting option, as in `code --wait`.";
+            return Err(kept(why.to_string()).into());
+        }
         let _ = fs::remove_dir_all(&work);
         ran?;
         println!("Nothing was changed.");
@@ -194,7 +169,6 @@ pub fn edit(data_dir: &Path, id: i64) -> Outcome {
     if let Ok(text) = &text {
         fs::write(&copy, text)?;
     }
-    let kept = |why: String| format!("{why} Your copy is kept in {}", copy.display());
     if let Err(e) = ran {
         return Err(kept(format!("{e}; the note is unchanged.")).into());
     }
@@ -213,14 +187,21 @@ pub fn edit(data_dir: &Path, id: i64) -> Outcome {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     // Not `.md`, so that nothing takes it for a note.
     let mut backup = path.with_file_name(format!("{name}.original"));
-    if broken {
-        if backup.exists() {
-            backup = path.with_file_name(format!("{name}.{}.original", new_id()));
+    let save = |backup: &mut PathBuf| -> io::Result<()> {
+        if broken {
+            if backup.exists() {
+                *backup = path.with_file_name(format!("{name}.{}.original", new_id()));
+            }
+            let was = String::from_utf8_lossy(&original);
+            create(backup, scrub(&was).as_bytes())?;
         }
-        let was = String::from_utf8_lossy(&original);
-        create(&backup, scrub(&was).as_bytes())?;
-    }
-    replace(&path, text.as_bytes())?;
+        replace(&path, text.as_bytes()).inspect_err(|_| {
+            if broken {
+                let _ = fs::remove_file(backup);
+            }
+        })
+    };
+    save(&mut backup).map_err(|e| kept(format!("The note could not be saved: {e}.")))?;
     let _ = fs::remove_dir_all(&work);
     notes::refresh_configured(&mut store, data_dir);
     if broken {

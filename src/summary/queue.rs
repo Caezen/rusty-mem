@@ -32,8 +32,10 @@ const FOLDER_WAIT: i64 = 10 * 60;
 pub fn queue(tx: &Transaction, session: i64) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO jobs(session_id, queued_at, not_before, seen_to)
-         VALUES (?1, unixepoch(), unixepoch(),
-             (SELECT coalesce(max(id), 0) FROM records WHERE session_id = ?1))
+         SELECT id, unixepoch(), unixepoch(),
+             (SELECT coalesce(max(id), 0) FROM records WHERE session_id = ?1)
+         FROM sessions WHERE id = ?1 AND session_id NOT IN
+             (SELECT key FROM deleted WHERE kind = 'chat')
          ON CONFLICT(session_id) DO UPDATE SET
              attempts = 0, not_before = excluded.not_before, last_error = NULL,
              general_seen = NULL, seen_to = excluded.seen_to

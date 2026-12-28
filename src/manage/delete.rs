@@ -1,21 +1,31 @@
 //! `delete`: shows what will go, asks, and removes it from the database and from the files
 //! Rusty-Mem wrote. What is deleted is listed, without its text, so that it stays deleted.
+//! Where a file cannot be changed, what is needed to finish is kept, and the same command
+//! finishes later.
 
 use std::env;
 use std::error::Error;
-use std::fs;
-use std::io::{self, BufRead, IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::fs::{self, TryLockError};
+use std::io::{self, BufRead, ErrorKind, IsTerminal, Write};
+use std::path::Path;
+use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, Transaction};
+use rusqlite::{OptionalExtension, Transaction};
 
-use super::plan::{Plan, by_chat, by_ids, by_project};
-use super::{Outcome, memory_folders, open, own_note};
-use crate::note_writer::{replace, without_entries};
+use super::files::{Folders, chat_files, copies, memory_folders, own_note};
+use super::plan::{Note, Plan, by_chat, by_ids, by_project};
+use super::{Outcome, open};
+use crate::note_writer::replace;
 use crate::paths::private_file;
+use crate::project::norm;
 use crate::store::Store;
-use crate::store::deleted::{CHAT, IMPORT, import_key, mark, mark_record};
+use crate::store::deleted::{
+    CHAT, ID, IMPORT, PROJECT, empty_log, hash, import_key, log_pending, mark, mark_record,
+};
 use crate::{index, notes, summary};
+
+/// How long emptying the log waits for another process to finish with it.
+const WAIT: Duration = Duration::from_secs(5);
 
 /// What to delete.
 pub enum Target {
@@ -27,37 +37,51 @@ pub enum Target {
 
 pub fn delete(data_dir: &Path, target: &Target, yes: bool, dry_run: bool) -> Outcome {
     let mut store = open(data_dir)?;
+    // What an earlier delete left in the log, whatever becomes of this one.
+    empty_log(store.conn(), Duration::ZERO, true)?;
     let folders = memory_folders(store.conn(), data_dir)?;
     let plan = match target {
-        Target::Ids(ids) => by_ids(&store, &folders, ids)?,
+        Target::Ids(ids) => by_ids(&store, data_dir, &folders, ids)?,
         Target::Chat(chat) => by_chat(&store, &folders, chat)?,
         Target::Project(name) => by_project(&store, name)?,
     };
+    if plan.is_empty() {
+        print!("{}", plan.shown);
+        let emptied = dry_run || empty_log(store.conn(), WAIT, false)?;
+        match emptied {
+            true => println!("Nothing left to delete."),
+            false => println!("{}", log_left(data_dir)),
+        }
+        return Ok(emptied);
+    }
     print!("This will be deleted:\n{}", plan.shown);
+    if !plan.problems.is_empty() {
+        println!("Not all of it can be deleted now:");
+        for problem in &plan.problems {
+            println!("  {problem}");
+        }
+    }
     if dry_run {
         println!("Dry run: nothing was deleted.");
-        return Ok(true);
+        return Ok(plan.problems.is_empty());
     }
     if !yes && !confirmed()? {
         println!("Nothing was deleted.");
         return Ok(false);
     }
-    let problems = remove(&mut store, &folders, &plan)?;
-    forget_copies(data_dir, &plan);
+    let mut problems = remove(&mut store, data_dir, &folders, &plan)?;
+    problems.extend(forget_summary_input(data_dir));
     // The index of the files that changed, before the log is emptied.
     notes::refresh_configured(&mut store, data_dir);
-    let emptied = empty_log(store.conn())?;
-    report(&plan, problems.is_empty());
+    let emptied = empty_log(store.conn(), WAIT, false)?;
+    report(&plan, problems.is_empty(), emptied);
     if !emptied {
-        println!(
-            "The database's log could not be emptied because another process is using it. \
-             The text stays in that file until it is next emptied."
-        );
+        println!("{}", log_left(data_dir));
     }
     for problem in &problems {
         eprintln!("rusty-mem: {problem}");
     }
-    Ok(problems.is_empty())
+    Ok(problems.is_empty() && emptied)
 }
 
 /// Asks at a terminal; anything but yes is no.
@@ -75,70 +99,45 @@ fn confirmed() -> Result<bool, Box<dyn Error>> {
     Ok(answer == "y" || answer == "yes")
 }
 
-/// A chat file, what it would hold without the entries, and how many would go.
-type Rewrite = (PathBuf, String, usize);
-
-/// Our own chat files that hold any of these entries.
-pub(super) fn chat_files(
-    folders: &[PathBuf],
-    keys: &[String],
-) -> Result<Vec<Rewrite>, Box<dyn Error>> {
-    let mut found = Vec::new();
-    if keys.is_empty() {
-        return Ok(found);
-    }
-    let wanted = |marked: &str| {
-        keys.iter().any(|key| match key.strip_suffix(':') {
-            // The rest of a chat's key is a number.
-            Some(_) => marked
-                .strip_prefix(key.as_str())
-                .is_some_and(|to| to.bytes().all(|b| b.is_ascii_digit())),
-            None => marked == key,
-        })
-    };
-    let mut seen = Vec::new();
-    for folder in folders {
-        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !(name.starts_with("chats-") && name.ends_with(".md")) {
-                continue;
-            }
-            // Anything else by that name is not ours to change.
-            let Ok(file) = own_note(folders, &entry.path()) else {
-                continue;
-            };
-            if seen.contains(&file) {
-                continue;
-            }
-            seen.push(file.clone());
-            let text = fs::read_to_string(&file)?;
-            let (without, count) = without_entries(&text, wanted);
-            if count > 0 {
-                found.push((file, without, count));
-            }
-        }
-    }
-    found.sort();
-    Ok(found)
-}
-
 /// Removes everything in the plan, holding the database's write lock throughout, so that no
-/// summary is being written meanwhile. Returns what could not be done to files.
+/// summary is being written meanwhile. Files go first: what a file that stays belongs to is
+/// kept. Returns why anything was left.
 fn remove(
     store: &mut Store,
-    folders: &[PathBuf],
+    data_dir: &Path,
+    folders: &Folders,
     plan: &Plan,
 ) -> Result<Vec<String>, Box<dyn Error>> {
     store.write(|tx| {
-        let mut problems = Vec::new();
+        let (files, mut problems) = chat_files(folders, &plan.entries);
+        for (file, without, _) in files {
+            match replace(&file, without.as_bytes()) {
+                Ok(()) => notes::forget(tx, &norm(&file))?,
+                Err(e) => problems.push(format!("{}: {e}", file.display())),
+            }
+        }
+        // Any entry that may be left keeps its chat or summary, to be asked for again.
+        let entries_gone = problems.is_empty();
         for chat in &plan.chats {
-            forget_chat(tx, chat)?;
+            if entries_gone {
+                forget_chat(tx, chat)?;
+            } else {
+                // Nothing more of it is captured or summarised meanwhile.
+                mark(tx, CHAT, chat)?;
+                tx.execute(
+                    "DELETE FROM jobs WHERE session_id IN
+                         (SELECT id FROM sessions WHERE session_id = ?1)",
+                    [chat],
+                )?;
+            }
         }
         for &record in &plan.records {
             forget_record(tx, record)?;
         }
-        for &summary in &plan.summaries {
-            forget_row(tx, "summary", "summaries", summary)?;
+        if entries_gone {
+            for &summary in &plan.summaries {
+                forget_row(tx, "summary", "summaries", summary)?;
+            }
         }
         for &import in &plan.imports {
             forget_import(tx, import)?;
@@ -146,41 +145,89 @@ fn remove(
         for &project in &plan.projects {
             forget_project(tx, project)?;
         }
-        for (file, stored) in &plan.notes {
-            // Checked again: it may have changed while the question waited.
-            let removed = own_note(folders, file)
-                .and_then(|file| fs::remove_file(file).map_err(|e| e.to_string()));
-            match removed {
+        if let Some(name) = &plan.project {
+            mark(tx, PROJECT, &hash(name))?;
+        }
+        for note in &plan.notes {
+            match remove_note(data_dir, folders, note) {
                 Ok(()) => {
-                    notes::forget(tx, stored)?;
-                    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+                    mark_id(
+                        tx,
+                        "note",
+                        "SELECT id FROM notes WHERE path = ?1",
+                        &note.stored,
+                    )?;
+                    notes::forget(tx, &note.stored)?;
+                    let stem = note.file.file_stem().unwrap_or_default().to_string_lossy();
                     summary::forget_note(tx, &stem)?;
                 }
                 Err(why) => problems.push(why),
             }
         }
-        match chat_files(folders, &plan.entries) {
-            Ok(files) => {
-                for (file, without, _) in files {
-                    match replace(&file, without.as_bytes()) {
-                        Ok(()) => notes::forget(tx, &crate::project::norm(&file))?,
-                        Err(e) => problems.push(format!("{}: {e}", file.display())),
-                    }
-                }
-            }
-            Err(e) => problems.push(e.to_string()),
-        }
         notes::mark_superseded(tx)?;
         // Deleted words stay in the search index until its pieces are merged.
         tx.execute("INSERT INTO docs_fts(docs_fts) VALUES ('optimize')", [])?;
+        log_pending(tx)?;
         Ok(problems)
     })
+}
+
+/// Removes a note's copies and then the note, which stays if a copy does.
+fn remove_note(data_dir: &Path, folders: &Folders, note: &Note) -> Result<(), String> {
+    let failed = |path: &Path, e: io::Error| format!("{}: {e}", path.display());
+    match fs::read(&note.file) {
+        Ok(now) if now != note.was => {
+            return Err(format!(
+                "{}: it changed while the question waited, so it was not deleted",
+                note.file.display()
+            ));
+        }
+        Ok(_) => {
+            own_note(folders, &note.file)?;
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(failed(&note.file, e)),
+    }
+    let others = copies(data_dir, &note.file).map_err(|e| failed(&note.file, e))?;
+    for other in others.iter().chain([&note.file]) {
+        match fs::remove_file(other) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(failed(other, e)),
+            _ => {}
+        }
+        // An edit's folder, if that left it empty.
+        if let Some(folder) = other.parent()
+            && folder.parent() == Some(data_dir)
+        {
+            let _ = fs::remove_dir(folder);
+        }
+    }
+    Ok(())
+}
+
+/// Notes a search result's ID as deleted, so that asking for it again is not an error.
+fn mark_id<T: rusqlite::ToSql>(
+    tx: &Transaction,
+    src: &str,
+    row: &str,
+    key: T,
+) -> rusqlite::Result<()> {
+    let id: Option<i64> = tx
+        .query_row(
+            &format!("SELECT id FROM docs WHERE src = '{src}' AND src_id = ({row})"),
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match id {
+        Some(id) => mark(tx, ID, &id.to_string()),
+        None => Ok(()),
+    }
 }
 
 fn forget_record(tx: &Transaction, record: i64) -> rusqlite::Result<()> {
     let found = tx
         .query_row(
-            "SELECT uid, kind, text, at FROM records WHERE id = ?1",
+            "SELECT uid, kind, text, at, session_id FROM records WHERE id = ?1",
             [record],
             |r| {
                 Ok((
@@ -188,19 +235,42 @@ fn forget_record(tx: &Transaction, record: i64) -> rusqlite::Result<()> {
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
                 ))
             },
         )
         .optional()?;
-    if let Some((uid, kind, text, at)) = found {
+    if let Some((uid, kind, text, at, session)) = found {
         mark_record(tx, &uid, &kind, &text, &at)?;
+        forget_unwritten(tx, session, record)?;
         forget_row(tx, "record", "records", record)?;
+    }
+    Ok(())
+}
+
+/// Drops a saved reply that was made from a record and is not yet in any note; the chat is
+/// summarised again without the record.
+fn forget_unwritten(tx: &Transaction, session: i64, record: i64) -> rusqlite::Result<()> {
+    let made = tx
+        .prepare(
+            "SELECT id, from_record FROM summaries WHERE session_id = ?1 AND NOT written
+                 AND from_record < ?2 AND to_record >= ?2",
+        )?
+        .query_map([session, record], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
+    for (summary, from) in made {
+        forget_row(tx, "summary", "summaries", summary)?;
+        tx.execute(
+            "UPDATE sessions SET summarised_to = min(summarised_to, ?2) WHERE id = ?1",
+            [session, from],
+        )?;
     }
     Ok(())
 }
 
 /// Removes a row and its place in the search index.
 fn forget_row(tx: &Transaction, src: &str, table: &str, row: i64) -> rusqlite::Result<()> {
+    mark_id(tx, src, "?1", row)?;
     index::remove(tx, src, row)?;
     tx.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [row])?;
     Ok(())
@@ -286,43 +356,51 @@ fn forget_project(tx: &Transaction, project: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Removes the copies of deleted text that lie in files in the data folder.
-fn forget_copies(data_dir: &Path, plan: &Plan) {
-    // What a summary run that was cut short left. While one is running it is in use, and
-    // that run removes it.
+/// Removes what a summary run that was cut short left of a chat. While one is running it is
+/// in use, and that run removes it.
+fn forget_summary_input(data_dir: &Path) -> Option<String> {
+    let folder = data_dir.join("claude-run");
+    let failed = |e: io::Error| Some(format!("{}: {e}", folder.display()));
     let lock = private_file()
         .create(true)
         .write(true)
         .truncate(false)
         .open(data_dir.join("summarise.lock"));
-    if let Ok(lock) = lock
-        && lock.try_lock().is_ok()
-    {
-        let _ = fs::remove_dir_all(data_dir.join("claude-run"));
-    }
-    // Copies kept by an edit that could not be saved.
-    for entry in fs::read_dir(data_dir).into_iter().flatten().flatten() {
-        if !entry.file_name().to_string_lossy().starts_with("edit-") {
-            continue;
+    let lock = match lock {
+        Ok(lock) => lock,
+        Err(e) => return failed(e),
+    };
+    match lock.try_lock() {
+        Ok(()) => match fs::remove_dir_all(&folder) {
+            Err(e) if e.kind() != ErrorKind::NotFound => failed(e),
+            _ => None,
+        },
+        Err(TryLockError::WouldBlock) => {
+            println!("A summary is being made; its copy of the chat goes when it ends.");
+            None
         }
-        for (file, _) in &plan.notes {
-            let _ = fs::remove_file(entry.path().join(file.file_name().unwrap_or_default()));
-        }
-        // Only if that left it empty.
-        let _ = fs::remove_dir(entry.path());
+        Err(TryLockError::Error(e)) => failed(e),
     }
 }
 
-/// Writes the log into the database and cuts it to nothing; false if it is in use.
-fn empty_log(conn: &Connection) -> rusqlite::Result<bool> {
-    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-    Ok(busy == 0)
+fn log_left(data_dir: &Path) -> String {
+    format!(
+        "Not finished: another process is using the database, so its log could not be \
+         emptied. The deleted text may still be in rusty-mem.db-wal and rusty-mem.db in {}. \
+         When that process has finished, run this command again; any later delete, or \
+         summary run, also finishes it.",
+        data_dir.display()
+    )
 }
 
-fn report(plan: &Plan, all: bool) {
+fn report(plan: &Plan, all: bool, emptied: bool) {
     match all {
-        true => println!("Deleted."),
-        false => println!("Deleted, except for what is said below."),
+        true if emptied => println!("Deleted."),
+        true => println!("Removed from memory."),
+        false => println!(
+            "Not everything was deleted. Put right what is said below, then run the same \
+             command again."
+        ),
     }
     println!("A summary or note made from it may still mention it.");
     let stored = !(plan.chats.is_empty()
