@@ -17,7 +17,7 @@ use crate::scrub::{is_secret_path, scrub};
 use crate::store::{Store, project_id, projects_called};
 use crate::{log, paths};
 
-mod parse;
+pub(crate) mod parse;
 use parse::{Note, parse};
 
 /// Larger files are not notes.

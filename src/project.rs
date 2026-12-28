@@ -4,6 +4,8 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use crate::config;
+
 #[derive(Debug, Clone)]
 pub struct ProjectRef {
     /// The memory folder, links resolved.
@@ -94,6 +96,30 @@ pub(crate) fn folder_name(root: &Path) -> String {
 pub fn identify_in(projects_dir: &Path, cwd: &Path) -> ProjectRef {
     let own = projects_dir.join(folder_name(&tidy(cwd)));
     identify(&own.join("session.jsonl"), cwd)
+}
+
+/// Where a project's notes are written; `None` if Claude Code keeps no memory for it.
+/// Links are followed, never replaced.
+pub fn notes_dir(projects_dir: &Path, p: &ProjectRef) -> Option<PathBuf> {
+    let settings = config::claude_only(projects_dir.parent()?);
+    // If the settings cannot be read, neither can where the notes belong.
+    if settings.unread || settings.auto_memory_off {
+        return None;
+    }
+    if let Some(dir) = settings.auto_memory {
+        fs::create_dir_all(&dir).ok()?;
+        return Some(dir);
+    }
+    let memory = PathBuf::from(&p.key);
+    // A project known only by name has a key that is not a folder.
+    if !memory.is_absolute() {
+        return None;
+    }
+    if !memory.is_dir() {
+        // Fails, as it should, when there is no project folder.
+        fs::create_dir(&memory).ok()?;
+    }
+    Some(memory)
 }
 
 /// The main git working folder above `cwd`, or `cwd` itself outside git.

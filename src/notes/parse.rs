@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::scrub::scrub;
 
-pub(super) struct Note {
+pub(crate) struct Note {
     pub name: String,
     pub description: String,
     pub kind: &'static str,
@@ -16,7 +16,7 @@ pub(super) struct Note {
 }
 
 /// `text` is already scrubbed. `stem` is the file name, which names a note without a `name`.
-pub(super) fn parse(stem: &str, text: &str) -> Note {
+pub(crate) fn parse(stem: &str, text: &str) -> Note {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let (fields, body) = header(text).unwrap_or_else(|| (HashMap::new(), text));
     let top = |key: &str| fields.get(key).cloned();
@@ -91,7 +91,7 @@ fn header(text: &str) -> Option<(HashMap<String, String>, &str)> {
                 };
                 block.join(joint).trim().to_string()
             }
-            quoted => quoted.trim_matches(['"', '\'']).to_string(),
+            quoted => unquote(quoted),
         };
         if !value.is_empty() {
             let prefix = if depth == 0 { "" } else { "metadata." };
@@ -101,6 +101,12 @@ fn header(text: &str) -> Option<(HashMap<String, String>, &str)> {
         }
     }
     None
+}
+
+/// A double-quoted value with its escapes read, as far as JSON and YAML agree on them;
+/// otherwise the value without its quotes.
+fn unquote(value: &str) -> String {
+    serde_json::from_str(value).unwrap_or_else(|_| value.trim_matches(['"', '\'']).to_string())
 }
 
 fn indent(line: &str) -> usize {
