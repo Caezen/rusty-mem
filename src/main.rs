@@ -6,13 +6,16 @@ use std::slice;
 
 use rusty_mem::search::{self, Query};
 use rusty_mem::store::Store;
-use rusty_mem::{hook, log, mcp, notes, paths, scrub, summary};
+use rusty_mem::{hook, install, log, mcp, notes, paths, scrub, status, summary};
 
 const USAGE: &str = "usage: rusty-mem hook <event>
        rusty-mem search <words> [--also <words>]... [--project <name>] [--kind <kind>]
                  [--since <date>] [--until <date>] [--limit <n>] [--json]
        rusty-mem mcp
-       rusty-mem summarise [--projects <folder>]
+       rusty-mem summarise [--retry] [--projects <folder>]
+       rusty-mem install [--model <name|none>] [--dry-run]
+       rusty-mem uninstall [--delete-data]
+       rusty-mem status [--json]
        rusty-mem --version";
 
 fn main() -> ExitCode {
@@ -26,6 +29,9 @@ fn main() -> ExitCode {
         Some("search") => return run_search(&args[1..]),
         Some("mcp") => return run_mcp(),
         Some("summarise") => return run_summarise(&args[1..]),
+        Some("install") => return run_install(&args[1..]),
+        Some("uninstall") => return run_uninstall(&args[1..]),
+        Some("status") => return run_status(&args[1..]),
         _ => return usage(),
     }
     ExitCode::SUCCESS
@@ -51,9 +57,65 @@ fn run_mcp() -> ExitCode {
     }
 }
 
+fn run_install(args: &[String]) -> ExitCode {
+    let mut options = install::Options::default();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--dry-run" => options.dry_run = true,
+            "--model" => match args.next().filter(|name| install::is_model(name)) {
+                Some(name) => options.model = Some(name.clone()),
+                None => return usage(),
+            },
+            _ => return usage(),
+        }
+    }
+    finish(install::install(&options))
+}
+
+fn run_uninstall(args: &[String]) -> ExitCode {
+    match args {
+        [] => finish(install::uninstall(false)),
+        [flag] if flag == "--delete-data" => finish(install::uninstall(true)),
+        _ => usage(),
+    }
+}
+
+/// Prints what an `install` or `uninstall` did, and what it could not do.
+fn finish(outcome: Result<bool, String>) -> ExitCode {
+    match outcome {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(problem) => {
+            eprintln!("rusty-mem: {problem}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_status(args: &[String]) -> ExitCode {
+    let json = match args {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        _ => return usage(),
+    };
+    let report = status::report();
+    if json {
+        println!("{:#}", report.value);
+    } else {
+        print!("{}", report.text());
+    }
+    if report.needs_attention() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 /// Summarises the chats that are due. Hooks start this on its own, with no window.
 fn run_summarise(args: &[String]) -> ExitCode {
-    let projects = match args {
+    let retry = args.first().is_some_and(|arg| arg == "--retry");
+    let projects = match &args[usize::from(retry)..] {
         [] => paths::projects_dir(),
         [flag, folder] if flag == "--projects" => Some(folder.into()),
         _ => return usage(),
@@ -66,7 +128,14 @@ fn run_summarise(args: &[String]) -> ExitCode {
     if projects.is_absolute() {
         let _ = env::set_current_dir(&dir);
     }
-    match summary::run(&dir, &projects) {
+    let retried = match retry {
+        true => summary::retry(&dir, &projects).map(drop),
+        false => Ok(()),
+    };
+    match retried
+        .map_err(Into::into)
+        .and_then(|()| summary::run(&dir, &projects))
+    {
         Ok(count) => {
             println!("Summarised {count}.");
             ExitCode::SUCCESS

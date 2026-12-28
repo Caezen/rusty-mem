@@ -77,10 +77,7 @@ fn call(
             .open(path)
     };
     io::Write::write_all(&mut write(stdin).map_err(failed)?, input.as_bytes()).map_err(failed)?;
-    let program = cfg
-        .claude_path
-        .clone()
-        .or_else(on_path)
+    let program = find(cfg)
         .ok_or_else(|| Failure::General("claude was not found on the PATH".to_string()))?;
     let mut command = Command::new(program);
     command
@@ -149,6 +146,11 @@ fn text(path: &Path) -> String {
         let _ = file.take(MAX_REPLY).read_to_end(&mut bytes);
     }
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Where `claude` is, as the settings say or on the `PATH`.
+pub fn find(cfg: &Config) -> Option<PathBuf> {
+    cfg.claude_path.clone().or_else(on_path)
 }
 
 /// `claude` in the folders of `PATH`: `claude.exe`, or the batch file npm installs.

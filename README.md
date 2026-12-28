@@ -2,7 +2,7 @@
 
 A small memory tool for Claude Code, written in Rust.
 
-**Under construction. It cannot be installed yet.**
+**Under construction.** There are no downloads yet; it can be built from source and installed.
 
 ## What it will do
 
@@ -11,6 +11,24 @@ A small memory tool for Claude Code, written in Rust.
 - Let Claude search past chats by meaning as well as by exact words.
 - Run nothing in the background between chats.
 - Remove secrets before anything is stored or sent. Scrubbing works by pattern, so it cannot catch everything.
+
+## Install
+
+```
+cargo run --release -- install [--model <name|none>] [--dry-run]
+```
+
+`install` copies the program to `%LOCALAPPDATA%\rusty-mem\bin` on Windows or `~/.local/bin`
+elsewhere (`RUSTY_MEM_BIN_DIR` overrides it), adds four hooks to Claude Code's
+`settings.json` and registers an MCP server with `claude mcp add`. The rest of your settings
+keeps its order, and a backup is made before the file is changed. Running it again updates an
+older copy. Chats that already exist are not captured.
+
+`rusty-mem status [--json]` shows whether it is switched on and working, and exits with 1 if
+something needs attention. `rusty-mem summarise --retry` tries again the chats that were
+given up. `rusty-mem uninstall` takes out what `install` added and keeps your data;
+`--delete-data` removes the database, log and settings too. Notes in memory folders are
+always kept.
 
 ## Summaries
 

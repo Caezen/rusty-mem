@@ -23,7 +23,7 @@ mod input;
 mod queue;
 mod reply;
 mod tidy;
-pub use queue::{allowed, queue, wanted};
+pub use queue::{MAX_ATTEMPTS, allowed, queue, retry, wanted};
 use reply::Reply;
 
 /// The most chats one run takes on.

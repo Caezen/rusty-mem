@@ -1,16 +1,56 @@
 //! Stands in for `claude -p` in tests. Appends what it was given to the file named by
-//! `FAKE_CLAUDE_LOG`, then replies as `FAKE_CLAUDE_MODE` says.
+//! `FAKE_CLAUDE_LOG`, then replies as `FAKE_CLAUDE_MODE` says. `mcp add` and `mcp remove`
+//! change `.claude.json` in `CLAUDE_CONFIG_DIR`, as Claude Code would.
 
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
+/// `mcp add --scope user <name> -- <command> <args>` and `mcp remove --scope user <name>`.
+fn mcp(args: &[String]) -> ExitCode {
+    let log = env::var("FAKE_CLAUDE_LOG").unwrap();
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .unwrap();
+    writeln!(file, "{}", json!({"args": args})).unwrap();
+    if env::var("FAKE_CLAUDE_MODE").is_ok_and(|mode| mode == "exit1") {
+        return ExitCode::FAILURE;
+    }
+    // Required, so that a real one is never touched.
+    let dir = PathBuf::from(env::var_os("CLAUDE_CONFIG_DIR").unwrap());
+    let file = dir.join(".claude.json");
+    let mut config: Value = fs::read(&file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_else(|| json!({}));
+    let name = args[4].as_str();
+    if args[1] == "add" {
+        config["mcpServers"][name] = json!({"type": "stdio", "command": args[6],
+            "args": args[7..], "env": {}});
+    } else {
+        let servers = config["mcpServers"].as_object_mut();
+        if servers.and_then(|servers| servers.remove(name)).is_none() {
+            return ExitCode::FAILURE;
+        }
+    }
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(&file, config.to_string()).unwrap();
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().is_some_and(|first| first == "mcp") {
+        return mcp(&args);
+    }
     let mut input = String::new();
     io::stdin().read_to_string(&mut input).unwrap();
     let log = env::var("FAKE_CLAUDE_LOG").unwrap();

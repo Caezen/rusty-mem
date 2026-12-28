@@ -20,7 +20,7 @@ const IDLE: Duration = Duration::from_secs(30 * 60);
 const SWEEP_EVERY: i64 = 30 * 60;
 /// The sweep leaves older chats alone: a long backlog is not worth the allowance.
 const BACKLOG: &str = "-7 days";
-pub(super) const MAX_ATTEMPTS: i64 = 5;
+pub const MAX_ATTEMPTS: i64 = 5;
 /// The wait, in seconds, after a chat's first failure, its second and so on.
 const WAITS: [i64; 4] = [10 * 60, 60 * 60, 6 * 60 * 60, 24 * 60 * 60];
 /// The pause after `claude` fails altogether, growing to the last and staying there.
@@ -66,6 +66,22 @@ fn drop_meta(store: &mut Store, key: &str) -> rusqlite::Result<()> {
         store.write(|tx| tx.execute("DELETE FROM meta WHERE key = ?1", [key]))?;
     }
     Ok(())
+}
+
+/// Gives the chats of one projects folder that used all their attempts a fresh start, and
+/// ends a pause. Returns how many chats that was.
+pub fn retry(data_dir: &Path, projects_dir: &Path) -> rusqlite::Result<usize> {
+    let mut store = Store::open(data_dir)?;
+    let folder = folder_key(projects_dir);
+    unpause(&mut store, &folder)?;
+    store.write(|tx| {
+        tx.execute(
+            "UPDATE jobs SET attempts = 0, not_before = unixepoch(), general_seen = NULL
+             WHERE attempts >= ?2
+                 AND session_id IN (SELECT id FROM sessions WHERE projects = ?1)",
+            (&folder, MAX_ATTEMPTS),
+        )
+    })
 }
 
 /// Whether chats are to be summarised. A `config.json` that cannot be read stops it, since
