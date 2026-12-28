@@ -4,7 +4,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,22 +17,6 @@ mod common;
 mod deleting;
 use common::*;
 use deleting::*;
-
-/// Failed, without claiming that it had deleted.
-fn unfinished(out: &Output) -> String {
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    let text = said(out);
-    assert!(!text.contains("Deleted."), "{text}");
-    text
-}
-
-fn entries(file: &Path) -> usize {
-    fs::read_to_string(file).unwrap().matches("\n## ").count()
-}
-
-fn name(file: &Path) -> String {
-    file.file_name().unwrap().to_string_lossy().into_owned()
-}
 
 #[test]
 fn an_unreadable_chats_file_is_not_passed_over() {
@@ -51,6 +35,13 @@ fn an_unreadable_chats_file_is_not_passed_over() {
         // In the preview and at the end.
         assert!(text.matches(&name(&file)).count() >= 2, "{text}");
         assert!(text.contains("same command again"), "{text}");
+        assert!(text.contains("may remain"), "{text}");
+        // The database's copy goes whatever becomes of the file.
+        assert_eq!(
+            home.number("SELECT count(*) FROM sessions WHERE session_id = 's1'"),
+            0
+        );
+        assert_eq!(home.number("SELECT count(*) FROM summaries"), 1);
         // Meanwhile the chat is neither captured nor summarised.
         let stored = records(&home);
         home.write("s1", None, &[prompt("one more"), edit("/work/demo/x.rs")]);
@@ -140,6 +131,10 @@ fn a_note_that_cannot_go_is_kept_and_the_same_command_finishes() {
     assert!(text.contains("decision-tides"), "{text}");
     assert_eq!(records(&home), 0);
     assert!(file.exists());
+    // Still listed, and not counted as deleted.
+    assert_eq!(id(&home, "decision", "tides"), note);
+    let marked = format!("SELECT count(*) FROM deleted WHERE kind = 'id' AND key = '{note}'");
+    assert_eq!(home.number(&marked), 0);
     drop(pinned);
     let text = ok(&home, &args);
     assert!(text.contains("already deleted"), "{text}");

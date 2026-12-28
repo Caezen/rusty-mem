@@ -138,6 +138,22 @@ pub fn claude_mem(home: &Home, project: &str) -> PathBuf {
     file
 }
 
+/// Failed, without claiming that it had deleted.
+pub fn unfinished(out: &Output) -> String {
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let text = said(out);
+    assert!(!text.contains("Deleted."), "{text}");
+    text
+}
+
+pub fn entries(file: &Path) -> usize {
+    fs::read_to_string(file).unwrap().matches("\n## ").count()
+}
+
+pub fn name(file: &Path) -> String {
+    file.file_name().unwrap().to_string_lossy().into_owned()
+}
+
 /// Keeps a file or folder from being used until dropped: `hold` from being read, changed or
 /// removed, `pin` from being changed or removed only.
 pub struct Held {

@@ -89,9 +89,10 @@ there is no terminal, and `--dry-run` only shows.
   key or a folder instead.
 
 "Deleted." means everything listed has gone. If a file cannot be read or changed, a note
-changed while the question waited, or another program is using the database, it says so and
-exits with 1. What is needed to finish is kept (and a chat you were deleting is no longer
-captured or summarised), so run the same command again.
+changed while the question waited, a memory folder set in settings is missing, or another
+program is using the database, it says so and exits with 1; run the same command again. A chat
+goes from the database whatever becomes of the files, and the files its entry may remain in are
+named. A summary or note asked for by ID is kept while its file cannot be changed.
 
 What is deleted stays deleted when transcripts are read again or claude-mem is imported again.
 The list kept for this holds IDs and hashes, not text. The text is overwritten in Rusty-Mem's

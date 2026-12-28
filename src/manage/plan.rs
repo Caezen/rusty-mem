@@ -11,16 +11,18 @@ use super::{note_path, real_name};
 use crate::note_writer::chat_key;
 use crate::project::norm;
 use crate::search::{self, Item};
-use crate::store::deleted::{CHAT, ID, PROJECT, hash, is_deleted};
+use crate::store::deleted::{CHAT, ID, PROJECT, chat_of, going, hash, is_deleted};
 use crate::store::{Store, projects_called};
 
 /// A note that is to go.
 pub(super) struct Note {
+    /// Its search ID.
+    pub(super) id: i64,
     /// Where it is.
     pub(super) file: PathBuf,
     /// Its path in the index.
     pub(super) stored: String,
-    /// What it held when it was shown.
+    /// What it held when it was shown; nothing if it had gone.
     pub(super) was: Vec<u8>,
 }
 
@@ -97,6 +99,23 @@ pub(super) fn by_ids(
     ids.sort_unstable();
     ids.dedup();
     for &id in &ids {
+        // A delete of a note that was cut off after its file went.
+        if let Some(stored) = going(conn, id)?
+            && !Path::new(&stored).try_exists()?
+        {
+            let file = PathBuf::from(&stored);
+            plan.shown += &format!(
+                "  [{id}] its file has gone, and the rest is to be finished: {}\n",
+                shown(&file)
+            );
+            plan.notes.push(Note {
+                id,
+                file,
+                stored,
+                was: Vec::new(),
+            });
+            continue;
+        }
         let Some((src, row, kind)) = item(conn, id)? else {
             if !is_deleted(conn, ID, &id.to_string())? {
                 return Err(unknown(id));
@@ -123,7 +142,12 @@ pub(super) fn by_ids(
                     .into());
                 }
                 let was = fs::read(&file)?;
-                note = Some(Note { file, stored, was });
+                note = Some(Note {
+                    id,
+                    file,
+                    stored,
+                    was,
+                });
             }
         }
         for Item { hit, .. } in search::get(store, &[id], 0)? {
@@ -145,6 +169,36 @@ pub(super) fn by_ids(
     Ok(plan)
 }
 
+/// The session ID of the chat an item is, or was, part of.
+fn chat_holding(conn: &Connection, id: i64) -> Result<String, Box<dyn Error>> {
+    let Some((src, row, kind)) = item(conn, id)? else {
+        if let Some(session) = chat_of(conn, id)? {
+            return Ok(session);
+        }
+        if !is_deleted(conn, ID, &id.to_string())? {
+            return Err(unknown(id));
+        }
+        return Err(format!(
+            "{id} was already deleted, and no longer says which chat it was in, so nothing \
+             was done. Name the chat by its session ID, or by the ID of another of its items."
+        )
+        .into());
+    };
+    let table = match src.as_str() {
+        "record" => "records",
+        "summary" => "summaries",
+        _ => return Err(format!("{id} is a {kind}, not part of a captured chat.").into()),
+    };
+    Ok(conn.query_row(
+        &format!(
+            "SELECT s.session_id FROM {table} t JOIN sessions s ON s.id = t.session_id
+             WHERE t.id = ?1"
+        ),
+        [row],
+        |r| r.get(0),
+    )?)
+}
+
 pub(super) fn by_chat(
     store: &Store,
     folders: &Folders,
@@ -152,33 +206,7 @@ pub(super) fn by_chat(
 ) -> Result<Plan, Box<dyn Error>> {
     let conn = store.conn();
     let session = match wanted.parse::<i64>() {
-        Ok(id) => {
-            let Some((src, row, kind)) = item(conn, id)? else {
-                if !is_deleted(conn, ID, &id.to_string())? {
-                    return Err(unknown(id));
-                }
-                return Ok(Plan {
-                    shown: format!(
-                        "[{id}] was already deleted. If its chat is still there, name it \
-                         by its session ID.\n"
-                    ),
-                    ..Plan::default()
-                });
-            };
-            let table = match src.as_str() {
-                "record" => "records",
-                "summary" => "summaries",
-                _ => return Err(format!("{id} is a {kind}, not part of a captured chat.").into()),
-            };
-            conn.query_row(
-                &format!(
-                    "SELECT s.session_id FROM {table} t JOIN sessions s ON s.id = t.session_id
-                     WHERE t.id = ?1"
-                ),
-                [row],
-                |r| r.get(0),
-            )?
-        }
+        Ok(id) => chat_holding(conn, id)?,
         Err(_) => wanted.to_string(),
     };
     let mut plan = Plan {
@@ -205,19 +233,31 @@ pub(super) fn by_chat(
         )
         .optional()?;
     let (files, problems) = chat_files(folders, &plan.entries);
-    if known.is_none() && files.is_empty() && problems.is_empty() {
-        if is_deleted(conn, CHAT, &session)? {
+    let gone = is_deleted(conn, CHAT, &session)?;
+    // Deleted chats with places still to be checked go on, to say which.
+    if known.is_none() && files.is_empty() {
+        if gone && problems.is_empty() {
             return Ok(Plan {
                 shown: format!("Chat {session} was already deleted.\n"),
                 ..Plan::default()
             });
         }
-        return Err(format!("No chat {session} is known.").into());
+        if !gone {
+            let mut why = format!("No chat {session} is known.");
+            if !problems.is_empty() {
+                why += &format!(" These could not be checked:\n  {}", problems.join("\n  "));
+            }
+            return Err(why.into());
+        }
     }
+    let unknown = match gone {
+        true => "already gone from the database",
+        false => "not captured on this PC",
+    };
     plan.problems = problems;
     plan.shown = format!(
         "  chat {session} ({}): {}, {}, and whatever is said in it later\n",
-        known.unwrap_or_else(|| "not captured on this PC".to_string()),
+        known.unwrap_or_else(|| unknown.to_string()),
         counted(records, "record", "records"),
         counted(summaries, "summary", "summaries")
     );

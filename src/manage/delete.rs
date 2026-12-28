@@ -1,13 +1,13 @@
 //! `delete`: shows what will go, asks, and removes it from the database and from the files
 //! Rusty-Mem wrote. What is deleted is listed, without its text, so that it stays deleted.
-//! Where a file cannot be changed, what is needed to finish is kept, and the same command
-//! finishes later.
+//! Where a file cannot be changed or checked, the same command finishes later.
 
 use std::env;
 use std::error::Error;
 use std::fs::{self, TryLockError};
 use std::io::{self, BufRead, ErrorKind, IsTerminal, Write};
 use std::path::Path;
+use std::process;
 use std::time::Duration;
 
 use rusqlite::{OptionalExtension, Transaction};
@@ -20,7 +20,8 @@ use crate::paths::private_file;
 use crate::project::norm;
 use crate::store::Store;
 use crate::store::deleted::{
-    CHAT, ID, IMPORT, PROJECT, empty_log, hash, import_key, log_pending, mark, mark_record,
+    CHAT, CHAT_OF, ID, IMPORT, PROJECT, empty_log, hash, import_key, log_pending, mark,
+    mark_record, note_done, note_going,
 };
 use crate::{index, notes, summary};
 
@@ -69,6 +70,12 @@ pub fn delete(data_dir: &Path, target: &Target, yes: bool, dry_run: bool) -> Out
         println!("Nothing was deleted.");
         return Ok(false);
     }
+    // On record before any note's file is touched, in case this is cut off.
+    store.write(|tx| {
+        plan.notes
+            .iter()
+            .try_for_each(|note| note_going(tx, note.id, &note.stored))
+    })?;
     let mut problems = remove(&mut store, data_dir, &folders, &plan)?;
     problems.extend(forget_summary_input(data_dir));
     // The index of the files that changed, before the log is emptied.
@@ -100,8 +107,9 @@ fn confirmed() -> Result<bool, Box<dyn Error>> {
 }
 
 /// Removes everything in the plan, holding the database's write lock throughout, so that no
-/// summary is being written meanwhile. Files go first: what a file that stays belongs to is
-/// kept. Returns why anything was left.
+/// summary is being written meanwhile. Files go first. A chat goes from the database whatever
+/// becomes of them; a summary or note that was asked for by ID stays while its file does.
+/// Returns why anything was left.
 fn remove(
     store: &mut Store,
     data_dir: &Path,
@@ -116,20 +124,10 @@ fn remove(
                 Err(e) => problems.push(format!("{}: {e}", file.display())),
             }
         }
-        // Any entry that may be left keeps its chat or summary, to be asked for again.
+        // An entry that may be left keeps its summary, to be asked for again.
         let entries_gone = problems.is_empty();
         for chat in &plan.chats {
-            if entries_gone {
-                forget_chat(tx, chat)?;
-            } else {
-                // Nothing more of it is captured or summarised meanwhile.
-                mark(tx, CHAT, chat)?;
-                tx.execute(
-                    "DELETE FROM jobs WHERE session_id IN
-                         (SELECT id FROM sessions WHERE session_id = ?1)",
-                    [chat],
-                )?;
-            }
+            forget_chat(tx, chat)?;
         }
         for &record in &plan.records {
             forget_record(tx, record)?;
@@ -151,17 +149,18 @@ fn remove(
         for note in &plan.notes {
             match remove_note(data_dir, folders, note) {
                 Ok(()) => {
-                    mark_id(
-                        tx,
-                        "note",
-                        "SELECT id FROM notes WHERE path = ?1",
-                        &note.stored,
-                    )?;
+                    note_done(tx, note.id, false)?;
                     notes::forget(tx, &note.stored)?;
                     let stem = note.file.file_stem().unwrap_or_default().to_string_lossy();
                     summary::forget_note(tx, &stem)?;
                 }
-                Err(why) => problems.push(why),
+                Err(why) => {
+                    // Still on record if the file went and something else failed.
+                    if note.file.try_exists().unwrap_or(false) {
+                        note_done(tx, note.id, true)?;
+                    }
+                    problems.push(why);
+                }
             }
         }
         notes::mark_superseded(tx)?;
@@ -193,6 +192,13 @@ fn remove_note(data_dir: &Path, folders: &Folders, note: &Note) -> Result<(), St
         match fs::remove_file(other) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(failed(other, e)),
             _ => {}
+        }
+        // Tests cut a delete off here; a released program does not read the variable.
+        if other == &note.file
+            && cfg!(debug_assertions)
+            && env::var_os("RUSTY_MEM_TEST_CRASH").is_some()
+        {
+            process::exit(9);
         }
         // An edit's folder, if that left it empty.
         if let Some(folder) = other.parent()
@@ -292,6 +298,17 @@ fn forget_chat(tx: &Transaction, session_id: &str) -> rusqlite::Result<()> {
     let Some(session) = session else {
         return Ok(());
     };
+    // The IDs that named it, so that it can still be named by them.
+    for item in ids(
+        tx,
+        "SELECT id FROM docs WHERE src = 'record'
+             AND src_id IN (SELECT id FROM records WHERE session_id = ?1)
+         UNION ALL SELECT id FROM docs WHERE src = 'summary'
+             AND src_id IN (SELECT id FROM summaries WHERE session_id = ?1)",
+        session,
+    )? {
+        mark(tx, CHAT_OF, &format!("{item}:{session_id}"))?;
+    }
     // Each record too: a resumed chat starts with copies of them under another session ID.
     for record in ids(tx, "SELECT id FROM records WHERE session_id = ?1", session)? {
         forget_record(tx, record)?;
@@ -397,6 +414,11 @@ fn report(plan: &Plan, all: bool, emptied: bool) {
     match all {
         true if emptied => println!("Deleted."),
         true => println!("Removed from memory."),
+        false if !plan.chats.is_empty() => println!(
+            "The chat has gone from the database, but not every file could be checked or \
+             changed, and its entry may remain in those named below. Put them right, then run \
+             the same command again."
+        ),
         false => println!(
             "Not everything was deleted. Put right what is said below, then run the same \
              command again."
