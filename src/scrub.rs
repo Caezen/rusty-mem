@@ -9,6 +9,7 @@ fn re(pattern: &str) -> Regex {
 }
 
 /// Secrets recognised by their own shape, in the order they are removed.
+/// `lead` also matches a written-out `\n`, which would otherwise hide the start of a key.
 static SHAPES: LazyLock<[(Regex, &str); 5]> = LazyLock::new(|| {
     [
         (
@@ -18,43 +19,93 @@ static SHAPES: LazyLock<[(Regex, &str); 5]> = LazyLock::new(|| {
             "[removed: private key]",
         ),
         (
-            re(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
-            "[removed: jwt]",
+            re(r"(?P<lead>\b|\\[nrt])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
+            "${lead}[removed: jwt]",
         ),
         (
             re(concat!(
-                r"\b(?:sk-ant-[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{20,}",
+                r"(?P<lead>\b|\\[nrt])(?:sk-ant-[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{20,}",
+                r"|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9+/=]{16,}",
                 r"|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}",
-                r"|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}",
-                r"|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,})",
+                r"|xox[abprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}",
+                r"|AIza[0-9A-Za-z_-]{30,}|GOCSPX-[A-Za-z0-9_-]{20,}|ya29\.[A-Za-z0-9_-]{20,}",
+                r"|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|hf_[A-Za-z0-9]{20,}",
+                r"|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})",
             )),
-            "[removed: api key]",
-        ),
-        (
-            re(
-                r#"(?i)(authorization(?:\\?["'])?[ \t]*[:=][ \t]*(?:\\?["'])?)(?:bearer|basic|token)[ \t]+[A-Za-z0-9._~+/=-]{6,}"#,
-            ),
-            "${1}[removed: authorization]",
+            "${lead}[removed: api key]",
         ),
         (
             re(r#"\b([A-Za-z][A-Za-z0-9+.-]*://[^\s/:@"']*:)[^\s/"']+@"#),
             "${1}[removed: password]@",
         ),
+        // A token given as the whole user name. `$`, `{` and the like start placeholders.
+        (
+            re(r#"(?i)\b((?:git\+)?https?://)[^\s/:@"'?#$%<{\[][^\s/:@"'?#]{7,}@"#),
+            "${1}[removed: secret]@",
+        ),
     ]
 });
 
+/// `curl -u user:password`.
+static USER_FLAG: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r#"(?m)(?P<pre>(?:^|\s)(?:-u[ \t]*|--user(?:[ \t]+|=)))(?:(?P<du>"[^":\n]+:)(?P<dp>[^"\n]+)|(?P<su>'[^':\n]+:)(?P<sp>[^'\n]+)|(?P<bu>[^\s:"'$]+:)(?P<bp>[^\s"']+))"#,
+    )
+});
+
+static AUTHORIZATION: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r#"(?i)(?P<pre>authorization(?:\\?["'])?[ \t]*[:=][ \t]*(?:\\?["'])?(?:(?:bearer|basic|token|apikey|api-key|digest)[ \t]+)?)(?P<value>[A-Za-z0-9._~+/=-]{6,})"#,
+    )
+});
+
+const SCHEMES: [&str; 6] = ["bearer", "basic", "token", "apikey", "api-key", "digest"];
+
+/// Words that follow a secret's name as its type, not its value.
+const TYPES: [&str; 9] = [
+    "string",
+    "String",
+    "&String",
+    "SecureString",
+    "SecretStr",
+    "SecretString",
+    "boolean",
+    "number",
+    "undefined",
+];
+
 const NAMES: &str = "(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|account[_-]?key|private[_-]?key)";
 
-/// A value: in escaped quotes, in quotes (closed or cut off), or bare.
-const VALUE: &str = r#"(?:(?P<eo>\\")(?P<ev>[^"\\\n]+)(?P<ec>\\")|(?P<qo>")(?P<qv>[^"\n]+)(?P<qc>"?)|(?P<so>')(?P<sv>[^'\n]+)(?P<sc>'?)|(?P<bv>[^\s"';]+))"#;
+/// What may follow the name itself, as in `SECRET_KEY_BASE` or `tokens2`.
+const SUFFIX: &str = r"(?:[_-]?(?:key|value|base))*s?\d*";
 
-/// Secrets recognised by the name they are given to: `name = value` and `--name value`.
-static NAMED: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+/// A value in escaped quotes or in quotes (closed or cut off), with any string prefix.
+const QUOTED: &str = r#"(?P<eo>\\")(?P<ev>(?:\\\\\\"|\\[^"\n]|[^"\\\n])+)(?P<ec>\\")|(?P<qo>(?:[rRbBuUfF]{1,2}|@)?")(?P<qv>(?:\\.|[^"\\\n])+)(?P<qc>"?)|(?P<so>(?:[rRbBuUfF]{1,2}|@)?')(?P<sv>(?:\\.|[^'\\\n])+)(?P<sc>'?)"#;
+
+const BARE: &str = r#"(?P<bv>[^\s"';]+)"#;
+/// After a flag, a word starting with `-` is the next flag.
+const BARE_AFTER_FLAG: &str = r#"(?P<bv>[^\s"';-][^\s"';]*)"#;
+
+/// Secrets recognised by what they are given to. Typed declarations come first, so that the
+/// value is removed and the type is left.
+static NAMED: LazyLock<[Regex; 5]> = LazyLock::new(|| {
     [
         re(&format!(
-            r#"(?i)(?P<pre>{NAMES}(?:[_-]?(?:key|value|base))*s?\d*(?:\\?["'])?[ \t]*(?::=|=>|==|=|:)[ \t]*){VALUE}"#
+            r#"(?i)(?P<pre>ConvertTo-SecureString(?:[ \t]+-(?:AsPlainText|Force|String))*[ \t]+)(?:{QUOTED}|{BARE_AFTER_FLAG})"#
         )),
-        re(&format!(r"(?i)(?P<pre>--[a-z0-9-]*{NAMES}[ \t]+){VALUE}")),
+        re(&format!(
+            r#"(?i)(?:{QUOTED})(?P<post>[ \t]*\|[ \t]*ConvertTo-SecureString)"#
+        )),
+        re(&format!(
+            r#"(?i)(?P<pre>{NAMES}{SUFFIX}\??:[ \t]*&?(?:'[a-z_]+[ \t]+)?[a-z_][\w.]*(?:<[^=\n"]*>|\[[^\]\n]*\])?(?:[ \t]*\|[ \t]*[\w.]+)*\??[ \t]*=[ \t]*)(?:{QUOTED})"#
+        )),
+        re(&format!(
+            r#"(?i)(?P<pre>{NAMES}{SUFFIX}(?:\\?["'])?[ \t]*(?::=|=>|==|=|:)[ \t]*)(?:{QUOTED}|{BARE})"#
+        )),
+        // `--client-secret x` and PowerShell's `-ClientSecret x`.
+        re(&format!(
+            r#"(?im)(?P<pre>(?:^|[\s("'\[,])--?[a-z0-9-]*{NAMES}{SUFFIX}[ \t]+)(?:{QUOTED}|{BARE_AFTER_FLAG})"#
+        )),
     ]
 });
 
@@ -64,10 +115,59 @@ pub fn scrub(text: &str) -> String {
     for (pattern, marker) in SHAPES.iter() {
         out = pattern.replace_all(&out, *marker).into_owned();
     }
+    out = USER_FLAG.replace_all(&out, redact_user_flag).into_owned();
+    out = AUTHORIZATION
+        .replace_all(&out, redact_authorization)
+        .into_owned();
     for pattern in NAMED.iter() {
         out = pattern.replace_all(&out, redact_value).into_owned();
     }
     out
+}
+
+fn is_placeholder(value: &str) -> bool {
+    ["$", "%", "<", "{{", "[removed", "--"]
+        .iter()
+        .any(|p| value.starts_with(p))
+}
+
+fn redact_user_flag(found: &Captures) -> String {
+    let either = |a, b, c| {
+        let part = found
+            .name(a)
+            .or_else(|| found.name(b))
+            .or_else(|| found.name(c));
+        part.map_or("", |m| m.as_str())
+    };
+    let password = either("dp", "sp", "bp");
+    if is_placeholder(password) || password.chars().all(|c| c.is_ascii_digit()) {
+        return found[0].to_string();
+    }
+    let user = either("du", "su", "bu");
+    format!("{}{user}[removed: password]", &found["pre"])
+}
+
+fn redact_authorization(found: &Captures) -> String {
+    let value = &found["value"];
+    if SCHEMES.iter().any(|s| value.eq_ignore_ascii_case(s)) || TYPES.contains(&value) {
+        return found[0].to_string();
+    }
+    format!("{}[removed: authorization]", &found["pre"])
+}
+
+/// True for a bare value that is code: a call, a parenthesised expression or a type.
+fn is_code(value: &str) -> bool {
+    let call = value.split_once('(').is_some_and(|(name, rest)| {
+        let identifier = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_.:-".contains(c));
+        identifier && (rest.is_empty() || rest.contains(')') || rest.ends_with(','))
+    });
+    let trimmed = value.trim_end_matches([',', '.', ')', ']', '}']);
+    call || value.starts_with('(')
+        || TYPES.contains(&trimmed)
+        || ["Option<", "Vec<"].iter().any(|t| value.starts_with(t))
 }
 
 fn redact_value(found: &Captures) -> String {
@@ -78,23 +178,26 @@ fn redact_value(found: &Captures) -> String {
         .map_or(("", group("bv"), ""), |(o, v, c)| {
             (group(o), group(v), group(c))
         });
+    let mut code = false;
     if open.is_empty() {
+        code = is_code(value);
         // Punctuation after a bare value belongs to the sentence or code around it.
         let trimmed = value.trim_end_matches([',', '.', ')', ']', '}']);
         close = &value[trimmed.len()..];
         value = trimmed;
     }
-    let placeholder = ["$", "%", "<", "{{", "[removed", "--"]
-        .iter()
-        .any(|p| value.starts_with(p));
-    if placeholder
+    if code
+        || is_placeholder(value)
         || value.chars().count() < 6
-        || value.contains('(')
         || value.chars().all(|c| c.is_ascii_digit())
     {
         return found[0].to_string();
     }
-    format!("{}{open}[removed: secret]{close}", group("pre"))
+    format!(
+        "{}{open}[removed: secret]{close}{}",
+        group("pre"),
+        group("post")
+    )
 }
 
 /// True for files whose contents are secret, such as `.env` and private keys.
@@ -117,188 +220,4 @@ pub fn is_secret_path(path: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Asserts `secret` is gone and `marker` is there, and that a second pass changes nothing.
-    fn removed(input: &str, secret: &str, marker: &str) {
-        let out = scrub(input);
-        assert!(!out.contains(secret), "{input:?} gave {out:?}");
-        assert!(out.contains(marker), "{input:?} gave {out:?}");
-        assert_eq!(scrub(&out), out, "second pass changed {input:?}");
-    }
-
-    #[test]
-    fn private_key_blocks() {
-        let begin = concat!("-----BEGIN RSA PRIVATE", " KEY-----");
-        let end = concat!("-----END RSA PRIVATE", " KEY-----");
-        let body = "MIIBfakefakefakefake";
-        let whole = format!("before\n{begin}\n{body}\n{end}\nafter");
-        assert_eq!(scrub(&whole), "before\n[removed: private key]\nafter");
-        removed(
-            &format!("cut off\n{begin}\n{body}"),
-            body,
-            "[removed: private key]",
-        );
-        let openssh = concat!("-----BEGIN OPENSSH PRIVATE", " KEY-----");
-        removed(
-            &format!("{openssh}\n{body}"),
-            body,
-            "[removed: private key]",
-        );
-    }
-
-    #[test]
-    fn api_keys() {
-        let tail = "Ab1dEf2hIj3lMn4pQr5tUv6xYz7bCd8fGh9j";
-        let keys = [
-            format!("{}{tail}", concat!("sk-", "ant-")),
-            format!("{}{tail}", concat!("s", "k-")),
-            format!("{}{tail}", concat!("gh", "p_")),
-            format!("{}{tail}", concat!("github_", "pat_")),
-            format!("{}{tail}", concat!("xox", "b-")),
-            format!("{}{}", concat!("AK", "IA"), "ABCDEFGHIJ234567"),
-            format!("{}{tail}", concat!("AI", "za")),
-            format!("{}{tail}", concat!("gl", "pat-")),
-            format!("{}{tail}", concat!("np", "m_")),
-        ];
-        for key in &keys {
-            removed(&format!("use {key} here"), key, "[removed: api key]");
-        }
-    }
-
-    #[test]
-    fn jwt() {
-        let token = format!(
-            "{}.{}.{}",
-            concat!("ey", "JhbGciOiJ9"),
-            "eyJzdWIiOiJ4In0",
-            "c2lnbmF0dXJl"
-        );
-        removed(&format!("got {token} back"), &token, "[removed: jwt]");
-    }
-
-    #[test]
-    fn authorization_headers() {
-        for scheme in ["Bearer", "Basic"] {
-            let value = format!("x{}", "Q7wE9rT2yU4i");
-            removed(
-                &format!("curl -H \"Authorization: {scheme} {value}\" host"),
-                &value,
-                "[removed: authorization]",
-            );
-        }
-    }
-
-    #[test]
-    fn url_password() {
-        let url = format!("postgres://user:{}@host/db", "pa55w0rd");
-        assert_eq!(scrub(&url), "postgres://user:[removed: password]@host/db");
-        removed(&url, "pa55w0rd", "[removed: password]");
-    }
-
-    #[test]
-    fn connection_strings() {
-        for name in ["Password", "AccountKey"] {
-            let text = format!("Server=host;{name}={};Timeout=30", "Zm9vYmFy+/8x==");
-            assert_eq!(
-                scrub(&text),
-                format!("Server=host;{name}=[removed: secret];Timeout=30")
-            );
-        }
-    }
-
-    #[test]
-    fn assigned_values() {
-        let v = format!("hunter{}", "2-horse");
-        let cases = [
-            (
-                format!("password: \"{v}\""),
-                "password: \"[removed: secret]\"",
-            ),
-            (
-                format!("\"client_secret\":\"{v}\""),
-                "\"client_secret\":\"[removed: secret]\"",
-            ),
-            (format!("DB_PASSWORD={v}"), "DB_PASSWORD=[removed: secret]"),
-            (format!("api_key = '{v}'"), "api_key = '[removed: secret]'"),
-            (
-                format!("login --token {v} now"),
-                "login --token [removed: secret] now",
-            ),
-            (
-                format!("--client-secret={v}"),
-                "--client-secret=[removed: secret]",
-            ),
-            (
-                format!("$env:API_TOKEN = \"{v}\""),
-                "$env:API_TOKEN = \"[removed: secret]\"",
-            ),
-            (
-                format!("SECRET_KEY_BASE={v}"),
-                "SECRET_KEY_BASE=[removed: secret]",
-            ),
-            (
-                format!("{{\\\"password\\\":\\\"{v}\\\"}}"),
-                "{\\\"password\\\":\\\"[removed: secret]\\\"}",
-            ),
-        ];
-        for (input, expected) in &cases {
-            assert_eq!(scrub(input), *expected);
-            assert_eq!(scrub(expected), *expected);
-        }
-    }
-
-    #[test]
-    fn ordinary_text_is_unchanged() {
-        for text in [
-            "the password field is required",
-            "max_tokens = 4096",
-            "token count: 12",
-            "password = get_password()",
-            "API_KEY=$KEY",
-            "secret: %SECRET%",
-            "--token <token>",
-            "password: {{ vault }}",
-            "commit 4f9c2a7b1d3e5f60718293a4b5c6d7e8f9012345",
-            "see https://example.com:8080/docs/page?q=1#top",
-            "the task-list and risk-register-for-the-next-quarter",
-        ] {
-            assert_eq!(scrub(text), text);
-        }
-    }
-
-    #[test]
-    fn secret_paths() {
-        for path in [
-            ".env",
-            "/app/.ENV",
-            "C:\\app\\.env.local",
-            ".env.production",
-            "~/.netrc",
-            ".claude/.credentials.json",
-            ".git-credentials",
-            "/h/.ssh/id_rsa",
-            "id_ed25519",
-            "id_ecdsa",
-            "certs/server.PEM",
-            "a.pfx",
-            "b.p12",
-        ] {
-            assert!(is_secret_path(path), "{path}");
-        }
-        for path in [
-            ".env.example",
-            ".env.sample",
-            ".env.template",
-            ".env.dist",
-            ".env.defaults",
-            "environment.rs",
-            "id_rsa.pub",
-            "src/pem.rs",
-            "/app/.env/readme.md",
-        ] {
-            assert!(!is_secret_path(path), "{path}");
-        }
-    }
-}
+mod tests;
