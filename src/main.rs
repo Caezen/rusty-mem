@@ -2,8 +2,17 @@ use std::env;
 use std::io::{self, Read};
 use std::panic;
 use std::process::ExitCode;
+use std::slice;
 
-use rusty_mem::{hook, log, paths, scrub};
+use rusty_mem::search::{self, Query};
+use rusty_mem::store::Store;
+use rusty_mem::{hook, log, mcp, notes, paths, scrub};
+
+const USAGE: &str = "usage: rusty-mem hook <event>
+       rusty-mem search <words> [--also <words>]... [--project <name>] [--kind <kind>]
+                 [--since <date>] [--until <date>] [--limit <n>] [--json]
+       rusty-mem mcp
+       rusty-mem --version";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args_os()
@@ -13,12 +22,113 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("--version") => println!("rusty-mem {}", env!("CARGO_PKG_VERSION")),
         Some("hook") => run_hook(args.get(1).map_or("", String::as_str)),
-        _ => {
-            eprintln!("usage: rusty-mem hook <event> | rusty-mem --version");
-            return ExitCode::from(2);
+        Some("search") => return run_search(&args[1..]),
+        Some("mcp") => return run_mcp(),
+        _ => return usage(),
+    }
+    ExitCode::SUCCESS
+}
+
+fn usage() -> ExitCode {
+    eprintln!("{USAGE}");
+    ExitCode::from(2)
+}
+
+/// Serves Claude Code until it closes stdin.
+fn run_mcp() -> ExitCode {
+    let Some(dir) = paths::data_dir() else {
+        eprintln!("rusty-mem: no data folder");
+        return ExitCode::FAILURE;
+    };
+    match mcp::serve(&dir, io::stdin().lock(), io::stdout().lock()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("rusty-mem: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Brings the notes up to date, searches and prints.
+fn run_search(args: &[String]) -> ExitCode {
+    let (query, json) = match parse_search(args) {
+        Ok(parsed) => parsed,
+        Err(problem) => {
+            eprintln!("rusty-mem: {problem}");
+            return usage();
+        }
+    };
+    let Some(dir) = paths::data_dir() else {
+        eprintln!("rusty-mem: no data folder");
+        return ExitCode::FAILURE;
+    };
+    let found = Store::open(&dir).and_then(|mut store| {
+        for problem in notes::refresh_configured(&mut store, &dir) {
+            eprintln!("rusty-mem: {problem}");
+        }
+        let unknown = match &query.project {
+            Some(name) => search::unknown_project(&store, name)?,
+            None => None,
+        };
+        Ok((search::search(&store, &query)?, unknown))
+    });
+    match found {
+        Ok((hits, Some(unknown))) if json => {
+            eprintln!("rusty-mem: {unknown}");
+            println!("{:#}", search::to_json(&hits));
+        }
+        Ok((_, Some(unknown))) => println!("{unknown}"),
+        Ok((hits, _)) if json => println!("{:#}", search::to_json(&hits)),
+        Ok((hits, _)) => print!("{}", search::list(&hits)),
+        Err(e) => {
+            eprintln!("rusty-mem: {e}");
+            return ExitCode::FAILURE;
         }
     }
     ExitCode::SUCCESS
+}
+
+/// The question and whether to print JSON, or what is wrong with the arguments.
+fn parse_search(args: &[String]) -> Result<(Query, bool), String> {
+    let mut query = Query::default();
+    let mut json = false;
+    let mut words: Vec<&str> = Vec::new();
+    let mut args = args.iter();
+    let value = |args: &mut slice::Iter<String>, flag: &str| {
+        args.next()
+            .cloned()
+            .ok_or_else(|| format!("{flag} needs a value"))
+    };
+    let date = |args: &mut slice::Iter<String>, flag: &str| {
+        let date = value(args, flag)?;
+        match search::is_date(&date) {
+            true => Ok(date),
+            false => Err(format!("{flag} needs a real date, YYYY-MM-DD, not {date}")),
+        }
+    };
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--also" => query.rewordings.push(value(&mut args, arg)?),
+            "--project" => query.project = Some(value(&mut args, arg)?),
+            "--kind" => query.kind = Some(value(&mut args, arg)?),
+            "--since" => query.since = Some(date(&mut args, arg)?),
+            "--until" => query.until = Some(date(&mut args, arg)?),
+            "--limit" => {
+                let limit = value(&mut args, arg)?;
+                query.limit = limit.parse().map_err(|_| "--limit needs a number")?;
+            }
+            "--json" => json = true,
+            "--" => words.extend(args.by_ref().map(String::as_str)),
+            // A single dash may well be part of the question.
+            flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
+            word => words.push(word),
+        }
+    }
+    query.text = words.join(" ");
+    if words.is_empty() {
+        return Err("nothing to search for".to_string());
+    }
+    Ok((query, json))
 }
 
 /// A hook must never disturb a chat: it prints nothing and failures only reach the log.

@@ -11,6 +11,22 @@ pub fn data_dir() -> Option<PathBuf> {
     data_dir_from(|name| env::var_os(name))
 }
 
+/// Claude Code's own folder, honouring its `CLAUDE_CONFIG_DIR`.
+pub fn claude_dir() -> Option<PathBuf> {
+    claude_dir_from(|name| env::var_os(name))
+}
+
+/// Claude Code's projects folder.
+pub fn projects_dir() -> Option<PathBuf> {
+    claude_dir().map(|dir| dir.join("projects"))
+}
+
+pub fn home_dir() -> Option<PathBuf> {
+    folder(&|name: &str| env::var_os(name), HOME)
+}
+
+const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
 /// Creates the data folder; on Unix only its owner may enter it.
 pub fn create_private_dir(dir: &Path) -> io::Result<()> {
     let mut builder = DirBuilder::new();
@@ -29,13 +45,23 @@ pub fn private_file() -> OpenOptions {
     options
 }
 
+fn claude_dir_from(read: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    match folder(&read, "CLAUDE_CONFIG_DIR") {
+        Some(dir) => Some(dir),
+        None => Some(folder(&read, HOME)?.join(".claude")),
+    }
+}
+
+/// The folder a variable names. A relative one would depend on where each hook happens to
+/// run, so it is ignored.
+fn folder(read: &impl Fn(&str) -> Option<OsString>, name: &str) -> Option<PathBuf> {
+    read(name)
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+}
+
 fn data_dir_from(read: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let var = |name| {
-        read(name)
-            .map(PathBuf::from)
-            // A relative folder would depend on where each hook happens to run.
-            .filter(|dir| dir.is_absolute())
-    };
+    let var = |name| folder(&read, name);
     if let Some(dir) = var("RUSTY_MEM_DATA_DIR") {
         return Some(dir);
     }
@@ -55,6 +81,18 @@ fn data_dir_from(read: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_folder_can_be_moved() {
+        let home = std::env::temp_dir();
+        let dir = claude_dir_from(|name| match name {
+            "HOME" | "USERPROFILE" => Some(home.clone().into_os_string()),
+            _ => None,
+        });
+        assert_eq!(dir, Some(home.join(".claude")));
+        let dir = claude_dir_from(|_| Some(home.clone().into_os_string()));
+        assert_eq!(dir, Some(home.clone()));
+    }
 
     #[test]
     fn relative_folders_are_ignored() {

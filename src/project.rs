@@ -90,6 +90,12 @@ pub(crate) fn folder_name(root: &Path) -> String {
         .collect()
 }
 
+/// The project of a chat started in `cwd`, when there is no transcript to go by.
+pub fn identify_in(projects_dir: &Path, cwd: &Path) -> ProjectRef {
+    let own = projects_dir.join(folder_name(&tidy(cwd)));
+    identify(&own.join("session.jsonl"), cwd)
+}
+
 /// The main git working folder above `cwd`, or `cwd` itself outside git.
 fn main_root(cwd: &Path) -> PathBuf {
     for dir in cwd.ancestors() {
@@ -231,6 +237,19 @@ pub(crate) mod tests {
         let second = identify(&home.transcript(&b), &b);
         assert_eq!(first.key, second.key);
         assert!(first.key.ends_with("/shared"), "{}", first.key);
+    }
+
+    #[test]
+    fn a_folder_alone_identifies_the_same_project() {
+        let home = Home::new();
+        let repo = home.path("repo");
+        home.path("repo/.git");
+        let sub = home.path("repo/src");
+        home.project_folder(&repo);
+        let chat = identify(&home.transcript(&repo), &repo);
+        let found = identify_in(&home.path("projects"), &sub);
+        assert_eq!((found.key, found.name), (chat.key, chat.name));
+        assert!(found.own_root);
     }
 
     #[test]

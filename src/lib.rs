@@ -1,11 +1,17 @@
 //! Rusty-Mem: a small memory tool for Claude Code.
 
 pub mod capture;
+pub mod config;
 pub mod detach;
+pub mod embed;
 pub mod hook;
+pub mod index;
 pub mod log;
+pub mod mcp;
+pub mod notes;
 pub mod paths;
 pub mod project;
 pub mod scrub;
+pub mod search;
 pub mod store;
 pub mod transcript;

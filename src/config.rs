@@ -1,0 +1,183 @@
+//! Optional settings: `<data folder>/config.json`, and the one setting of Claude Code's
+//! that says where notes are.
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::paths;
+
+#[derive(Debug, Default)]
+pub struct Config {
+    /// Folders of Markdown notes to search as well as Claude Code's memory folders.
+    pub extra_note_folders: Vec<PathBuf>,
+    /// Claude Code's `autoMemoryDirectory`.
+    pub auto_memory: Option<PathBuf>,
+    /// What was wrong, to be shown and logged.
+    pub problems: Vec<String>,
+    /// A settings file could not be understood, so the folders it names are not known.
+    pub unread: bool,
+}
+
+/// The settings, or the defaults where a file is missing or cannot be understood.
+pub fn load(data_dir: &Path) -> Config {
+    let claude = paths::claude_dir();
+    let home = paths::home_dir();
+    load_from(data_dir, claude.as_deref(), home.as_deref())
+}
+
+fn load_from(data_dir: &Path, claude_dir: Option<&Path>, home: Option<&Path>) -> Config {
+    let mut config = Config::default();
+    let file = data_dir.join("config.json");
+    if let Some(value) = config.read(&file) {
+        match &value["extra_note_folders"] {
+            Value::Null => {}
+            Value::Array(folders) if folders.iter().all(Value::is_string) => {
+                for folder in folders.iter().filter_map(Value::as_str) {
+                    if let Some(folder) = config.folder(&file, folder, home) {
+                        config.extra_note_folders.push(folder);
+                    }
+                }
+            }
+            _ => config.broken(&file, "extra_note_folders is not a list of folders"),
+        }
+    }
+    if let Some(claude_dir) = claude_dir {
+        let file = claude_dir.join("settings.json");
+        if let Some(value) = config.read(&file)
+            && let Some(folder) = value["autoMemoryDirectory"].as_str()
+        {
+            config.auto_memory = config.folder(&file, folder, home);
+        }
+    }
+    config
+}
+
+impl Config {
+    /// The JSON object in a file; `None` if there is no file or it is not one.
+    fn read(&mut self, file: &Path) -> Option<Value> {
+        let bytes = match fs::read(file) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == ErrorKind::NotFound => return None,
+            Err(e) => {
+                self.broken(file, &e.to_string());
+                return None;
+            }
+        };
+        // Some Windows editors add a byte order mark.
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        match serde_json::from_slice::<Value>(bytes) {
+            Ok(value) if value.is_object() => Some(value),
+            _ => {
+                self.broken(file, "not a JSON object");
+                None
+            }
+        }
+    }
+
+    fn broken(&mut self, file: &Path, why: &str) {
+        self.unread = true;
+        self.problems
+            .push(format!("{}: {why}; ignored", file.display()));
+    }
+
+    /// A folder as written in a file: absolute, or under the home folder as `~`.
+    fn folder(&mut self, file: &Path, written: &str, home: Option<&Path>) -> Option<PathBuf> {
+        let under_home = match written.strip_prefix('~') {
+            Some("") => Some(""),
+            Some(rest) => rest.strip_prefix(['/', '\\']),
+            None => None,
+        };
+        let folder = match (under_home, home) {
+            (Some(""), Some(home)) => home.to_path_buf(),
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => PathBuf::from(written),
+        };
+        // A relative folder would depend on where the program happens to run.
+        if folder.is_absolute() {
+            return Some(folder);
+        }
+        self.problems.push(format!(
+            "{}: {written} is not an absolute path; ignored",
+            file.display()
+        ));
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(data: &Path, claude: Option<&Path>, home: Option<&Path>) -> Config {
+        load_from(data, claude, home)
+    }
+
+    #[test]
+    fn bad_config_uses_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = read(dir.path(), None, None);
+        assert!(missing.extra_note_folders.is_empty() && missing.problems.is_empty());
+        assert!(!missing.unread);
+        let file = dir.path().join("config.json");
+        for bad in [
+            &b""[..],
+            b"{",
+            b"[1]",
+            b"\xff",
+            b"{\"extra_note_folders\": 3}",
+            b"{\"extra_note_folders\": [1]}",
+        ] {
+            std::fs::write(&file, bad).unwrap();
+            let config = read(dir.path(), None, None);
+            assert!(config.extra_note_folders.is_empty(), "{bad:?}");
+            assert!(config.unread, "{bad:?}");
+            assert_eq!(config.problems.len(), 1, "{bad:?}");
+            assert!(config.problems[0].contains("config.json"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn folders_are_read_from_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("notes");
+        let home = dir.path().join("home");
+        let listed = serde_json::json!([folder, "~", "~/diary", "relative/notes"]);
+        let text = serde_json::json!({ "extra_note_folders": listed }).to_string();
+        // Some Windows editors add a byte order mark.
+        std::fs::write(dir.path().join("config.json"), format!("\u{feff}{text}")).unwrap();
+        let config = read(dir.path(), None, Some(&home));
+        assert_eq!(
+            config.extra_note_folders,
+            [folder, home.clone(), home.join("diary")]
+        );
+        assert!(!config.unread);
+        assert_eq!(config.problems.len(), 1);
+        assert!(config.problems[0].contains("relative/notes"));
+    }
+
+    #[test]
+    fn auto_memory_folder_comes_from_claude_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join("claude");
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&claude).unwrap();
+        let file = claude.join("settings.json");
+        let auto = |text: String| {
+            std::fs::write(&file, text).unwrap();
+            read(dir.path(), Some(&claude), Some(&home))
+        };
+        let set = |value: &str| serde_json::json!({ "autoMemoryDirectory": value }).to_string();
+        assert_eq!(auto("{}".into()).auto_memory, None);
+        assert_eq!(auto(set("~/memory")).auto_memory, Some(home.join("memory")));
+        let absolute = dir.path().join("shared");
+        let found = auto(set(&absolute.to_string_lossy()));
+        assert_eq!(found.auto_memory, Some(absolute));
+        let relative = auto(set("memory"));
+        assert!(relative.auto_memory.is_none() && relative.problems.len() == 1);
+        let broken = auto("{".into());
+        assert!(broken.unread && broken.problems[0].contains("settings.json"));
+    }
+}
