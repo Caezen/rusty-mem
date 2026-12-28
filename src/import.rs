@@ -220,15 +220,23 @@ fn text(row: &Row, column: usize) -> rusqlite::Result<String> {
     })
 }
 
-/// A row's key: a hash of its table, its ID on the PC that made it, when it was made and in
-/// which chat. claude-mem's sync gives a copy of a row that ID as `origin_local_id` and
-/// keeps the other two, so a copy and its original have one key, as do two copies of a
-/// database, whatever is later added to or pruned from either.
+/// A row's key: a hash of its table, its ID on the PC that made it and when it was made.
+/// claude-mem's sync gives a copy of a row that ID as `origin_local_id` and keeps the time,
+/// so a copy and its original have one key, as do two copies of a database, whatever is
+/// later added to or pruned from either.
+///
+/// The chat is part of a prompt's key. It is left out for the rest, since claude-mem can give
+/// a chat a new ID and move those rows to it, unless a row has no time to go by.
 fn old(row: &Row, table: &Table) -> rusqlite::Result<Old> {
     let at = text(row, 1)?;
     let made = text(row, 4)?;
     let id = if made.is_empty() { text(row, 0)? } else { made };
-    let identity = format!("{}\0{id}\0{at}\0{}", table.name, text(row, 3)?);
+    let chat = if table.name == PROMPTS.name || at.is_empty() {
+        text(row, 3)?
+    } else {
+        String::new()
+    };
+    let identity = format!("{}\0{id}\0{at}\0{chat}", table.name);
     Ok(Old {
         project: text(row, 2)?,
         key: format!("{:016x}", fnv(identity.as_bytes())),

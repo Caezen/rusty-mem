@@ -131,6 +131,25 @@ fn the_undo_command_works_in_each_shell() {
 }
 
 #[test]
+fn status_says_why_the_settings_cannot_be_read() {
+    let home = Home::new();
+    ok(&home, &["install"]);
+    fs::write(settings(&home), "{\"model\": \"a\", \"model\": \"b\"}").unwrap();
+    let (code, value) = status(&home);
+    assert_eq!(code, 1, "{value}");
+    let attention = value["attention"].to_string();
+    assert!(attention.contains("twice"), "{attention}");
+    assert!(
+        !attention.contains("Hooks are not installed"),
+        "{attention}"
+    );
+    assert_eq!(value["hooks"]["installed"], Value::Null);
+    assert_eq!(value["hooks"]["missing"], json!([]));
+    let text = said(&run(&home, &["status"]));
+    assert!(text.contains("Hooks: unknown"), "{text}");
+}
+
+#[test]
 fn hooks_switched_off_are_reported() {
     let home = Home::new();
     fs::write(settings(&home), "{\"disableAllHooks\": true}").unwrap();

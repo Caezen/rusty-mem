@@ -375,13 +375,54 @@ fn copies_that_diverge_lose_nothing() {
     row(&desk, 1, "shared", "Before the copy");
     let laptop = home.dir.path().join("carried.db");
     fs::copy(&desk, &laptop).unwrap();
-    // The same ID, used on each PC for something else.
-    row(&desk, 2, "desk-chat", "Made on the desk");
-    row(&laptop, 2, "laptop-chat", "Made on the laptop");
+    // The same ID, used on each PC for something else, and so at another time.
+    row(&desk, 2, "shared", "Made on the desk");
+    row(&laptop, 2, "shared", "Made on the laptop");
+    sql(
+        &laptop,
+        "UPDATE observations SET created_at = '2026-03-05T09:00:00.000Z' WHERE id = 2",
+    );
     for file in [&desk, &laptop, &desk, &laptop] {
         ok(&home, file);
     }
     assert_eq!(count(&home), 3);
+}
+
+/// claude-mem can give a chat a new ID, and its rows follow.
+#[test]
+fn a_rewritten_session_id_adds_nothing() {
+    let home = Home::new();
+    let file = source(&home, "mem");
+    row(&file, 1, "old-id", "Seen");
+    sql(
+        &file,
+        &format!(
+            "INSERT INTO session_summaries(memory_session_id, project, request, created_at)
+             VALUES ('old-id', 'harbour', 'Seen too', '{AT}')"
+        ),
+    );
+    ok(&home, &file);
+    sql(
+        &file,
+        "UPDATE observations SET memory_session_id = 'new-id';
+         UPDATE session_summaries SET memory_session_id = 'new-id'",
+    );
+    ok(&home, &file);
+    assert_eq!(count(&home), 2);
+}
+
+/// Without a time, the chat is all that is left to tell two PCs' rows apart.
+#[test]
+fn rows_with_no_time_are_told_apart_by_chat() {
+    let home = Home::new();
+    for (folder, session) in [("desk", "desk-chat"), ("laptop", "laptop-chat")] {
+        let file = source(&home, folder);
+        row(&file, 1, session, folder);
+        sql(&file, "UPDATE observations SET created_at = ''");
+        ok(&home, &file);
+        ok(&home, &file);
+    }
+    assert_eq!(count(&home), 2);
 }
 
 #[test]

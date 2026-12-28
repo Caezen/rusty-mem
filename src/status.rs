@@ -36,7 +36,14 @@ pub fn report() -> Report {
             program.display()
         ));
     }
-    let settings = paths::claude_dir().and_then(|dir| Settings::read(&dir).ok());
+    // What cannot be read is reported as that, not as missing hooks.
+    let (settings, unread) = match paths::claude_dir().map(|dir| Settings::read(&dir)) {
+        Some(Err(why)) => {
+            attention.push(why);
+            (None, true)
+        }
+        found => (found.and_then(Result::ok), false),
+    };
     let hooks = settings.as_ref().map(Settings::ours).unwrap_or_default();
     let mut commands = hooks.iter().filter_map(|hook| hook["command"].as_str());
     if let Some(gone) = commands.find(|command| !Path::new(command).is_file()) {
@@ -44,8 +51,11 @@ pub fn report() -> Report {
             "The hooks name a program that is not there: {gone}"
         ));
     }
-    let missing = missing_hooks(&hooks);
-    if events_without(&hooks) {
+    let missing = match unread {
+        true => Vec::new(),
+        false => missing_hooks(&hooks),
+    };
+    if !unread && events_without(&hooks) {
         attention.push("Hooks are not installed; run `rusty-mem install`.".to_string());
     }
     if settings.as_ref().is_some_and(Settings::hooks_disabled) {
@@ -71,7 +81,8 @@ pub fn report() -> Report {
     let mut value = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "program": {"path": program, "installed": installed},
-        "hooks": {"installed": missing.is_empty(), "missing": missing},
+        // Null where the settings cannot be read.
+        "hooks": {"installed": (!unread).then_some(missing.is_empty()), "missing": missing},
         "mcp": mcp,
         "database": Value::Null,
         "waiting": 0,
@@ -247,7 +258,13 @@ impl Report {
             text(&value["program"]["path"]),
             yes(&value["program"]["installed"])
         );
-        out += &format!("Hooks: {}\n", yes(&value["hooks"]["installed"]));
+        let hooks = &value["hooks"]["installed"];
+        let hooks = if hooks.is_null() {
+            "unknown"
+        } else {
+            yes(hooks)
+        };
+        out += &format!("Hooks: {hooks}\n");
         out += &format!(
             "MCP server: {}\n",
             if value["mcp"] == true {
