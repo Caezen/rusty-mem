@@ -1,12 +1,12 @@
 //! `import claude-mem`, from databases built here with an invented layout like claude-mem's.
+//! long-file: ok, the cases share one invented layout.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 
 use rusqlite::Connection;
+use rusty_mem::embed;
 use rusty_mem::store::Store;
 use serde_json::{Value, json};
 
@@ -14,11 +14,13 @@ mod common;
 use common::*;
 
 const LAYOUT: &str = "
-CREATE TABLE observations(id INTEGER PRIMARY KEY, project TEXT NOT NULL, text TEXT,
+CREATE TABLE observations(id INTEGER PRIMARY KEY, memory_session_id TEXT,
+    project TEXT NOT NULL, text TEXT,
     type TEXT NOT NULL, title TEXT, subtitle TEXT, facts TEXT, narrative TEXT,
     files_modified TEXT, created_at TEXT NOT NULL, merged_into_project TEXT,
     origin_device_id TEXT, origin_local_id TEXT);
-CREATE TABLE session_summaries(id INTEGER PRIMARY KEY, project TEXT NOT NULL, request TEXT,
+CREATE TABLE session_summaries(id INTEGER PRIMARY KEY, memory_session_id TEXT,
+    project TEXT NOT NULL, request TEXT,
     investigated TEXT, learned TEXT, completed TEXT, next_steps TEXT, notes TEXT,
     created_at TEXT NOT NULL, merged_into_project TEXT, origin_device_id TEXT,
     origin_local_id TEXT);
@@ -205,7 +207,7 @@ fn interrupted_import_continues() {
     drop(Store::open(&home.data()).unwrap());
     home.database()
         .execute_batch(
-            "CREATE TRIGGER stop BEFORE INSERT ON imports WHEN NEW.source_id = 700
+            "CREATE TRIGGER stop BEFORE INSERT ON imports WHEN NEW.title = 'Entry 700' 
              BEGIN SELECT RAISE(ABORT, 'stopped'); END",
         )
         .unwrap();
@@ -260,30 +262,30 @@ fn source_is_unchanged() {
 fn reads_while_claude_mem_writes() {
     let home = Home::new();
     let file = source(&home, "mem");
+    // Held open, so that what it committed stays in the WAL.
+    let writer = Connection::open(&file).unwrap();
+    writer.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    let insert = |title: &str| {
+        writer
+            .execute(
+                "INSERT INTO observations(project, type, title, created_at)
+                 VALUES ('harbour', 'change', ?1, ?2)",
+                (title, AT),
+            )
+            .unwrap();
+    };
     for n in 0..600 {
-        observation(&file, &format!("Committed {n}"), "Before the import.");
+        insert(&format!("Committed {n}"));
     }
-    let stop = AtomicBool::new(false);
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            let db = Connection::open(&file).unwrap();
-            db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
-            while !stop.load(Ordering::Relaxed) {
-                db.execute(
-                    "INSERT INTO observations(project, type, title, created_at)
-                     VALUES ('harbour', 'change', 'Written during', ?1)",
-                    [AT],
-                )
-                .unwrap();
-                thread::sleep(std::time::Duration::from_millis(2));
-            }
-        });
-        let output = import(&home, &file);
-        stop.store(true, Ordering::Relaxed);
-        assert!(output.status.success(), "{output:?}");
-    });
-    let committed = home.number("SELECT count(*) FROM imports WHERE title LIKE 'Committed %'");
-    assert_eq!(committed, 600);
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    insert("Not yet committed");
+    let wal = file.with_file_name("claude-mem.db-wal");
+    let before = (fs::read(&file).unwrap(), fs::read(&wal).unwrap());
+    assert!(before.1.len() > 10_000);
+    ok(&home, &file);
+    assert_eq!(count(&home), 600);
+    assert!((fs::read(&file).unwrap(), fs::read(&wal).unwrap()) == before);
+    writer.execute_batch("COMMIT").unwrap();
 }
 
 #[test]
@@ -354,43 +356,136 @@ fn missing_columns_that_are_optional_are_ok() {
     assert_eq!(all[0].3, "The ferry runs hourly.");
 }
 
+/// An observation with the ID, chat and time that tell it apart.
+fn row(file: &Path, id: i64, session: &str, title: &str) {
+    Connection::open(file)
+        .unwrap()
+        .execute(
+            "INSERT INTO observations(id, memory_session_id, project, type, title, created_at)
+             VALUES (?1, ?2, 'harbour', 'change', ?3, ?4)",
+            (id, session, title, AT),
+        )
+        .unwrap();
+}
+
 #[test]
-fn two_pcs_do_not_clash() {
+fn copies_that_diverge_lose_nothing() {
     let home = Home::new();
     let desk = source(&home, "desk");
-    observation(&desk, "Made on the desk", "Same ID as the other.");
-    let laptop = source(&home, "laptop");
-    observation(&laptop, "Made on the laptop", "Same ID as the other.");
-    ok(&home, &desk);
-    ok(&home, &laptop);
-    assert_eq!(count(&home), 2);
-    // A copy gives the same origin wherever it is.
-    let copy = home.dir.path().join("carried.db");
-    fs::copy(&desk, &copy).unwrap();
-    ok(&home, &copy);
-    assert_eq!(count(&home), 2);
+    row(&desk, 1, "shared", "Before the copy");
+    let laptop = home.dir.path().join("carried.db");
+    fs::copy(&desk, &laptop).unwrap();
+    // The same ID, used on each PC for something else.
+    row(&desk, 2, "desk-chat", "Made on the desk");
+    row(&laptop, 2, "laptop-chat", "Made on the laptop");
+    for file in [&desk, &laptop, &desk, &laptop] {
+        ok(&home, file);
+    }
+    assert_eq!(count(&home), 3);
+}
 
-    // A row that claude-mem itself copied between PCs says where it was made.
-    let row = |id: i64| {
-        format!(
-            "INSERT INTO observations(id, project, type, title, created_at, origin_device_id,
-                 origin_local_id)
-             VALUES ({id}, 'harbour', 'change', 'Synced', '{AT}', 'device-a', '9')"
-        )
-    };
-    sql(&desk, &row(9));
-    sql(&laptop, &row(40));
-    ok(&home, &desk);
-    ok(&home, &laptop);
-    assert_eq!(count(&home), 3);
-    // And one that is given its origin after it was imported is not imported again.
+#[test]
+fn a_changing_database_is_not_imported_twice() {
+    let home = Home::new();
+    let file = source(&home, "mem");
     sql(
-        &desk,
-        "UPDATE observations SET origin_device_id = 'device-a', origin_local_id = '1'
-         WHERE id = 1",
+        &file,
+        "INSERT INTO user_prompts(content_session_id, prompt_text, created_at)
+         VALUES ('c1', 'Where is the slipway?', '2026-01-01T00:00:00Z')",
     );
-    ok(&home, &desk);
+    ok(&home, &file);
+    // Observations appear later.
+    row(&file, 1, "s", "First");
+    row(&file, 2, "s", "Second");
+    ok(&home, &file);
     assert_eq!(count(&home), 3);
+    // The oldest rows are pruned.
+    sql(
+        &file,
+        "DELETE FROM observations WHERE id = 1; DELETE FROM user_prompts",
+    );
+    let text = ok(&home, &file);
+    assert!(
+        text.contains("1 read, 0 imported, 1 already there"),
+        "{text}"
+    );
+    assert_eq!(count(&home), 3);
+}
+
+/// claude-mem's own sync writes a row made on another PC with that PC's ID and the row's ID
+/// there; on the PC that made it, it has neither.
+#[test]
+fn a_synced_row_and_its_original_are_one() {
+    let home = Home::new();
+    let desk = source(&home, "desk");
+    row(&desk, 9, "s", "Made on the desk");
+    let laptop = source(&home, "laptop");
+    row(&laptop, 40, "s", "Made on the desk");
+    sql(
+        &laptop,
+        "UPDATE observations SET origin_device_id = 'desk-device', origin_local_id = '9'",
+    );
+    for file in [&laptop, &desk, &laptop] {
+        ok(&home, file);
+    }
+    assert_eq!(count(&home), 1);
+}
+
+#[test]
+fn meaning_comes_from_the_telling_fields() {
+    let home = Home::new();
+    let file = source(&home, "mem");
+    one_of_each(&file);
+    sql(
+        &file,
+        "INSERT INTO observations(project, type, title, facts, created_at)
+         VALUES ('harbour', 'change', 'Facts only', '[\"The gate is green\"]',
+             '2026-03-04T10:00:00.000Z');
+         INSERT INTO observations(project, type, title, text, created_at)
+         VALUES ('harbour', 'change', 'Text only', 'The crane is rusty',
+             '2026-03-04T10:00:00.000Z')",
+    );
+    ok(&home, &file);
+    let meaning = [
+        (
+            "Tide table fixed",
+            "Tide table fixed\nOff by one hour\nThe pelican report used local time.",
+        ),
+        ("Facts only", "Facts only\nThe gate is green"),
+        ("Text only", "Text only\nThe crane is rusty"),
+        (
+            "Add the lighthouse rota",
+            "Add the lighthouse rota\nKeepers swap weekly\nRota added",
+        ),
+        ("Show the buoy colours", "Show the buoy colours\nplease"),
+    ];
+    let vector = |title: &str| -> Vec<u8> {
+        home.database()
+            .query_row(
+                "SELECT v.vec FROM imports i JOIN docs d ON d.src = 'import' AND d.src_id = i.id
+                 JOIN doc_vectors v ON v.doc_id = d.id WHERE i.title = ?1",
+                [title],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let wanted = |text: &str| embed::to_bytes(&embed::embed(text).unwrap()).to_vec();
+    for (title, text) in meaning {
+        assert!(vector(title) == wanted(text), "{title}");
+    }
+    // Everything is still found by word, and shown.
+    assert_eq!(found(&home, "UTC")[0]["title"], "Tide table fixed");
+    // A change of model rebuilds the vectors from the same text.
+    home.database()
+        .execute_batch(
+            "UPDATE meta SET value = 'old' WHERE key = 'model';
+             UPDATE doc_vectors SET vec = zeroblob(256)",
+        )
+        .unwrap();
+    found(&home, "pelican");
+    for (title, text) in meaning {
+        assert!(vector(title) == wanted(text), "rebuilt {title}");
+    }
 }
 
 #[test]

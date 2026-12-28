@@ -84,6 +84,24 @@ pub fn retry(data_dir: &Path, projects_dir: &Path) -> rusqlite::Result<usize> {
     })
 }
 
+/// Rusty-Mem has been switched on again for this projects folder: what was waiting is
+/// dropped, unless its reply is saved, and no chat from before now is caught up.
+pub fn turned_on(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()> {
+    let folder = folder_key(projects_dir);
+    store.write(|tx| {
+        tx.execute(
+            "DELETE FROM jobs WHERE session_id IN (SELECT id FROM sessions WHERE projects = ?1)
+                 AND session_id NOT IN (SELECT session_id FROM summaries WHERE NOT written)",
+            [&folder],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, unixepoch())",
+            [format!("on_since:{folder}")],
+        )?;
+        Ok(())
+    })
+}
+
 /// Whether chats are to be summarised. A `config.json` that cannot be read stops it, since
 /// it may say not to; that is logged once for each change to the file. Turning summaries
 /// off and on again is noted, so that the chats in between are not caught up.
@@ -284,7 +302,12 @@ pub(super) fn sweep(
     if let Err(e) = capture::sweep(store, projects_dir, IDLE) {
         log::write(data_dir, &scrub(&format!("sweep: {e}")));
     }
-    let on_since = meta(store.conn(), "on_since")?.and_then(|at| at.parse::<i64>().ok());
+    // Set when summaries are turned on again, and when this profile is installed again.
+    let mut on_since = 0;
+    for key in ["on_since".to_string(), format!("on_since:{folder}")] {
+        let at = meta(store.conn(), &key)?.and_then(|at| at.parse::<i64>().ok());
+        on_since = on_since.max(at.unwrap_or(0));
+    }
     store.write(|tx| {
         let mut statement = tx.prepare(
             "SELECT id, coalesce(summarised_to, 0) FROM sessions s
@@ -295,12 +318,7 @@ pub(super) fn sweep(
                  AND EXISTS(SELECT 1 FROM records r
                      WHERE r.session_id = s.id AND r.id > coalesce(s.summarised_to, 0))",
         )?;
-        let values = (
-            &folder,
-            IDLE.as_secs() as i64,
-            BACKLOG,
-            on_since.unwrap_or(0),
-        );
+        let values = (&folder, IDLE.as_secs() as i64, BACKLOG, on_since);
         let quiet = statement
             .query_map(values, |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;

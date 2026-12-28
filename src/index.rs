@@ -10,7 +10,8 @@ use crate::transcript::Kind;
 /// How many vectors one transaction rebuilds, so that hooks are not kept waiting.
 const REBUILD: usize = 1000;
 
-/// Indexes an item, replacing any earlier entry for it, and returns its `docs` ID.
+/// Indexes an item, replacing any earlier entry for it, and returns its `docs` ID. It is
+/// found by the words of `title` and `body`, and by the meaning of `meaning`, if given.
 #[allow(clippy::too_many_arguments)]
 pub fn add(
     tx: &Transaction,
@@ -22,9 +23,9 @@ pub fn add(
     at: &str,
     title: &str,
     body: &str,
-    by_meaning: bool,
+    meaning: Option<&str>,
 ) -> rusqlite::Result<i64> {
-    let vec = by_meaning.then(|| vector(title, body)).flatten();
+    let vec = meaning.and_then(vector);
     let found: Option<i64> = find(tx, src, src_id)?;
     // An item keeps its ID, so that one given out by a search still means the same thing.
     let id = match found {
@@ -87,14 +88,18 @@ fn set_vector(tx: &Transaction, id: i64, vec: Option<Vec<u8>>) -> rusqlite::Resu
     Ok(())
 }
 
-/// The stored form of an item's vector, if its text has any known words.
-fn vector(title: &str, body: &str) -> Option<Vec<u8>> {
-    let v = if title.is_empty() {
-        embed::embed(body)
+/// The stored form of a text's vector, if it has any known words.
+fn vector(text: &str) -> Option<Vec<u8>> {
+    embed::embed(text).map(|v| embed::to_bytes(&v))
+}
+
+/// A title and body as one text, for their meaning.
+pub(crate) fn with_title(title: &str, body: &str) -> String {
+    if title.is_empty() {
+        body.to_string()
     } else {
-        embed::embed(&format!("{title}\n{body}"))
-    };
-    v.map(|v| embed::to_bytes(&v))
+        format!("{title}\n{body}")
+    }
 }
 
 /// What a note is found by, besides its text.
@@ -138,7 +143,7 @@ pub(crate) fn record(tx: &Transaction, id: i64) -> rusqlite::Result<()> {
         &at,
         title,
         &text,
-        by_meaning,
+        by_meaning.then_some(text.as_str()),
     )?;
     Ok(())
 }
@@ -174,7 +179,7 @@ pub(crate) fn update_model(store: &mut Store) -> rusqlite::Result<()> {
 fn rebuild(tx: &Transaction, after: i64) -> rusqlite::Result<Option<i64>> {
     let mut statement = tx.prepare(
         "SELECT d.id, d.src, d.kind, r.text, n.name, n.description, n.body,
-             coalesce(m.title, i.title), coalesce(m.body, i.body)
+             m.title, m.body, coalesce(i.meaning, i.body)
          FROM docs d
          LEFT JOIN imports i ON d.src = 'import' AND i.id = d.src_id
          LEFT JOIN records r ON d.src = 'record' AND r.id = d.src_id
@@ -190,11 +195,13 @@ fn rebuild(tx: &Transaction, after: i64) -> rusqlite::Result<Option<i64>> {
         let src: String = row.get(1)?;
         let vec = if src == "note" {
             let title = note_title(&text(row.get(4)?), &text(row.get(5)?));
-            vector(&title, &text(row.get(6)?))
-        } else if src == "summary" || src == "import" {
-            vector(&text(row.get(7)?), &text(row.get(8)?))
+            vector(&with_title(&title, &text(row.get(6)?)))
+        } else if src == "summary" {
+            vector(&with_title(&text(row.get(7)?), &text(row.get(8)?)))
+        } else if src == "import" {
+            vector(&text(row.get(9)?))
         } else if has_meaning(&row.get::<_, String>(2)?) {
-            vector("", &text(row.get(3)?))
+            vector(&text(row.get(3)?))
         } else {
             None
         };

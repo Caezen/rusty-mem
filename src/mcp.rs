@@ -127,8 +127,9 @@ fn tools() -> Value {
                     "rewordings": {"type": "array", "items": {"type": "string"}, "maxItems": 3,
                         "description": "Up to three other ways of saying it, in likely terms."},
                     "project": text("Only this project, by its name. Leave out to search all."),
-                    "kind": {"type": "string", "enum": ["prompt", "reply", "file_change",
-                        "command", "decision", "lesson", "chats", "note", "summary"]},
+                    "kind": text("Only this kind, such as prompt, reply, file_change, command, \
+                        decision, lesson, chats, note or summary. Imported history also has \
+                        kinds such as bugfix, discovery, feature and change."),
                     "since": text("Earliest date, YYYY-MM-DD."),
                     "until": text("Latest date, YYYY-MM-DD."),
                     "limit": {"type": "integer", "minimum": 1, "maximum": 50,

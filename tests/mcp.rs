@@ -383,3 +383,23 @@ fn remember_refuses_what_it_cannot_keep() {
     }
     assert!(!memory.exists());
 }
+
+#[test]
+fn any_kind_can_be_asked_for() {
+    let mut server = Server::start();
+    let tools = server.request("tools/list", json!({}))["result"]["tools"].clone();
+    let kind = &tools[0]["inputSchema"]["properties"]["kind"];
+    assert_eq!(kind["type"], "string");
+    assert!(kind["enum"].is_null(), "{kind}");
+    let description = kind["description"].as_str().unwrap();
+    for common in [
+        "decision",
+        "lesson",
+        "summary",
+        "prompt",
+        "bugfix",
+        "discovery",
+    ] {
+        assert!(description.contains(common), "{description}");
+    }
+}

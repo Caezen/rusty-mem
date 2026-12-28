@@ -234,11 +234,20 @@ fn linking_later_keeps_the_id() {
 fn vectors_follow_their_item_and_ids_are_never_reused() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let add = |store: &mut Store, src_id, body: &str, by_meaning| {
+    let add = |store: &mut Store, src_id, body: &str, by_meaning: bool| {
         store
             .write(|tx| {
                 index::add(
-                    tx, "note", src_id, 1, None, "note", "", "", body, by_meaning,
+                    tx,
+                    "note",
+                    src_id,
+                    1,
+                    None,
+                    "note",
+                    "",
+                    "",
+                    body,
+                    by_meaning.then_some(body),
                 )
             })
             .unwrap()
