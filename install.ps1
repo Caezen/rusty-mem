@@ -105,7 +105,11 @@ function Install-RustyMem {
         $failed = $true
         [Console]::Error.WriteLine('rusty-mem: ' + ($_.Exception.Message -replace '\s+', ' '))
     } finally {
-        if ($dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+        # A scanner may hold the program for a moment after it has run.
+        for ($try = 0; $dir -and (Test-Path -LiteralPath $dir) -and $try -lt 60; $try++) {
+            if ($try) { Start-Sleep -Milliseconds 250 }
+            Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
     if ($failed) {
         # `exit` would close the window of someone who ran this with `| iex`.

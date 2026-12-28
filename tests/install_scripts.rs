@@ -4,6 +4,7 @@
 //! `install.sh` runs on macOS and Linux, and `install.ps1` on Windows under both PowerShells.
 //! To try `install.sh` on Windows too, name Git's `usr\bin\sh.exe` in `RUSTY_MEM_TEST_SH`.
 
+use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::process::Stdio;
 
@@ -94,7 +95,9 @@ fn a_missing_file_stops_it() {
 
         world.release();
         let mut served = world.served.lock().unwrap();
-        served.files.retain(|(path, _)| !path.ends_with("SHA256SUMS"));
+        served
+            .files
+            .retain(|(path, _)| !path.ends_with("SHA256SUMS"));
         drop(served);
         world.refused(&world.run(), "could not download");
 
@@ -174,6 +177,23 @@ fn an_older_copy_that_is_running_is_updated() {
     }
 }
 
+/// Windows cannot delete a program that is running, or one a scanner is still reading.
+#[test]
+fn a_download_that_is_still_held_is_removed_once_free() {
+    let probe =
+        fs::read(fake_claude().with_file_name(format!("detach_probe{EXE_SUFFIX}"))).unwrap();
+    for shell in shells() {
+        if matches!(shell, Shell::Sh(_)) {
+            continue;
+        }
+        let world = World::new(&shell);
+        world.release_in("latest/download", &probe);
+        let output = world.run();
+        assert!(output.status.success(), "{output:?}");
+        world.tidy();
+    }
+}
+
 /// A PC may have `wget` and no `curl`.
 #[cfg(unix)]
 #[test]
@@ -195,7 +215,18 @@ fn works_with_wget_alone() {
     let only = world.root.join("only");
     fs::create_dir_all(&only).unwrap();
     for name in [
-        "sh", "wget", "uname", "mktemp", "rm", "mkdir", "awk", "tar", "gzip", "chmod", "cat", "sha256sum",
+        "sh",
+        "wget",
+        "uname",
+        "mktemp",
+        "rm",
+        "mkdir",
+        "awk",
+        "tar",
+        "gzip",
+        "chmod",
+        "cat",
+        "sha256sum",
         "shasum",
     ] {
         if let Some(found) = on_path(name) {

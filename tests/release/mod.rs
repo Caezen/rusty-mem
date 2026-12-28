@@ -235,14 +235,11 @@ impl World {
     pub fn fake_uname(&self, system: &str, processor: &str) -> String {
         let folder = self.root.join("fake");
         let uname = folder.join("uname");
-        let text = format!("#!/bin/sh\ncase $1 in -m) echo {processor};; *) echo {system};; esac\n");
+        let text =
+            format!("#!/bin/sh\ncase $1 in -m) echo {processor};; *) echo {system};; esac\n");
         fs::write(&uname, text).unwrap();
         #[cfg(unix)]
-        fs::set_permissions(
-            &uname,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
+        fs::set_permissions(&uname, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let rest = env::var_os("PATH").unwrap();
         let all = [folder].into_iter().chain(env::split_paths(&rest));
         env::join_paths(all).unwrap().into_string().unwrap()
@@ -260,7 +257,12 @@ impl World {
 
     pub fn installed(&self, output: &Output) {
         assert!(output.status.success(), "{}", said(output));
-        assert_eq!(fs::read(self.program()).unwrap(), built(), "{}", said(output));
+        assert_eq!(
+            fs::read(self.program()).unwrap(),
+            built(),
+            "{}",
+            said(output)
+        );
         let settings = fs::read(self.root.join("claude/settings.json")).unwrap();
         let settings: Value = serde_json::from_slice(&settings).unwrap();
         assert!(settings["hooks"]["Stop"].is_array(), "{settings}");
