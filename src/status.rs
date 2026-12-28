@@ -9,7 +9,8 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
 use crate::config;
-use crate::install::{self, settings};
+use crate::install::settings::Settings;
+use crate::install::{self, server, settings};
 use crate::paths;
 use crate::project::folder_key;
 use crate::store::Store;
@@ -29,11 +30,41 @@ pub fn report() -> Report {
     let program = paths::bin_dir().map(|dir| dir.join(format!("rusty-mem{EXE_SUFFIX}")));
     let installed = program.as_deref().is_some_and(Path::is_file);
 
-    let missing = missing_hooks();
-    if !missing.is_empty() {
+    if let (false, Some(program)) = (installed, &program) {
+        attention.push(format!(
+            "The program is missing at {}; run `rusty-mem install`.",
+            program.display()
+        ));
+    }
+    let settings = paths::claude_dir().and_then(|dir| Settings::read(&dir).ok());
+    let hooks = settings.as_ref().map(Settings::ours).unwrap_or_default();
+    let mut commands = hooks.iter().filter_map(|hook| hook["command"].as_str());
+    if let Some(gone) = commands.find(|command| !Path::new(command).is_file()) {
+        attention.push(format!(
+            "The hooks name a program that is not there: {gone}"
+        ));
+    }
+    let missing = missing_hooks(&hooks);
+    if events_without(&hooks) {
         attention.push("Hooks are not installed; run `rusty-mem install`.".to_string());
     }
-    let mcp = program.as_deref().and_then(install::registered) == Some(true);
+    if settings.as_ref().is_some_and(Settings::hooks_disabled) {
+        attention.push(
+            "disableAllHooks is true in settings.json, so no hook runs and nothing is captured."
+                .to_string(),
+        );
+    }
+    let entry = server::entry().flatten();
+    let named = entry.as_ref().and_then(|entry| entry["command"].as_str());
+    if let Some(gone) = named.filter(|command| !Path::new(command).is_file()) {
+        attention.push(format!(
+            "The MCP server names a program that is not there: {gone}"
+        ));
+    }
+    let mcp = entry
+        .as_ref()
+        .zip(program.as_deref())
+        .is_some_and(|(entry, program)| server::runs(entry, program));
     if !mcp {
         attention.push("The MCP server is not registered; run `rusty-mem install`.".to_string());
     }
@@ -74,28 +105,25 @@ pub fn report() -> Report {
 }
 
 /// The events with no hook of ours that runs a program that is there.
-fn missing_hooks() -> Vec<&'static str> {
-    let file = paths::claude_dir().map(|dir| dir.join("settings.json"));
-    let value: Value = file
-        .and_then(|file| fs::read(file).ok())
-        .and_then(|bytes| {
-            let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-            serde_json::from_slice(bytes).ok()
-        })
-        .unwrap_or_default();
+fn missing_hooks(hooks: &[&Value]) -> Vec<&'static str> {
     let mut missing = settings::events().to_vec();
     missing.retain(|event| {
-        let groups = value["hooks"][*event].as_array().into_iter().flatten();
-        let mut hooks = groups.flat_map(|group| group["hooks"].as_array().into_iter().flatten());
-        !hooks.any(|hook| {
-            settings::is_ours(hook)
-                && hook["args"][1] == *event
+        !hooks.iter().any(|hook| {
+            hook["args"][1] == *event
                 && hook["command"]
                     .as_str()
                     .is_some_and(|command| Path::new(command).is_file())
         })
     });
     missing
+}
+
+/// Whether some event has no hook of ours at all.
+fn events_without(hooks: &[&Value]) -> bool {
+    let events = settings::events();
+    !events
+        .iter()
+        .all(|event| hooks.iter().any(|hook| hook["args"][1] == *event))
 }
 
 /// The last lines of the log.

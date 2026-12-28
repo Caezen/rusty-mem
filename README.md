@@ -22,7 +22,12 @@ cargo run --release -- install [--model <name|none>] [--dry-run]
 elsewhere (`RUSTY_MEM_BIN_DIR` overrides it), adds four hooks to Claude Code's
 `settings.json` and registers an MCP server with `claude mcp add`. The rest of your settings
 keeps its order, and a backup is made before the file is changed. Running it again updates an
-older copy. Chats that already exist are not captured.
+older copy. Chats that already exist are not captured, nor is anything said while it was
+uninstalled. It needs Claude Code 2.1.139 or later.
+
+Each Claude Code profile is installed and uninstalled by itself. The program and data are
+shared, and are kept while another profile still has the hooks. On Windows a running program
+cannot be deleted, so `uninstall` moves it to the temporary folder.
 
 `rusty-mem status [--json]` shows whether it is switched on and working, and exits with 1 if
 something needs attention. `rusty-mem summarise --retry` tries again the chats that were
@@ -41,6 +46,12 @@ It copies observations, session summaries and prompts from claude-mem's database
 so that they can be searched. claude-mem's database is only read, and claude-mem may stay
 running. Running it again adds only what is new. Another PC's database can be copied across
 and imported too. Imported items are not turned into notes.
+
+Import is best done once, when switching over from claude-mem: a chat that both tools recorded
+would otherwise appear twice.
+
+Claude Code itself may create a `MEMORY.md` in a memory folder that has notes and none,
+listing them, Rusty-Mem's included. Rusty-Mem never writes that file.
 
 ## Summaries
 

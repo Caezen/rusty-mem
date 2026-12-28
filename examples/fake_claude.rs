@@ -48,6 +48,11 @@ fn mcp(args: &[String]) -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().is_some_and(|first| first == "--version") {
+        let version = env::var("FAKE_CLAUDE_VERSION").unwrap_or_else(|_| "99.0.0".to_string());
+        println!("{version} (Claude Code)");
+        return ExitCode::SUCCESS;
+    }
     if args.first().is_some_and(|first| first == "mcp") {
         return mcp(&args);
     }

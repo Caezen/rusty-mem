@@ -41,7 +41,9 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
-    ExitCode::from(2)
+    // Not 2, which Claude Code takes from a hook as "block": a version that ignored a
+    // hook's `args` would block compaction.
+    ExitCode::FAILURE
 }
 
 /// Serves Claude Code until it closes stdin.

@@ -28,19 +28,38 @@ pub fn baseline(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()> 
     if store.write(|tx| baselined(tx, &key))? {
         return Ok(());
     }
+    mark(store, projects_dir, &key, false)
+}
+
+/// Marks every transcript as seen as far as it now goes, whatever was read before: what
+/// happened while Rusty-Mem was switched off is not to be captured.
+pub fn skip_existing(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()> {
+    let key = format!("baseline:{}", folder_key(projects_dir));
+    mark(store, projects_dir, &key, true)
+}
+
+fn mark(store: &mut Store, projects_dir: &Path, key: &str, again: bool) -> rusqlite::Result<()> {
     // Walked before taking the lock, so that other hooks are not kept waiting.
     let files = transcripts(projects_dir, DEPTH);
     store.write(|tx| -> rusqlite::Result<()> {
-        if baselined(tx, &key)? {
+        if !again && baselined(tx, key)? {
             return Ok(());
         }
-        let mut save = tx.prepare("INSERT OR IGNORE INTO sources(path, offset) VALUES (?1, ?2)")?;
+        let mut save = tx.prepare(if again {
+            "INSERT INTO sources(path, offset) VALUES (?1, ?2)
+             ON CONFLICT(path) DO UPDATE SET offset = excluded.offset"
+        } else {
+            "INSERT OR IGNORE INTO sources(path, offset) VALUES (?1, ?2)"
+        })?;
         for file in &files {
             if let Ok(meta) = fs::metadata(file) {
                 save.execute((norm(file), meta.len() as i64))?;
             }
         }
-        tx.execute("INSERT INTO meta(key, value) VALUES (?1, 'done')", [&key])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, 'done')",
+            [key],
+        )?;
         Ok(())
     })
 }

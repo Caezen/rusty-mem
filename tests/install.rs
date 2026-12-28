@@ -1,161 +1,15 @@
 //! `install`, `uninstall` and `status`, run against temporary folders only.
-//! long-file: ok, the three commands share one setup.
 
-use std::env::consts::EXE_SUFFIX;
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
-use std::thread;
-use std::time::Duration;
+use std::io::Write;
+use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
 mod common;
+mod setup;
 use common::*;
-
-const EVENTS: [&str; 4] = ["SessionStart", "Stop", "PreCompact", "SessionEnd"];
-
-fn bin(home: &Home) -> PathBuf {
-    home.dir.path().join("bin")
-}
-
-fn program(home: &Home) -> PathBuf {
-    bin(home).join(format!("rusty-mem{EXE_SUFFIX}"))
-}
-
-fn claude(home: &Home) -> PathBuf {
-    home.dir.path().join("claude")
-}
-
-fn settings(home: &Home) -> PathBuf {
-    claude(home).join("settings.json")
-}
-
-/// The program as a person would run it, with every folder it could touch a temporary one.
-fn command(home: &Home, args: &[&str]) -> Command {
-    let user = home.dir.path().join("user");
-    let mut command = home.command(args);
-    command
-        .env("RUSTY_MEM_BIN_DIR", bin(home))
-        .env("HOME", &user)
-        .env("USERPROFILE", &user)
-        .env("LOCALAPPDATA", user.join("local"))
-        // So that no real `claude` can be found.
-        .env("PATH", home.dir.path())
-        .env_remove("ANTHROPIC_API_KEY");
-    command
-}
-
-fn run(home: &Home, args: &[&str]) -> Output {
-    command(home, args).output().unwrap()
-}
-
-fn said(output: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-}
-
-fn ok(home: &Home, args: &[&str]) -> String {
-    let output = run(home, args);
-    assert!(output.status.success(), "{output:?}");
-    said(&output)
-}
-
-fn read_json(path: &Path) -> Value {
-    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
-}
-
-/// Every hook in the settings that runs the installed program, with its event.
-fn ours(home: &Home) -> Vec<(String, Value)> {
-    let settings = read_json(&settings(home));
-    let mut found = Vec::new();
-    for (event, groups) in settings["hooks"].as_object().into_iter().flatten() {
-        for group in groups.as_array().into_iter().flatten() {
-            for hook in group["hooks"].as_array().into_iter().flatten() {
-                if hook["command"] == json!(program(home)) {
-                    found.push((event.clone(), hook.clone()));
-                }
-            }
-        }
-    }
-    found
-}
-
-fn server(home: &Home) -> Value {
-    let file = claude(home).join(".claude.json");
-    match file.exists() {
-        true => read_json(&file)["mcpServers"]["rusty-mem"].clone(),
-        false => Value::Null,
-    }
-}
-
-fn mcp_calls(home: &Home) -> usize {
-    let calls = home.calls();
-    calls.iter().filter(|call| call["args"][0] == "mcp").count()
-}
-
-fn backups(home: &Home) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = fs::read_dir(claude(home))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            let name = path.file_name().unwrap().to_string_lossy();
-            name.starts_with("settings.json.rusty-mem-backup-")
-        })
-        .collect();
-    found.sort();
-    found
-}
-
-/// Settings of someone who has their own, as Claude Code writes them.
-fn theirs() -> String {
-    let other =
-        |command: &str| json!({"type": "command", "command": command, "args": ["hook", "Stop"]});
-    let settings = json!({
-        "model": "opus",
-        "zeta": {"b": 1, "a": [2.5, null]},
-        "permissions": {"allow": ["Bash(ls:*)"]},
-        "hooks": {
-            "Stop": [{"matcher": "", "hooks": [other("/opt/other-tool")]}],
-            "PostToolUse": [{"matcher": "Edit", "hooks": [other("/opt/rusty-mem-helper")]}],
-        },
-        "alpha": true,
-    });
-    format!("{settings:#}\n")
-}
-
-/// Every file under the temporary home, with its bytes.
-fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-    let mut files = Vec::new();
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        match path.is_dir() {
-            true => {
-                files.push((path.clone(), Vec::new()));
-                files.extend(tree(&path));
-            }
-            false => files.push((path.clone(), fs::read(&path).unwrap())),
-        }
-    }
-    files.sort();
-    files
-}
-
-/// Linux may refuse to run a file just written while another test's child holds it open.
-fn start(command: &mut Command) -> Child {
-    loop {
-        match command.spawn() {
-            Err(e) if e.kind() == ErrorKind::ExecutableFileBusy => {
-                thread::sleep(Duration::from_millis(20));
-            }
-            started => return started.unwrap(),
-        }
-    }
-}
+use setup::*;
 
 #[test]
 fn install_into_empty_home() {
@@ -404,7 +258,7 @@ fn running_program_can_be_replaced() {
 }
 
 #[test]
-fn uninstall_says_when_the_program_is_running() {
+fn uninstall_moves_a_running_program_out_of_the_way() {
     let home = Home::new();
     ok(&home, &["install"]);
     let mut helper = start(
@@ -415,9 +269,10 @@ fn uninstall_says_when_the_program_is_running() {
             .stdout(Stdio::null()),
     );
     let text = ok(&home, &["uninstall"]);
-    // Only Windows keeps a running program's file.
-    assert_eq!(program(&home).exists(), cfg!(windows), "{text}");
-    assert_eq!(text.contains("in use"), cfg!(windows), "{text}");
+    assert!(!program(&home).exists(), "{text}");
+    // Only Windows keeps a running program's file, and says where it went.
+    let moved = text.contains(&temporary(&home).display().to_string());
+    assert_eq!(moved, cfg!(windows), "{text}");
     assert_eq!(ours(&home).len(), 0);
     drop(helper.stdin.take());
     helper.wait().unwrap();
@@ -444,6 +299,7 @@ fn a_relative_folder_changes_nothing() {
 fn dry_run_changes_nothing() {
     let home = Home::new();
     fs::write(settings(&home), theirs()).unwrap();
+    fs::create_dir_all(temporary(&home)).unwrap();
     let before = tree(home.dir.path());
     let text = ok(&home, &["install", "--dry-run", "--model", "haiku"]);
     assert!(tree(home.dir.path()) == before, "{text}");
@@ -524,12 +380,6 @@ fn installed_hook_captures_a_chat() {
         ))
     };
     assert_eq!((of("before"), of("after")), (0, 5));
-}
-
-fn status(home: &Home) -> (i32, Value) {
-    let output = run(home, &["status", "--json"]);
-    let value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
-    (output.status.code().unwrap(), value)
 }
 
 #[test]

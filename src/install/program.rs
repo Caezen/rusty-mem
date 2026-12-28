@@ -3,7 +3,7 @@
 
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 pub(super) fn name() -> String {
@@ -21,7 +21,7 @@ pub(super) fn same(source: &Path, installed: &Path) -> bool {
 pub(super) fn copy(source: &Path, target: &Path) -> Result<(), String> {
     let folder = target.parent().unwrap_or(Path::new(""));
     let new = folder.join(format!("rusty-mem.new-{}", std::process::id()));
-    let put = || -> std::io::Result<()> {
+    let put = || -> io::Result<()> {
         fs::create_dir_all(folder)?;
         // Keeps the permission to run it.
         fs::copy(source, &new)?;
@@ -54,34 +54,79 @@ fn free_name(target: &Path) -> PathBuf {
     old(target, n)
 }
 
+/// The copies moved aside.
+fn aside(target: &Path) -> Vec<PathBuf> {
+    let folder = target.parent().unwrap_or(Path::new(""));
+    fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            name.to_string_lossy().starts_with("rusty-mem.old-")
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+
 /// Deletes the copies moved aside that are no longer running.
 pub(super) fn clean(target: &Path) {
-    let folder = target.parent().unwrap_or(Path::new(""));
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with("rusty-mem.old-")
-        {
-            let _ = fs::remove_file(entry.path());
-        }
+    for file in aside(target) {
+        let _ = fs::remove_file(file);
     }
 }
 
-/// True if there was a program to delete. An error says what is left behind.
-pub(super) fn remove(target: &Path) -> Result<bool, String> {
-    clean(target);
-    let removed = match fs::remove_file(target) {
-        Ok(()) => true,
-        Err(e) if e.kind() == ErrorKind::NotFound => false,
-        Err(e) => {
-            return Err(format!(
-                "{} is in use or cannot be deleted ({e}). Delete it once Claude Code is closed.",
-                target.display()
-            ));
+/// What became of the program.
+#[derive(Default)]
+pub(super) struct Removed {
+    /// There was one, and it is no longer where it was.
+    pub gone: bool,
+    /// Where running ones were moved to, having nothing better to do with them.
+    pub moved: Vec<PathBuf>,
+    /// Why some are still in place.
+    pub left: Vec<String>,
+}
+
+/// Deletes the program and the copies moved aside. One that is running cannot be deleted on
+/// Windows, so it is moved to the temporary folder and deletion tried there.
+pub(super) fn remove(target: &Path) -> Removed {
+    let mut removed = Removed::default();
+    let mut files = aside(target);
+    files.push(target.to_path_buf());
+    for (n, file) in files.iter().enumerate() {
+        let gone = match fs::remove_file(file) {
+            Ok(()) => true,
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(e) if !cfg!(windows) => {
+                let why = format!("{} could not be deleted: {e}", file.display());
+                removed.left.push(why);
+                false
+            }
+            Err(_) => move_away(file, n, &mut removed),
+        };
+        removed.gone |= gone && file == target;
+    }
+    removed
+}
+
+/// Moving works only on the drive the file is on. True if it went.
+fn move_away(file: &Path, n: usize, removed: &mut Removed) -> bool {
+    let name = format!("rusty-mem-removed-{}-{n}{EXE_SUFFIX}", std::process::id());
+    let to = std::env::temp_dir().join(name);
+    match fs::rename(file, &to) {
+        Ok(()) => {
+            if fs::remove_file(&to).is_err() {
+                removed.moved.push(to);
+            }
+            true
         }
-    };
-    // Only if empty.
-    let _ = fs::remove_dir(target.parent().unwrap_or(Path::new("")));
-    Ok(removed)
+        Err(e) => {
+            removed.left.push(format!(
+                "{} is running, so it cannot be deleted, and it could not be moved to {}: {e}",
+                file.display(),
+                to.display()
+            ));
+            false
+        }
+    }
 }
