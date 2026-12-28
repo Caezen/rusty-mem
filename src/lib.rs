@@ -11,5 +11,6 @@ pub mod notes;
 pub mod paths;
 pub mod project;
 pub mod scrub;
+pub mod search;
 pub mod store;
 pub mod transcript;

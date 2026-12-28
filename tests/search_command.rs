@@ -1,0 +1,85 @@
+//! Runs `rusty-mem search` as a person would.
+
+use std::fs;
+use std::process::{Command, Output};
+
+use serde_json::Value;
+
+struct Home {
+    dir: tempfile::TempDir,
+}
+
+impl Home {
+    fn new() -> Home {
+        let home = Home {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        let memory = home.dir.path().join("claude/projects/-work-demo/memory");
+        fs::create_dir_all(&memory).unwrap();
+        fs::write(memory.join("tides.md"), "The pelican nests by the -x pier.").unwrap();
+        home
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_rusty-mem"))
+            .arg("search")
+            .args(args)
+            .env("RUSTY_MEM_DATA_DIR", self.dir.path().join("data"))
+            .env("CLAUDE_CONFIG_DIR", self.dir.path().join("claude"))
+            .output()
+            .unwrap()
+    }
+
+    fn text(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+}
+
+#[test]
+fn notes_are_indexed_and_printed() {
+    let home = Home::new();
+    let text = home.text(&["pelican", "-x"]);
+    assert!(text.contains("note, -work-demo"), "{text}");
+    assert!(text.contains("The pelican nests by the -x pier."), "{text}");
+    let json: Value = serde_json::from_str(&home.text(&["pelican", "--json"])).unwrap();
+    assert_eq!(json[0]["title"], "tides");
+}
+
+#[test]
+fn options_are_passed_on() {
+    let home = Home::new();
+    let none = "Nothing found.\n";
+    assert_eq!(home.text(&["pelican", "--project", "other"]), none);
+    assert_eq!(home.text(&["pelican", "--kind", "reply"]), none);
+    assert_eq!(home.text(&["pelican", "--until", "2000-01-01"]), none);
+    let all = [
+        "qqvx",
+        "--also",
+        "pelican pier",
+        "--since",
+        "2000-01-01",
+        "--limit",
+        "1",
+    ];
+    assert!(home.text(&all).contains("tides"));
+    // Everything after `--` is part of the question.
+    assert!(home.text(&["--", "--pelican"]).contains("tides"));
+}
+
+#[test]
+fn wrong_options_are_refused() {
+    let home = Home::new();
+    for args in [
+        &[][..],
+        &["--also"],
+        &["x", "--nonsense"],
+        &["x", "--since", "yesterday"],
+        &["x", "--limit", "many"],
+    ] {
+        let out = home.run(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?} {out:?}");
+        assert!(!out.stderr.is_empty());
+    }
+}

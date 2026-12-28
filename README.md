@@ -12,6 +12,26 @@ A small memory tool for Claude Code, written in Rust.
 - Run nothing in the background between chats.
 - Remove secrets before anything is stored or sent. Scrubbing works by pattern, so it cannot catch everything.
 
+## Search
+
+```
+rusty-mem search <words> [--also <rewording>]... [--project <name>] [--kind <kind>]
+          [--since <date>] [--until <date>] [--limit <n>] [--json]
+```
+
+It searches captured chats and Claude Code's memory notes, which it only reads. Notes are
+looked for in `projects/*/memory` under `~/.claude`, or under `CLAUDE_CONFIG_DIR` if that is set.
+Other folders of Markdown notes can be listed in `config.json` in the data folder:
+
+```json
+{ "extra_note_folders": ["/absolute/path/to/notes"] }
+```
+
+The data folder is `%LOCALAPPDATA%\rusty-mem` on Windows, `~/Library/Application Support/rusty-mem`
+on macOS and `~/.local/share/rusty-mem` on Linux. `RUSTY_MEM_DATA_DIR` overrides it.
+
+The search model is described in [assets/README.md](assets/README.md).
+
 The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-27-rusty-mem-design.md).
 
 ## Licence

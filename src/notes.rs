@@ -9,7 +9,9 @@ use std::time::UNIX_EPOCH;
 
 use rusqlite::{OptionalExtension, Transaction};
 
+use crate::config;
 use crate::index;
+use crate::paths;
 use crate::project::{ProjectRef, norm};
 use crate::scrub::scrub;
 use crate::store::{Store, project_id};
@@ -96,6 +98,13 @@ pub fn refresh(
     Ok(())
 }
 
+/// `refresh` with Claude Code's projects folder and the folders listed in the settings.
+pub fn refresh_configured(store: &mut Store, data_dir: &Path) -> Result<(), Box<dyn Error>> {
+    let extra = config::load(data_dir).extra_note_folders;
+    let projects = paths::projects_dir().ok_or("no home folder")?;
+    refresh(store, &projects, &extra)
+}
+
 /// The folders to read; ones that resolve to the same place appear once.
 fn folders(projects_dir: &Path, extra: &[PathBuf]) -> Vec<Folder> {
     let mut chats: Vec<PathBuf> = fs::read_dir(projects_dir)
@@ -173,6 +182,8 @@ fn files((folder, found): (usize, &Folder)) -> Vec<File> {
             size: meta.len() as i64,
         });
     }
+    // So that equal results come out in the same order everywhere.
+    files.sort_by(|a, b| a.key.cmp(&b.key));
     files
 }
 
