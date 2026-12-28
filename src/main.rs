@@ -63,11 +63,20 @@ fn run_search(args: &[String]) -> ExitCode {
         if let Err(e) = notes::refresh_configured(&mut store, &dir) {
             eprintln!("rusty-mem: notes not refreshed: {e}");
         }
-        search::search(&store, &query)
+        let unknown = match &query.project {
+            Some(name) => search::unknown_project(&store, name)?,
+            None => None,
+        };
+        Ok((search::search(&store, &query)?, unknown))
     });
     match found {
-        Ok(hits) if json => println!("{:#}", search::to_json(&hits)),
-        Ok(hits) => print!("{}", search::list(&hits)),
+        Ok((hits, Some(unknown))) if json => {
+            eprintln!("rusty-mem: {unknown}");
+            println!("{:#}", search::to_json(&hits));
+        }
+        Ok((_, Some(unknown))) => println!("{unknown}"),
+        Ok((hits, _)) if json => println!("{:#}", search::to_json(&hits)),
+        Ok((hits, _)) => print!("{}", search::list(&hits)),
         Err(e) => {
             eprintln!("rusty-mem: {e}");
             return ExitCode::FAILURE;

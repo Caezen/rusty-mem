@@ -9,19 +9,24 @@ use std::time::UNIX_EPOCH;
 
 use rusqlite::{OptionalExtension, Transaction};
 
+use crate::capture::first_cwd;
 use crate::config;
 use crate::index;
 use crate::paths;
-use crate::project::{ProjectRef, norm};
+use crate::project::{ProjectRef, identify, norm};
 use crate::scrub::scrub;
 use crate::store::{Store, project_id};
 
 /// Larger files are not notes.
 const MAX_NOTE: u64 = 1024 * 1024;
+/// How much of a transcript is read to find where its chat was.
+const TRANSCRIPT_START: u64 = 256 * 1024;
 
 /// A folder of notes, with links resolved.
 struct Folder {
     dir: PathBuf,
+    /// The Claude Code project folder that a memory folder is in.
+    chats: Option<PathBuf>,
     /// The project the notes belong to.
     project: ProjectRef,
     /// Other keys a chat may have given this project before the folder could be resolved.
@@ -56,7 +61,7 @@ pub fn refresh(
     extra: &[PathBuf],
 ) -> Result<(), Box<dyn Error>> {
     index::update_model(store)?;
-    let folders = folders(projects_dir, extra);
+    let mut folders = folders(projects_dir, extra);
     let mut known = HashMap::new();
     let mut statement = store
         .conn()
@@ -85,6 +90,9 @@ pub fn refresh(
     // Whatever is left in `known` has gone, or can no longer be read.
     if changed.is_empty() && known.is_empty() {
         return Ok(());
+    }
+    for (file, _) in &changed {
+        name_new_project(store, &mut folders[file.folder])?;
     }
     store.write(|tx| -> rusqlite::Result<()> {
         for path in known.keys() {
@@ -122,14 +130,14 @@ fn folders(projects_dir: &Path, extra: &[PathBuf]) -> Vec<Folder> {
         let memory = chat.join("memory");
         let mut earlier = vec![memory.clone()];
         earlier.extend(fs::canonicalize(chat).map(|chat| chat.join("memory")));
-        (memory, name(chat), earlier)
+        (memory, name(chat), earlier, Some(chat.clone()))
     });
     let others = extra
         .iter()
-        .map(|folder| (folder.clone(), name(folder), Vec::new()));
+        .map(|folder| (folder.clone(), name(folder), Vec::new(), None));
     let mut seen = HashSet::new();
     let mut folders = Vec::new();
-    for (folder, name, earlier) in memories.chain(others) {
+    for (folder, name, earlier, chats) in memories.chain(others) {
         let Ok(dir) = fs::canonicalize(&folder) else {
             continue;
         };
@@ -145,10 +153,47 @@ fn folders(projects_dir: &Path, extra: &[PathBuf]) -> Vec<Folder> {
                 own_root: false,
             },
             dir,
+            chats,
             earlier_keys: earlier.iter().map(|path| norm(path)).collect(),
         });
     }
     folders
+}
+
+/// Names a memory folder's project after the folder its chats were in, if the project is
+/// about to be created. The stored project is the record of it, so this happens once.
+fn name_new_project(store: &Store, folder: &mut Folder) -> rusqlite::Result<()> {
+    let Some(chats) = &folder.chats else {
+        return Ok(());
+    };
+    let mut statement = store
+        .conn()
+        .prepare("SELECT 1 FROM projects WHERE key = ?1")?;
+    for key in std::iter::once(&folder.project.key).chain(&folder.earlier_keys) {
+        if statement.exists([key])? {
+            return Ok(());
+        }
+    }
+    if let Some((transcript, cwd)) = latest_transcript(chats)
+        .and_then(|file| first_cwd(&file, TRANSCRIPT_START).map(|cwd| (file, cwd)))
+    {
+        folder.project.name = identify(&transcript, &cwd).name;
+    }
+    // Settled: the other notes of this folder need not look again.
+    folder.chats = None;
+    Ok(())
+}
+
+fn latest_transcript(chats: &Path) -> Option<PathBuf> {
+    fs::read_dir(chats)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "jsonl"))
+        .max_by_key(|path| {
+            let modified = fs::metadata(path).and_then(|meta| meta.modified());
+            (modified.ok(), path.clone())
+        })
 }
 
 /// The Markdown files directly in a folder. `MEMORY.md` is only an index of the others.

@@ -338,3 +338,19 @@ fn get_returns_neighbours_from_the_same_chat() {
             .is_empty()
     );
 }
+
+#[test]
+fn an_unknown_project_is_reported_with_the_known_ones() {
+    let mut home = Home::new();
+    assert_eq!(
+        unknown_project(&home.store, "ferry").unwrap().unwrap(),
+        "No project is called \"ferry\". No projects are known yet."
+    );
+    for n in 0..23 {
+        home.record(&format!("p{n:02}"), Kind::Reply, "2026-01-01", "hello");
+    }
+    assert_eq!(unknown_project(&home.store, "P07").unwrap(), None);
+    let message = unknown_project(&home.store, "ferry").unwrap().unwrap();
+    assert!(message.contains("Known projects: p00, p01,"), "{message}");
+    assert!(message.ends_with("p19 and 3 more."), "{message}");
+}

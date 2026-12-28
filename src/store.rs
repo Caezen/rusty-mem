@@ -175,6 +175,25 @@ fn newer(version: i64) -> rusqlite::Error {
     )
 }
 
+/// The IDs of the projects with this name or folder alias, ignoring case.
+pub fn projects_called(conn: &Connection, name: &str) -> rusqlite::Result<Vec<i64>> {
+    let wanted = name.to_lowercase();
+    let mut statement = conn.prepare(
+        "SELECT id, name FROM projects
+         UNION SELECT project_id, value FROM project_aliases WHERE kind = 'folder'
+         ORDER BY 1",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next()? {
+        if row.get::<_, String>(1)?.to_lowercase() == wanted {
+            ids.push(row.get(0)?);
+        }
+    }
+    ids.dedup();
+    Ok(ids)
+}
+
 /// The project's ID, matched by key, then by root folder so that the ID survives a memory
 /// folder being linked later.
 pub fn project_id(tx: &Transaction, p: &ProjectRef) -> rusqlite::Result<i64> {

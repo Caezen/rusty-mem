@@ -161,6 +161,16 @@ fn search_then_get() {
 }
 
 #[test]
+fn an_unknown_project_lists_the_known_ones() {
+    let mut server = Server::start();
+    server.note("tides", "The pelican nests here.");
+    let (text, error) = server.call("search", json!({"query": "pelican", "project": "ferry"}));
+    assert!(!error);
+    assert!(text.starts_with(BACKGROUND), "{text}");
+    assert!(text.contains("Known projects: -work-demo."), "{text}");
+}
+
+#[test]
 fn long_results_are_cut() {
     let mut server = Server::start();
     server.note("long", &"pelican é ".repeat(9_000));

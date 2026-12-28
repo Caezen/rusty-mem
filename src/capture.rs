@@ -82,19 +82,18 @@ impl Chat<'_> {
         if let Some(id) = find_session(tx, self.session_id)? {
             return Ok(id);
         }
-        let start = first_cwd(self.transcript).unwrap_or_else(|| self.cwd.to_path_buf());
+        let start = first_cwd(self.transcript, BATCH).unwrap_or_else(|| self.cwd.to_path_buf());
         let project = project_id(tx, &identify(self.transcript, &start))?;
         session_row(tx, self.session_id, project, &start.to_string_lossy())
     }
 }
 
-/// The first folder recorded near the start of a transcript.
-fn first_cwd(transcript: &Path) -> Option<PathBuf> {
-    let mut reader = BufReader::new(File::open(transcript).ok()?);
+/// The first folder recorded in the first `limit` bytes of a transcript.
+pub(crate) fn first_cwd(transcript: &Path, limit: u64) -> Option<PathBuf> {
+    let mut reader = BufReader::new(File::open(transcript).ok()?.take(limit));
     let mut line = Vec::new();
-    let mut passed = 0;
-    while passed < BATCH {
-        passed += next_line(&mut reader, &mut line).ok()??;
+    loop {
+        next_line(&mut reader, &mut line).ok()??;
         if !line.windows(5).any(|w| w == b"\"cwd\"") {
             continue;
         }
@@ -105,7 +104,6 @@ fn first_cwd(transcript: &Path) -> Option<PathBuf> {
             return Some(cwd);
         }
     }
-    None
 }
 
 /// What one transaction did.

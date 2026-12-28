@@ -51,7 +51,14 @@ fn notes_are_indexed_and_printed() {
 fn options_are_passed_on() {
     let home = Home::new();
     let none = "Nothing found.\n";
-    assert_eq!(home.text(&["pelican", "--project", "other"]), none);
+    let unknown = home.text(&["pelican", "--project", "other"]);
+    assert_eq!(
+        unknown,
+        "No project is called \"other\". Known projects: -work-demo.\n"
+    );
+    let json = home.run(&["pelican", "--project", "other", "--json"]);
+    assert_eq!(json.stdout, b"[]\n");
+    assert!(String::from_utf8_lossy(&json.stderr).contains("-work-demo"));
     assert_eq!(home.text(&["pelican", "--kind", "reply"]), none);
     assert_eq!(home.text(&["pelican", "--until", "2000-01-01"]), none);
     let all = [

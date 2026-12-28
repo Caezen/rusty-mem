@@ -179,7 +179,13 @@ fn run_search(data_dir: &Path, arguments: &Map<String, Value>) -> Result<String,
     if let Err(e) = notes::refresh_configured(&mut store, data_dir) {
         log::write(data_dir, &scrub::scrub(&format!("mcp: notes: {e}")));
     }
-    let hits = search::search(&store, &query).map_err(|e| format!("search failed: {e}"))?;
+    let failed = |e: rusqlite::Error| format!("search failed: {e}");
+    if let Some(name) = &query.project
+        && let Some(unknown) = search::unknown_project(&store, name).map_err(failed)?
+    {
+        return Ok(format!("{BACKGROUND}{unknown}\n"));
+    }
+    let hits = search::search(&store, &query).map_err(failed)?;
     let mut text = format!("{BACKGROUND}{}", search::list(&hits));
     if !hits.is_empty() {
         text += "\nCall get with the IDs in brackets for the full text.\n";

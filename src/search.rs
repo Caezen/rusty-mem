@@ -5,10 +5,13 @@ use std::collections::HashMap;
 use std::thread;
 
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
-use serde_json::{Value, json};
 
 use crate::embed::{self, Vector};
-use crate::store::{self, Store};
+use crate::store::{self, Store, projects_called};
+
+mod render;
+use render::snippet;
+pub use render::{label, list, to_json};
 
 /// The most wordings of one question that are searched.
 const WORDINGS: usize = 4;
@@ -20,7 +23,8 @@ const LEADING: i64 = 4 * DEPTH;
 const ALIKE: f32 = 0.25;
 /// The most words of one wording that are searched.
 const TERMS: usize = 64;
-const SNIPPET: usize = 200;
+/// How many project names are offered when one is not known.
+const NAMES: usize = 20;
 /// The most a recent item gains: enough to settle a close result and no more.
 const RECENCY: f64 = 0.0005;
 /// Words too common to search for.
@@ -149,6 +153,31 @@ pub fn search(store: &Store, q: &Query) -> rusqlite::Result<Vec<Hit>> {
     Ok(hits)
 }
 
+/// What to tell someone whose search names no project there is.
+pub fn unknown_project(store: &Store, name: &str) -> rusqlite::Result<Option<String>> {
+    let conn = store.conn();
+    if !projects_called(conn, name)?.is_empty() {
+        return Ok(None);
+    }
+    let mut statement =
+        conn.prepare("SELECT DISTINCT name FROM projects ORDER BY lower(name), name")?;
+    let names = statement
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    let mut message = format!("No project is called \"{name}\". ");
+    if names.is_empty() {
+        message += "No projects are known yet.";
+    } else {
+        let shown = names.len().min(NAMES);
+        message += &format!("Known projects: {}", names[..shown].join(", "));
+        if names.len() > shown {
+            message += &format!(" and {} more", names.len() - shown);
+        }
+        message += ".";
+    }
+    Ok(Some(message))
+}
+
 /// The full text of the items asked for, each with up to `around` items on either side of
 /// it in the same chat. IDs that are not there are passed over.
 pub fn get(store: &Store, ids: &[i64], around: usize) -> rusqlite::Result<Vec<Item>> {
@@ -257,6 +286,7 @@ fn filter(conn: &Connection, q: &Query) -> rusqlite::Result<Option<Filter>> {
         if ids.is_empty() {
             return Ok(None);
         }
+        let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
         sql += &format!(" AND d.project_id IN ({})", ids.join(", "));
     }
     let conditions = [
@@ -271,23 +301,6 @@ fn filter(conn: &Connection, q: &Query) -> rusqlite::Result<Option<Filter>> {
         }
     }
     Ok(Some(Filter { sql, values }))
-}
-
-/// The IDs of the projects with this name or folder alias, ignoring case.
-fn projects_called(conn: &Connection, name: &str) -> rusqlite::Result<Vec<String>> {
-    let wanted = name.to_lowercase();
-    let mut statement = conn.prepare(
-        "SELECT id, name FROM projects
-         UNION SELECT project_id, value FROM project_aliases WHERE kind = 'folder'",
-    )?;
-    let mut rows = statement.query([])?;
-    let mut ids = Vec::new();
-    while let Some(row) = rows.next()? {
-        if row.get::<_, String>(1)?.to_lowercase() == wanted {
-            ids.push(row.get::<_, i64>(0)?.to_string());
-        }
-    }
-    Ok(ids)
 }
 
 /// The words worth searching for: lower-case, without the common ones.
@@ -382,82 +395,6 @@ fn by_meaning(
             list.into_iter().map(|(_, _, id)| id).collect()
         })
         .collect())
-}
-
-/// At most `SNIPPET` characters on one line, around the first of the words if it is there.
-fn snippet(text: &str, terms: &[String]) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let chars: Vec<char> = flat.chars().collect();
-    if chars.len() <= SNIPPET {
-        return flat;
-    }
-    // A plural also finds the singular.
-    let stems: Vec<&str> = terms
-        .iter()
-        .map(|term| match term.strip_suffix('s') {
-            Some(stem) if stem.len() > 2 => stem,
-            _ => term,
-        })
-        .collect();
-    let found = flat
-        .split(|c: char| !c.is_alphanumeric())
-        .find(|word| {
-            let word = word.to_lowercase();
-            !word.is_empty() && stems.iter().any(|stem| word.starts_with(stem))
-        })
-        .map_or(0, |word| {
-            flat[..word.as_ptr() as usize - flat.as_ptr() as usize]
-                .chars()
-                .count()
-        });
-    // Room is left for an ellipsis at each end.
-    let room = SNIPPET - 2;
-    let mut start = found.saturating_sub(60).min(chars.len() - room);
-    if start > 0
-        && let Some(space) = chars[start..found.max(start)]
-            .iter()
-            .position(|c| *c == ' ')
-    {
-        start += space + 1;
-    }
-    let end = (start + room).min(chars.len());
-    let mark = |cut: bool| if cut { "…" } else { "" };
-    let middle: String = chars[start..end].iter().collect();
-    format!("{}{middle}{}", mark(start > 0), mark(end < chars.len()))
-}
-
-/// One line saying what a hit is.
-pub fn label(hit: &Hit) -> String {
-    let mut label = format!("[{}] {}, {}", hit.id, hit.kind, hit.project);
-    if let Some(date) = hit.at.get(..10) {
-        label += &format!(", {date}");
-    }
-    if !hit.title.is_empty() {
-        label += &format!(", {}", hit.title);
-    }
-    if hit.superseded {
-        label += " (superseded)";
-    }
-    label
-}
-
-/// The hits as text, one label and snippet each.
-pub fn list(hits: &[Hit]) -> String {
-    if hits.is_empty() {
-        return "Nothing found.\n".to_string();
-    }
-    hits.iter()
-        .map(|hit| format!("{}\n    {}\n", label(hit), hit.snippet))
-        .collect()
-}
-
-pub fn to_json(hits: &[Hit]) -> Value {
-    hits.iter()
-        .map(|hit| {
-            json!({"id": hit.id, "kind": hit.kind, "project": hit.project, "at": hit.at,
-                "title": hit.title, "snippet": hit.snippet, "superseded": hit.superseded})
-        })
-        .collect()
 }
 
 /// True for a date written `YYYY-MM-DD`.

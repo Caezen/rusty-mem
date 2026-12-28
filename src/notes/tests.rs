@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::project::tests::link_dir;
+use crate::project::{folder_name, tests::link_dir};
 
 /// A temporary database and Claude Code projects folder.
 struct Home {
@@ -253,4 +253,46 @@ fn nothing_changed_needs_no_write_lock() {
     let other = rusqlite::Connection::open(home.dir.path().join("data/rusty-mem.db")).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     home.refresh(&[]);
+}
+
+#[test]
+fn a_project_takes_its_name_from_its_transcript() {
+    let mut home = Home::new();
+    // Claude Code names a project's folder after where its chats are.
+    let cwd = home.dir.path().join("code/Ferry-Tool");
+    let chats = home.projects().join(folder_name(&cwd));
+    fs::create_dir_all(chats.join("memory")).unwrap();
+    let file = chats.join("s1.jsonl");
+    let line = serde_json::json!({"type": "user", "cwd": cwd});
+    fs::write(&file, format!("not json\n{line}\n")).unwrap();
+    let note = chats.join("memory/tides.md");
+    fs::write(&note, "The pelican nests here.").unwrap();
+    home.refresh(&[]);
+    let name = "SELECT name FROM projects";
+    assert_eq!(home.value::<String>(name), "Ferry-Tool");
+    // Settled once: a later change to the notes does not read the transcript again.
+    fs::remove_file(file).unwrap();
+    fs::write(note, "The cormorant moved in instead.").unwrap();
+    home.refresh(&[]);
+    assert_eq!(home.value::<String>(name), "Ferry-Tool");
+    assert_eq!(home.value::<i64>("SELECT count(*) FROM projects"), 1);
+}
+
+#[test]
+fn a_project_with_no_folder_on_record_keeps_the_folder_name() {
+    let mut home = Home::new();
+    home.memory();
+    // Only the start of a transcript is read.
+    let late = format!(
+        "{}\n{}\n",
+        "x".repeat(2 * 1024 * 1024),
+        serde_json::json!({"cwd": home.dir.path().join("code/late")})
+    );
+    fs::write(home.projects().join("-work-demo/s1.jsonl"), late).unwrap();
+    home.write("tides.md", "The pelican nests here.");
+    home.refresh(&[]);
+    assert_eq!(
+        home.value::<String>("SELECT name FROM projects"),
+        "-work-demo"
+    );
 }
