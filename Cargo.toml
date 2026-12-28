@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 description = "A small memory tool for Claude Code"
+authors = ["Caezen Ltd"]
+repository = "https://github.com/Caezen/rusty-mem"
+readme = "README.md"
+keywords = ["claude-code", "memory", "mcp"]
+categories = ["command-line-utilities"]
 publish = false
 
 [dependencies]
