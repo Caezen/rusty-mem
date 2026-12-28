@@ -66,12 +66,27 @@ pub fn refresh(
 /// `refresh` for one folder of notes only, quick enough for the start of a chat.
 pub fn refresh_folder(
     store: &mut Store,
-    projects_dir: &Path,
     config: &Config,
     dir: &Path,
 ) -> Result<(), Box<dyn Error>> {
-    let only = norm(&fs::canonicalize(dir)?);
-    refresh_some(store, projects_dir, config, Some(&only))
+    // Named outright: resolving every project's folder to find this one is too slow.
+    let resolved = fs::canonicalize(dir)?;
+    let key = norm(&resolved);
+    let auto = config.auto_memory.as_deref().map(fs::canonicalize);
+    let name = dir.parent().and_then(Path::file_name).unwrap_or_default();
+    let folder = Folder {
+        by_header: auto.is_some_and(|auto| auto.is_ok_and(|auto| auto == resolved)),
+        dir: resolved,
+        chats: None,
+        project: ProjectRef {
+            key,
+            name: name.to_string_lossy().into_owned(),
+            root: PathBuf::new(),
+            own_root: false,
+        },
+        earlier_keys: vec![norm(dir)],
+    };
+    refresh_some(store, vec![folder], config, true)
 }
 
 /// `refresh`, with all that the settings say.
@@ -80,24 +95,17 @@ fn refresh_with(
     projects_dir: &Path,
     config: &Config,
 ) -> Result<(), Box<dyn Error>> {
-    refresh_some(store, projects_dir, config, None)
+    index::update_model(store)?;
+    refresh_some(store, folders(projects_dir, config), config, false)
 }
 
-/// Every folder, or `only` the one with this key.
+/// Brings the index of these folders up to date. With `partial`, they are not all there are.
 fn refresh_some(
     store: &mut Store,
-    projects_dir: &Path,
+    mut folders: Vec<Folder>,
     config: &Config,
-    only: Option<&str>,
+    partial: bool,
 ) -> Result<(), Box<dyn Error>> {
-    // Rebuilding every vector is left to a search.
-    if only.is_none() {
-        index::update_model(store)?;
-    }
-    let mut folders = folders(projects_dir, config);
-    if let Some(only) = only {
-        folders.retain(|folder| folder.project.key == only);
-    }
     let mut known = HashMap::new();
     let mut statement = store
         .conn()
@@ -124,9 +132,9 @@ fn refresh_some(
         }
     }
     // Whatever is left in `known` has gone, or can no longer be read. When the settings
-    // cannot be read, or one folder was asked for, only a folder that was looked in can be
-    // said to have lost a note.
-    if config.unread || only.is_some() {
+    // cannot be read, or not every folder was asked for, only a folder that was looked in
+    // can be said to have lost a note.
+    if config.unread || partial {
         known.retain(|path, _| {
             let parent = path.rsplit_once('/').map(|(parent, _)| parent);
             folders
@@ -281,13 +289,17 @@ fn files((folder, found): (usize, &Folder)) -> Vec<File> {
             continue;
         }
         // A linked file could point anywhere; a linked folder was chosen by someone.
-        if entry.file_type().is_ok_and(|kind| kind.is_symlink())
-            && !fs::canonicalize(&path).is_ok_and(|target| may_follow(&target))
-        {
+        let linked = entry.file_type().is_ok_and(|kind| kind.is_symlink());
+        if linked && !fs::canonicalize(&path).is_ok_and(|target| may_follow(&target)) {
             continue;
         }
-        // Follows links, unlike the entry's own metadata.
-        let Ok(meta) = fs::metadata(&path) else {
+        // The entry's own metadata does not follow links, but costs nothing on Windows.
+        let meta = if linked {
+            fs::metadata(&path)
+        } else {
+            entry.metadata()
+        };
+        let Ok(meta) = meta else {
             continue;
         };
         if !meta.is_file() || meta.len() > MAX_NOTE {

@@ -433,3 +433,29 @@ fn looking_creates_no_memory_folder() {
     // Someone may yet link a synced folder here.
     assert!(!home.memory().exists());
 }
+
+#[test]
+fn a_chat_start_forgets_deleted_notes_and_keeps_other_folders_indexed() {
+    let home = quiet();
+    let gone = note(&home, "aaaa", NoteKind::Decision, "Use commas", None);
+    note(&home, "bbbb", NoteKind::Decision, "Use semicolons", None);
+    let other = home.projects().join("other/memory");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("tides.md"), "The pelican nests here.").unwrap();
+    // A search indexes every folder.
+    assert!(
+        home.command(&["search", "pelican"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    fs::remove_file(home.memory().join(format!("{gone}.md"))).unwrap();
+    let text = context(&home);
+    assert!(
+        text.contains("Use semicolons") && !text.contains("Use commas"),
+        "{text}"
+    );
+    let left = "SELECT count(*) FROM notes WHERE name = 'tides'";
+    assert_eq!(home.number(left), 1);
+}

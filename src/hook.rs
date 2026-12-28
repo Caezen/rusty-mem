@@ -60,10 +60,23 @@ pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, 
         }
         return Ok(None);
     }
-    // Started first, so that trouble in what follows does not hold up summaries.
-    if summaries && summary::wanted(store.conn())? {
+    let due = summaries && summary::wanted(store.conn())?;
+    let text = start_context(&mut store, &config, projects, (session_id, transcript, cwd));
+    // Started last, so that it does not make this hook wait for the database, and whatever
+    // became of the context.
+    if due {
         summarise(projects)?;
     }
+    text
+}
+
+/// What `SessionStart` prints: the context for the chat's project, if there is any.
+fn start_context(
+    store: &mut Store,
+    config: &Config,
+    projects: &Path,
+    (session_id, transcript, cwd): (&str, &Path, &Path),
+) -> Result<Option<String>, Box<dyn Error>> {
     let project = store.write(|tx| -> rusqlite::Result<i64> {
         match find_session(tx, session_id)? {
             Some(session) => tx.query_row(
@@ -74,20 +87,10 @@ pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, 
             None => project_id(tx, &identify(transcript, cwd)),
         }
     })?;
-    start_text(&mut store, &config, projects, project)
-}
-
-/// What `SessionStart` prints: the context for this project, if there is any.
-fn start_text(
-    store: &mut Store,
-    config: &Config,
-    projects: &Path,
-    project: i64,
-) -> Result<Option<String>, Box<dyn Error>> {
     let dir = memory_dir(projects, &project_ref(store.conn(), project)?);
     // Only this project's folder, to stay quick.
     if let Some(dir) = &dir {
-        notes::refresh_folder(store, projects, config, dir)?;
+        notes::refresh_folder(store, config, dir)?;
     }
     let text = context::build(store, dir.as_deref(), project)?;
     Ok((!text.is_empty()).then(|| {
