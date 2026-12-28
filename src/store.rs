@@ -15,7 +15,7 @@ use crate::paths::private_file;
 use crate::project::{ProjectRef, norm};
 use crate::transcript::{Kind, Record};
 
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 const BUSY: Duration = Duration::from_secs(5);
 
 const SCHEMA: &str = "
@@ -75,6 +75,18 @@ ALTER TABLE sessions ADD COLUMN memory TEXT;
 PRAGMA user_version = 3;
 ";
 
+/// Version 4 adds history imported from other tools.
+const IMPORT_SCHEMA: &str = "
+-- `origin` is the tool an item came from and `source_id` what tells it apart there.
+-- `meaning` is what its vector is made from, where that is not the body.
+CREATE TABLE imports(
+    id INTEGER PRIMARY KEY, origin TEXT NOT NULL, source TEXT NOT NULL,
+    source_id TEXT NOT NULL, project_id INTEGER NOT NULL, kind TEXT NOT NULL,
+    title TEXT NOT NULL, body TEXT NOT NULL, meaning TEXT, at TEXT NOT NULL,
+    UNIQUE(origin, source, source_id));
+PRAGMA user_version = 4;
+";
+
 pub struct Store {
     conn: Connection,
     file: PathBuf,
@@ -111,6 +123,9 @@ impl Store {
                 }
                 if found < 3 {
                     tx.execute_batch(SUMMARY_SCHEMA)?;
+                }
+                if found < 4 {
+                    tx.execute_batch(IMPORT_SCHEMA)?;
                 }
                 Ok(())
             })?;

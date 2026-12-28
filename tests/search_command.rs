@@ -101,7 +101,7 @@ fn wrong_options_are_refused() {
         &["x", "--limit", "many"],
     ] {
         let out = home.run(args);
-        assert_eq!(out.status.code(), Some(2), "{args:?} {out:?}");
+        assert_eq!(out.status.code(), Some(1), "{args:?} {out:?}");
         assert!(!out.stderr.is_empty());
     }
     let out = home.run(&["x", "--since", "2026-13-45"]);

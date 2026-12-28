@@ -30,6 +30,43 @@ fn projects_dir_from(read: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf>
     }
 }
 
+/// Where `install` puts the program: `RUSTY_MEM_BIN_DIR` if set, else
+/// `%LOCALAPPDATA%\rusty-mem\bin` on Windows and `~/.local/bin` elsewhere.
+pub fn bin_dir() -> Option<PathBuf> {
+    let var = |name: &str| folder(&|name: &str| env::var_os(name), name);
+    if let Some(dir) = var("RUSTY_MEM_BIN_DIR") {
+        return Some(dir);
+    }
+    if cfg!(windows) {
+        Some(var("LOCALAPPDATA")?.join("rusty-mem").join("bin"))
+    } else {
+        Some(var(HOME)?.join(".local/bin"))
+    }
+}
+
+/// Claude Code's `.claude.json`, which lists the MCP servers: in `CLAUDE_CONFIG_DIR` if
+/// set, else in the home folder.
+pub fn claude_json() -> Option<PathBuf> {
+    let read = |name: &str| env::var_os(name);
+    let dir = folder(&read, "CLAUDE_CONFIG_DIR").or_else(|| folder(&read, HOME))?;
+    Some(dir.join(".claude.json"))
+}
+
+/// A variable that names a folder, but not as a full path. It is otherwise passed over,
+/// which `install` and `uninstall` must not do: they would change the real folders.
+pub fn relative_folder() -> Option<&'static str> {
+    [
+        "CLAUDE_CONFIG_DIR",
+        "RUSTY_MEM_BIN_DIR",
+        "RUSTY_MEM_DATA_DIR",
+        "RUSTY_MEM_PROJECTS_DIR",
+    ]
+    .into_iter()
+    .find(|name| {
+        env::var_os(name).is_some_and(|value| !value.is_empty() && !Path::new(&value).is_absolute())
+    })
+}
+
 pub fn home_dir() -> Option<PathBuf> {
     folder(&|name: &str| env::var_os(name), HOME)
 }

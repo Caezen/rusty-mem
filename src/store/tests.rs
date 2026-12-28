@@ -61,7 +61,7 @@ fn migrates_a_version_1_database() {
     .unwrap();
     drop(old);
     let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 3);
+    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 4);
     assert_eq!(matching(&mut store, "lighthouse"), 1);
     let vectors = "SELECT count(*) FROM doc_vectors WHERE length(vec) = 256";
     assert_eq!(one::<i64>(&mut store, vectors), 1);
@@ -136,7 +136,7 @@ fn newer_schema_is_refused() {
     let file = dir.path().join("rusty-mem.db");
     Connection::open(&file)
         .unwrap()
-        .execute_batch("PRAGMA user_version = 4; CREATE TABLE later(x);")
+        .execute_batch("PRAGMA user_version = 5; CREATE TABLE later(x);")
         .unwrap();
     let before = std::fs::read(&file).unwrap();
     assert!(Store::open(dir.path()).is_err());
@@ -234,11 +234,20 @@ fn linking_later_keeps_the_id() {
 fn vectors_follow_their_item_and_ids_are_never_reused() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let add = |store: &mut Store, src_id, body: &str, by_meaning| {
+    let add = |store: &mut Store, src_id, body: &str, by_meaning: bool| {
         store
             .write(|tx| {
                 index::add(
-                    tx, "note", src_id, 1, None, "note", "", "", body, by_meaning,
+                    tx,
+                    "note",
+                    src_id,
+                    1,
+                    None,
+                    "note",
+                    "",
+                    "",
+                    body,
+                    by_meaning.then_some(body),
                 )
             })
             .unwrap()

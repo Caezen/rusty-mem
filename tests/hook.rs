@@ -234,6 +234,6 @@ fn version_and_usage() {
     let expected = format!("rusty-mem {}\n", env!("CARGO_PKG_VERSION"));
     assert_eq!(String::from_utf8_lossy(&version.stdout), expected);
     let usage = finish(home.command(&["nonsense"]).spawn().unwrap(), b"");
-    assert_eq!(usage.status.code(), Some(2));
+    assert_eq!(usage.status.code(), Some(1));
     assert!(!usage.stderr.is_empty());
 }

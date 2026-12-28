@@ -20,7 +20,7 @@ const IDLE: Duration = Duration::from_secs(30 * 60);
 const SWEEP_EVERY: i64 = 30 * 60;
 /// The sweep leaves older chats alone: a long backlog is not worth the allowance.
 const BACKLOG: &str = "-7 days";
-pub(super) const MAX_ATTEMPTS: i64 = 5;
+pub const MAX_ATTEMPTS: i64 = 5;
 /// The wait, in seconds, after a chat's first failure, its second and so on.
 const WAITS: [i64; 4] = [10 * 60, 60 * 60, 6 * 60 * 60, 24 * 60 * 60];
 /// The pause after `claude` fails altogether, growing to the last and staying there.
@@ -66,6 +66,40 @@ fn drop_meta(store: &mut Store, key: &str) -> rusqlite::Result<()> {
         store.write(|tx| tx.execute("DELETE FROM meta WHERE key = ?1", [key]))?;
     }
     Ok(())
+}
+
+/// Gives the chats of one projects folder that used all their attempts a fresh start, and
+/// ends a pause. Returns how many chats that was.
+pub fn retry(data_dir: &Path, projects_dir: &Path) -> rusqlite::Result<usize> {
+    let mut store = Store::open(data_dir)?;
+    let folder = folder_key(projects_dir);
+    unpause(&mut store, &folder)?;
+    store.write(|tx| {
+        tx.execute(
+            "UPDATE jobs SET attempts = 0, not_before = unixepoch(), general_seen = NULL
+             WHERE attempts >= ?2
+                 AND session_id IN (SELECT id FROM sessions WHERE projects = ?1)",
+            (&folder, MAX_ATTEMPTS),
+        )
+    })
+}
+
+/// Rusty-Mem has been switched on again for this projects folder: what was waiting is
+/// dropped, unless its reply is saved, and no chat from before now is caught up.
+pub fn turned_on(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()> {
+    let folder = folder_key(projects_dir);
+    store.write(|tx| {
+        tx.execute(
+            "DELETE FROM jobs WHERE session_id IN (SELECT id FROM sessions WHERE projects = ?1)
+                 AND session_id NOT IN (SELECT session_id FROM summaries WHERE NOT written)",
+            [&folder],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, unixepoch())",
+            [format!("on_since:{folder}")],
+        )?;
+        Ok(())
+    })
 }
 
 /// Whether chats are to be summarised. A `config.json` that cannot be read stops it, since
@@ -268,7 +302,12 @@ pub(super) fn sweep(
     if let Err(e) = capture::sweep(store, projects_dir, IDLE) {
         log::write(data_dir, &scrub(&format!("sweep: {e}")));
     }
-    let on_since = meta(store.conn(), "on_since")?.and_then(|at| at.parse::<i64>().ok());
+    // Set when summaries are turned on again, and when this profile is installed again.
+    let mut on_since = 0;
+    for key in ["on_since".to_string(), format!("on_since:{folder}")] {
+        let at = meta(store.conn(), &key)?.and_then(|at| at.parse::<i64>().ok());
+        on_since = on_since.max(at.unwrap_or(0));
+    }
     store.write(|tx| {
         let mut statement = tx.prepare(
             "SELECT id, coalesce(summarised_to, 0) FROM sessions s
@@ -279,12 +318,7 @@ pub(super) fn sweep(
                  AND EXISTS(SELECT 1 FROM records r
                      WHERE r.session_id = s.id AND r.id > coalesce(s.summarised_to, 0))",
         )?;
-        let values = (
-            &folder,
-            IDLE.as_secs() as i64,
-            BACKLOG,
-            on_since.unwrap_or(0),
-        );
+        let values = (&folder, IDLE.as_secs() as i64, BACKLOG, on_since);
         let quiet = statement
             .query_map(values, |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;

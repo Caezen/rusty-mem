@@ -23,7 +23,7 @@ mod input;
 mod queue;
 mod reply;
 mod tidy;
-pub use queue::{allowed, queue, wanted};
+pub use queue::{MAX_ATTEMPTS, allowed, queue, retry, turned_on, wanted};
 use reply::Reply;
 
 /// The most chats one run takes on.
@@ -322,7 +322,7 @@ fn save(
         &reply.at,
         &reply.title,
         &body,
-        true,
+        Some(&index::with_title(&reply.title, &body)),
     )?;
     Ok(id)
 }

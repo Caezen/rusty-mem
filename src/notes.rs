@@ -420,8 +420,18 @@ fn save(tx: &Transaction, folder: &Folder, file: &File, note: &Note) -> rusqlite
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let title = index::note_title(&note.name, &note.description);
+    let meaning = index::with_title(&title, &note.body);
     index::add(
-        tx, "note", id, project, None, note.kind, &at, &title, &note.body, true,
+        tx,
+        "note",
+        id,
+        project,
+        None,
+        note.kind,
+        &at,
+        &title,
+        &note.body,
+        Some(&meaning),
     )?;
     Ok(())
 }
