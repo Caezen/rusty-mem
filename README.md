@@ -13,15 +13,69 @@ of claude-mem.
 
 ## What it does
 
+**Remembers**
 - Records each chat in a database on your PC: what you asked, what Claude replied, which files
   were changed and which commands were run.
 - When a chat ends, has Claude summarise it, and saves decisions and lessons as Markdown notes
   in Claude Code's own memory folder.
+- Removes keys, passwords and tokens that match known patterns before anything is stored.
+
+**Recalls**
 - Starts each new chat with the current decisions and lessons, the last five summaries and open
   to-do items.
-- Gives Claude tools to search past chats by meaning as well as by exact words.
+- Gives Claude tools to search past chats by meaning as well as by exact words, read a result in
+  full, and save a decision or lesson straight away.
+- Searches from the command line too, by project, kind and date.
+
+**Stays in your control**
+- Lists, shows, edits and deletes what is kept. What you delete stays deleted.
+- Imports claude-mem's history, without changing it.
+- Installs and uninstalls with one command, and `status` says whether it is working.
+
+**Stays light**
+- One program of about 13 MB. No Node, Bun or Python, and nothing to download later.
 - Installs no service and leaves no resident process. When a chat ends, a short-lived process
   summarises it, and up to ten chats that are waiting, using your allowance, then exits.
+
+## Compared with claude-mem
+
+The same invented chat (6 prompts, 30 tool calls) was played to both, each with the same history
+of 35,000 items, on one older Windows laptop:
+
+| | claude-mem 17.21.0 | Rusty-Mem 0.1.0 |
+|---|---|---|
+| Time Claude Code is kept waiting, whole chat | 8.1 s | **0.07 s** |
+| Processor time, whole chat | 37 s | **1.3 s** |
+| Peak memory | 700 MB | **209 MB** |
+| Memory just after a chat, nothing happening | 418 MB | **3 MB** |
+| Memory with no chat open | 144 MB | **none** |
+| One search | 0.44 s | **0.04 s** |
+| Program and models on disk | about 1 GB | **13 MB** |
+
+Processor time and memory include the `claude` processes each one starts. claude-mem stops its
+`claude` process after 3 minutes idle, which leaves about 245 MB. **claude-mem does more
+for its share**: it has Claude write notes throughout a chat, where Rusty-Mem has it read each
+chat once, at the end. Quality was not compared. These are our own measurements:
+[how they were made](docs/comparison.md).
+
+| | claude-mem | Rusty-Mem |
+|---|---|---|
+| Captures | each tool call, as it happens | prompts, replies, commands and files changed, after each reply |
+| Notes written by Claude | throughout the chat | once, when the chat ends or is compacted |
+| Where notes are kept | its database | Markdown files in Claude Code's memory folder, and its database |
+| Search by words and by meaning | yes | yes |
+| Removes secrets by pattern | yes | yes |
+| Background service | yes | no |
+| Needs | Node and Bun | nothing else |
+| Sends usage statistics | on by default, can be turned off | never |
+| Works with | Claude Code, Codex, Cursor, OpenCode and others | Claude Code only |
+| Web page to browse memories | yes | no, command line only |
+| Sync and team sharing | optional, sync is paid | no |
+| Code search, knowledge bases and other extras | yes | no |
+| Licence | Apache 2.0 | MIT |
+
+Choose claude-mem if you want the wider set of features, or use other tools as well as Claude
+Code. Its side of this table is from its own documentation and version 17.21.0, in December 2026.
 
 ## Install
 
@@ -138,9 +192,9 @@ Measured on one older Windows laptop:
 |---|---|
 | Program | about 13 MB |
 | Between chats | no service or resident process |
-| Helper for search, while a chat is open | 24-25 MB of memory |
+| Helper for search, while a chat is open | 3 MB of memory, about 12 MB after many searches |
 | Each hook | usually 40-60 ms |
-| Search with 35,000 items | about 0.1 s |
+| Search with 35,000 items | about 0.04 s |
 | Importing 35,000 items from claude-mem | about 20 s, giving a database of about 145 MB |
 | A summary | runs Claude Code briefly: about 5 s and 180 MB |
 
@@ -217,5 +271,6 @@ cargo run --release --locked -- install
 ## More
 
 - [How it works](docs/how-it-works.md): summaries, search, commands and settings
+- [How it was compared with claude-mem](docs/comparison.md)
 - [Security](SECURITY.md), [changes](CHANGELOG.md), [third-party software](THIRD-PARTY.md)
 - [MIT licence](LICENSE), copyright Caezen Ltd

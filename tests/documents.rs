@@ -113,6 +113,7 @@ fn links_lead_somewhere() {
         "CHANGELOG.md",
         "THIRD-PARTY.md",
         "docs/how-it-works.md",
+        "docs/comparison.md",
     ];
     for document in documents {
         let text = read(document);
