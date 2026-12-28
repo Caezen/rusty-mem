@@ -199,6 +199,7 @@ impl Home {
             .env("FAKE_CLAUDE_LOG", self.call_log())
             .env_remove("FAKE_CLAUDE_REPLY")
             .env_remove("FAKE_CLAUDE_MODE")
+            .env_remove("FAKE_CLAUDE_REFUSE")
             .env_remove("RUSTY_MEM_TEST_TIMEOUT_MS")
             .env_remove("RUSTY_MEM_TEST_SUMMARISER")
             .env_remove("RUSTY_MEM_CHILD");

@@ -16,7 +16,7 @@ use crate::note_writer::{append_chat, machine, write_note};
 use crate::paths::{create_private_dir, private_file};
 use crate::project::{ProjectRef, folder_key, is_own_folder, memory_dir, notes_dir};
 use crate::scrub::scrub;
-use crate::store::{Store, project_ref};
+use crate::store::{Store, chat_ref};
 use crate::{claude, index, log};
 
 mod input;
@@ -151,8 +151,13 @@ impl Run<'_> {
         log::write(self.data_dir, &format!("summary failed: {why}"));
         match trouble {
             Trouble::Claude(Failure::General(_)) => {
-                queue::pause(&mut self.store, &self.folder, session, &why)?;
-                return Ok(false);
+                // Met before, with other chats answered since: the trouble is this one's.
+                if queue::refused(&mut self.store, &self.folder, session)? {
+                    queue::failed(&mut self.store, session, &why)?;
+                } else {
+                    queue::pause(&mut self.store, &self.folder, session, &why)?;
+                    return Ok(false);
+                }
             }
             Trouble::Claude(Failure::TimedOut(_)) => {
                 queue::failed(&mut self.store, session, &why)?;
@@ -168,13 +173,13 @@ impl Run<'_> {
 
     fn target(&self, session: i64) -> rusqlite::Result<Target> {
         let conn = self.store.conn();
-        let (project, session_id): (i64, String) = conn.query_row(
-            "SELECT project_id, session_id FROM sessions WHERE id = ?1",
+        let session_id = conn.query_row(
+            "SELECT session_id FROM sessions WHERE id = ?1",
             [session],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )?;
         Ok(Target {
-            project: project_ref(conn, project)?,
+            project: chat_ref(conn, session)?,
             session_id,
         })
     }
@@ -229,6 +234,9 @@ impl Run<'_> {
         );
         if matches!(answer, Ok(_) | Err(Failure::Chat(_))) {
             queue::unpause(&mut self.store, &self.folder)?;
+        }
+        if answer.is_ok() {
+            queue::answered(&mut self.store, &self.folder)?;
         }
         let value = answer.map_err(Trouble::Claude)?;
         let at: String = self.store.conn().query_row(

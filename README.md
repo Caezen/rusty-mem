@@ -27,10 +27,14 @@ that key instead. The variable is left alone because some people sign in that wa
 
 If `claude` cannot answer at all (not signed in, at its limit, not found), summaries pause for
 10 minutes, then an hour, then 6 hours at a time, and nothing is given up. A chat that gets an
-unusable reply is tried five times. If a memory folder cannot be written, the reply is kept and
-written later. Chats that were last active over 7 days ago, or while summaries were off, are not
-caught up. Each Claude Code profile (`CLAUDE_CONFIG_DIR`) has its own queue. While
+unusable reply is tried five times, and so is one that `claude` keeps refusing while it answers
+others. If a memory folder cannot be written, the reply is kept and written later. Chats that
+were last active over 7 days ago, or while summaries were off, are not caught up. While
 `config.json` cannot be read, nothing is summarised; the log says why.
+
+Each Claude Code profile (`CLAUDE_CONFIG_DIR`) has its own queue. A chat's notes go to the
+memory folder of the profile it was in, and a new chat is told of that folder only, even where
+two profiles work in the same repo.
 
 These can be set in `config.json`, described below:
 

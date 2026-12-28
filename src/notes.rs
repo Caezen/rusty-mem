@@ -36,6 +36,8 @@ struct Folder {
     by_header: bool,
     /// Other keys a chat may have given this project before the folder could be resolved.
     earlier_keys: Vec<String>,
+    /// The project's ID, where the caller knows it.
+    id: Option<i64>,
 }
 
 /// A file that may need indexing.
@@ -68,6 +70,7 @@ pub fn refresh_folder(
     store: &mut Store,
     config: &Config,
     dir: &Path,
+    project: Option<i64>,
 ) -> Result<(), Box<dyn Error>> {
     // Named outright: resolving every project's folder to find this one is too slow.
     let resolved = fs::canonicalize(dir)?;
@@ -85,6 +88,7 @@ pub fn refresh_folder(
             own_root: false,
         },
         earlier_keys: vec![norm(dir)],
+        id: project,
     };
     refresh_some(store, vec![folder], config, true)
 }
@@ -236,6 +240,7 @@ fn folders(projects_dir: &Path, config: &Config) -> Vec<Folder> {
             dir,
             chats,
             earlier_keys: earlier.iter().map(|path| norm(path)).collect(),
+            id: None,
         });
     }
     folders
@@ -386,6 +391,8 @@ fn project_named(tx: &Transaction, name: &str) -> rusqlite::Result<i64> {
 fn save(tx: &Transaction, folder: &Folder, file: &File, note: &Note) -> rusqlite::Result<()> {
     let project = if folder.by_header && !note.project.is_empty() {
         project_named(tx, &note.project)?
+    } else if let Some(id) = folder.id {
+        id
     } else {
         project(tx, folder)?
     };

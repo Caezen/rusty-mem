@@ -290,3 +290,46 @@ fn claude_dies_with_the_summariser() {
     thread::sleep(Duration::from_secs(6));
     assert!(!home.dir.path().join("calls.jsonl.finished").exists());
 }
+
+#[test]
+fn deferred_chats_do_not_stand_in_front_of_newer_ones() {
+    let home = Home::new();
+    fs::write(home.memory(), "a file where the folder should be").unwrap();
+    for n in 0..11 {
+        home.chat(&format!("s{n:02}"), &chat_lines());
+    }
+    home.good();
+    assert_eq!(home.calls().len(), 10);
+    home.make_due();
+    home.good();
+    assert_eq!(home.calls().len(), 11);
+}
+
+#[test]
+fn a_chat_that_claude_always_refuses_is_given_up() {
+    let home = Home::new();
+    three_chats(&home);
+    // `claude` reports an error for any chat about tides, the first of the three.
+    let envs = [("FAKE_CLAUDE_REFUSE", "export of tides")];
+    assert_eq!(home.summarise(&envs), 0);
+    assert_eq!(attempts(&home), (3, 0));
+    end_pause(&home);
+    // The others go through, so the trouble is this chat's.
+    assert_eq!(home.summarise(&envs), 2);
+    assert_eq!(attempts(&home), (1, 1));
+    assert_eq!(pause(&home), -1);
+    for counted in 2..=5 {
+        home.make_due();
+        home.summarise(&envs);
+        assert_eq!(attempts(&home), (1, counted));
+        assert_eq!(pause(&home), -1);
+    }
+    let asked = home.calls().len();
+    home.make_due();
+    home.summarise(&envs);
+    assert_eq!(home.calls().len(), asked);
+    // Something new in the chat, and it is tried afresh.
+    home.chat("s1", &[prompt("one more thing")]);
+    assert_eq!(home.summarise(&envs), 0);
+    assert_eq!(attempts(&home), (1, 0));
+}

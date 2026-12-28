@@ -60,15 +60,18 @@ const SUMMARY_SCHEMA: &str = "
 CREATE TABLE jobs(
     session_id INTEGER PRIMARY KEY, queued_at INTEGER NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0, not_before INTEGER NOT NULL, last_error TEXT,
-    seen_to INTEGER NOT NULL);
+    -- `general_seen` is how many replies there had been when this chat first met a failure
+    -- of `claude` as a whole.
+    seen_to INTEGER NOT NULL, general_seen INTEGER);
 -- `reply` is what the notes are written from; `written` says that they have been.
 CREATE TABLE summaries(
     id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL, from_record INTEGER NOT NULL,
     to_record INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, at TEXT NOT NULL,
     reply TEXT NOT NULL, written INTEGER NOT NULL DEFAULT 0);
 ALTER TABLE sessions ADD COLUMN summarised_to INTEGER;
--- The projects folder the chat's transcript is in.
+-- The projects folder the chat's transcript is in, and the chat's memory folder there.
 ALTER TABLE sessions ADD COLUMN projects TEXT;
+ALTER TABLE sessions ADD COLUMN memory TEXT;
 PRAGMA user_version = 3;
 ";
 
@@ -282,6 +285,21 @@ pub fn project_ref(conn: &Connection, id: i64) -> rusqlite::Result<ProjectRef> {
             own_root: false,
         })
     })
+}
+
+/// A chat's project as that chat knows it: the key is the memory folder in its own Claude
+/// Code profile, which need not be the one the project's row was last given.
+pub fn chat_ref(conn: &Connection, session: i64) -> rusqlite::Result<ProjectRef> {
+    let (project, memory): (i64, Option<String>) = conn.query_row(
+        "SELECT project_id, memory FROM sessions WHERE id = ?1",
+        [session],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mut found = project_ref(conn, project)?;
+    if let Some(memory) = memory {
+        found.key = memory;
+    }
+    Ok(found)
 }
 
 /// The row for a chat, created on first sight.

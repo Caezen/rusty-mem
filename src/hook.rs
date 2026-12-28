@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::capture::{baseline, capture_session};
 use crate::config::{self, Config};
-use crate::project::{identify, memory_dir};
+use crate::project::{ProjectRef, identify, is_own_folder, memory_dir, memory_path};
 use crate::store::{Store, find_session, project_id, project_ref};
 use crate::{context, detach, log, notes, scrub, summary};
 
@@ -78,22 +78,28 @@ fn start_context(
     projects: &Path,
     (session_id, transcript, cwd): (&str, &Path, &Path),
 ) -> Result<Option<String>, Box<dyn Error>> {
-    let project = store.write(|tx| -> rusqlite::Result<i64> {
-        match find_session(tx, session_id)? {
+    let (project, chat) = store.write(|tx| -> rusqlite::Result<(i64, ProjectRef)> {
+        let (project, memory): (i64, Option<String>) = match find_session(tx, session_id)? {
             Some(session) => tx.query_row(
-                "SELECT project_id FROM sessions WHERE id = ?1",
+                "SELECT project_id, memory FROM sessions WHERE id = ?1",
                 [session],
-                |r| r.get(0),
-            ),
-            None => project_id(tx, &identify(transcript, cwd)),
-        }
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?,
+            None => (project_id(tx, &identify(transcript, cwd))?, None),
+        };
+        let mut chat = project_ref(tx, project)?;
+        chat.key =
+            memory.unwrap_or_else(|| memory_path(transcript, cwd).to_string_lossy().into_owned());
+        Ok((project, chat))
     })?;
-    let dir = memory_dir(projects, &project_ref(store.conn(), project)?);
+    let dir = memory_dir(projects, &chat);
     // Only this project's folder, to stay quick.
     if let Some(dir) = &dir {
-        notes::refresh_folder(store, config, dir)?;
+        // A folder of the chat's own holds this project's notes, whatever its path.
+        let own = is_own_folder(dir, &chat.key).then_some(project);
+        notes::refresh_folder(store, config, dir, own)?;
     }
-    let text = context::build(store, dir.as_deref(), project)?;
+    let text = context::build(store, dir.as_deref(), project, &chat, projects)?;
     Ok((!text.is_empty()).then(|| {
         json!({"hookSpecificOutput":
             {"hookEventName": "SessionStart", "additionalContext": text}})

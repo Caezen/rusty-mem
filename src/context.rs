@@ -1,17 +1,16 @@
 //! What a new chat is told about earlier work on its project: decisions and lessons, the
 //! last chats and open to-do items.
 
+use std::collections::HashSet;
 use std::error::Error;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use rusqlite::params_from_iter;
-
 use crate::notes::parse::parse;
-use crate::project::{is_own_folder, norm};
+use crate::project::{ProjectRef, folder_key, is_own_folder, norm};
 use crate::scrub::scrub;
-use crate::store::{Store, project_ref, projects_called};
+use crate::store::{Store, projects_called};
 
 /// The most characters a chat is started with.
 const LIMIT: usize = 6000;
@@ -36,28 +35,29 @@ struct Chat {
     lines: Vec<String>,
 }
 
-/// The text for a new chat on `project`, or nothing if there is nothing to say.
+/// The text for a new chat on `project`, or nothing if there is nothing to say. `chat` is
+/// the project as this chat knows it, in the profile whose folder is `projects_dir`.
 pub fn build(
     store: &Store,
     notes_dir: Option<&Path>,
     project: i64,
+    chat: &ProjectRef,
+    projects_dir: &Path,
 ) -> Result<String, Box<dyn Error>> {
-    let found = project_ref(store.conn(), project)?;
     // The name matters only where several projects share a folder.
-    let shared = notes_dir.filter(|dir| !is_own_folder(dir, &found.key));
+    let shared = notes_dir.filter(|dir| !is_own_folder(dir, &chat.key));
     let notes = match notes_dir {
         Some(dir) => {
-            let ids = match shared {
-                Some(_) => projects_called(store.conn(), &found.name)?,
-                None => vec![project],
-            };
-            notes(store, dir, &ids)?
+            let ids = shared
+                .map(|_| projects_called(store.conn(), &chat.name))
+                .transpose()?;
+            notes(store, dir, ids.as_deref())?
         }
         None => Vec::new(),
     };
     let chats = match notes_dir {
-        Some(dir) => chats_in(dir, shared.map(|_| found.name.as_str())),
-        None => chats_stored(store, project)?,
+        Some(dir) => chats_in(dir, shared.map(|_| chat.name.as_str())),
+        None => chats_stored(store, project, &folder_key(projects_dir))?,
     };
     let todos = notes_dir.map(todos).unwrap_or_default();
     if notes.is_empty() && chats.is_empty() && todos.is_empty() {
@@ -84,27 +84,37 @@ fn length(text: &str) -> usize {
     text.chars().count()
 }
 
-/// One line for each current decision and lesson in `dir`, newest first.
-fn notes(store: &Store, dir: &Path, projects: &[i64]) -> Result<Vec<String>, Box<dyn Error>> {
+/// One line for each current decision and lesson in `dir`, newest first. With `projects`,
+/// only theirs.
+fn notes(
+    store: &Store,
+    dir: &Path,
+    projects: Option<&[i64]>,
+) -> Result<Vec<String>, Box<dyn Error>> {
     let folder = norm(&fs::canonicalize(dir)?);
-    let marks = vec!["?"; projects.len()].join(", ");
-    let mut statement = store.conn().prepare(&format!(
-        "SELECT n.path, n.name, n.description FROM notes n
-         JOIN docs d ON d.src = 'note' AND d.src_id = n.id
-         WHERE NOT d.superseded AND n.kind IN ('decision', 'lesson') AND n.project_id IN ({marks})
-         ORDER BY n.modified DESC, n.name"
-    ))?;
-    let mut rows = statement.query(params_from_iter(projects))?;
-    let mut lines = Vec::new();
+    let mut statement = store.conn().prepare(
+        "SELECT path, project_id, name, description, supersedes FROM notes
+         WHERE kind IN ('decision', 'lesson') ORDER BY modified DESC, name",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut found: Vec<(String, String, String)> = Vec::new();
     while let Some(row) = rows.next()? {
         let path: String = row.get(0)?;
-        if path.rsplit_once('/').is_some_and(|(at, _)| at == folder) {
-            let description: String = row.get(2)?;
-            let description = description.replace('\n', " ");
-            lines.push(format!("- {}: {description}\n", row.get::<_, String>(1)?));
+        let here = path.rsplit_once('/').is_some_and(|(at, _)| at == folder);
+        if here && projects.is_none_or(|ids| row.get(1).is_ok_and(|id| ids.contains(&id))) {
+            found.push((row.get(2)?, row.get(3)?, row.get(4)?));
         }
     }
-    Ok(lines)
+    let replaced: HashSet<&str> = found
+        .iter()
+        .filter(|(name, _, old)| name != old)
+        .map(|(_, _, old)| old.as_str())
+        .collect();
+    Ok(found
+        .iter()
+        .filter(|(name, ..)| !replaced.contains(name.as_str()))
+        .map(|(name, description, _)| format!("- {name}: {}\n", description.replace('\n', " ")))
+        .collect())
 }
 
 /// As many of the lines as fit, and how many did not.
@@ -227,15 +237,16 @@ fn entries(name: &str, text: &str, wanted: Option<&str>, chats: &mut Vec<Chat>) 
     }
 }
 
-/// The last summaries in the database, for when there are no chat files.
-fn chats_stored(store: &Store, project: i64) -> rusqlite::Result<Vec<Chat>> {
+/// The last summaries in the database of this profile's chats, for when there are no chat
+/// files.
+fn chats_stored(store: &Store, project: i64, projects: &str) -> rusqlite::Result<Vec<Chat>> {
     let mut statement = store.conn().prepare(
         "SELECT m.at, m.title, m.body FROM summaries m
-         JOIN sessions s ON s.id = m.session_id WHERE s.project_id = ?1
-         ORDER BY m.at DESC, m.id DESC LIMIT ?2",
+         JOIN sessions s ON s.id = m.session_id WHERE s.project_id = ?1 AND s.projects = ?2
+         ORDER BY m.at DESC, m.id DESC LIMIT ?3",
     )?;
     statement
-        .query_map((project, CHATS as i64), |r| {
+        .query_map((project, projects, CHATS as i64), |r| {
             let (at, title, body): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
             let when = at.get(..16).unwrap_or(&at).replace('T', " ");
             Ok(Chat {

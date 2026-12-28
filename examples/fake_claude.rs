@@ -31,7 +31,7 @@ fn main() -> ExitCode {
         "child": var("RUSTY_MEM_CHILD"),
         "inherited": inherited,
         "key_passed_on": var("ANTHROPIC_API_KEY").is_some_and(|key| key == "test-value"),
-        "input": input,
+        "input": &input,
     });
     let mut file = OpenOptions::new()
         .create(true)
@@ -52,6 +52,11 @@ fn main() -> ExitCode {
                 "structured_output": structured})
         );
     };
+    // One chat in particular that cannot be answered.
+    if var("FAKE_CLAUDE_REFUSE").is_some_and(|word| input.contains(&word)) {
+        result(true, reply);
+        return ExitCode::SUCCESS;
+    }
     match var("FAKE_CLAUDE_MODE").as_deref() {
         None | Some("good") => result(false, reply),
         Some("badjson") => println!("Sorry, I cannot do that."),

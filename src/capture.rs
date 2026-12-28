@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use rusqlite::{OptionalExtension, Transaction};
 
-use crate::project::{folder_key, identify, norm};
+use crate::project::{folder_key, identify, memory_path, norm};
 use crate::store::{Store, find_session, insert, project_id, session_row};
 use crate::transcript::parse_line;
 use serde_json::Value;
@@ -137,12 +137,25 @@ impl Chat<'_> {
                 session_row(tx, self.session_id, project, &start.to_string_lossy())?
             }
         };
-        // Which Claude Code profile the chat is in: `<projects>/<project>/<id>.jsonl`.
+        // Which Claude Code profile the chat is in, `<projects>/<project>/<id>.jsonl`, and
+        // its memory folder there. The project's row is shared by every profile.
+        // Set once: a worktree that has since gone would give another answer.
         if let Some(projects) = self.transcript.parent().and_then(Path::parent) {
-            tx.execute(
-                "UPDATE sessions SET projects = ?2 WHERE id = ?1 AND projects IS NOT ?2",
-                (id, folder_key(projects)),
-            )?;
+            let projects = folder_key(projects);
+            let moved: Option<String> = tx
+                .query_row(
+                    "SELECT cwd FROM sessions WHERE id = ?1 AND projects IS NOT ?2",
+                    (id, &projects),
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(cwd) = moved {
+                let memory = memory_path(self.transcript, Path::new(&cwd));
+                tx.execute(
+                    "UPDATE sessions SET projects = ?2, memory = ?3 WHERE id = ?1",
+                    (id, projects, memory.to_string_lossy()),
+                )?;
+            }
         }
         Ok(id)
     }

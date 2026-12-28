@@ -36,16 +36,11 @@ pub fn norm(path: &Path) -> String {
 pub fn identify(transcript: &Path, cwd: &Path) -> ProjectRef {
     let start = tidy(cwd);
     let root = main_root(&start);
+    let (folder, by_root) = project_folder(transcript, &root);
     let parent = transcript.parent().unwrap_or(Path::new(""));
-    let projects = parent.parent().unwrap_or(Path::new(""));
-    let mut folder = projects.join(folder_name(&root));
-    // Claude Code shortens the names of long paths; the chat's own folder covers those.
-    let mut own_root = true;
     let chat_folder = parent.file_name().unwrap_or_default().to_string_lossy();
-    if !folder.is_dir() {
-        folder = parent.to_path_buf();
-        own_root = is_named_for(&chat_folder, &root) || is_named_for(&chat_folder, &start);
-    }
+    let own_root =
+        by_root || is_named_for(&chat_folder, &root) || is_named_for(&chat_folder, &start);
     let memory = folder.join("memory");
     let memory = fs::canonicalize(&memory).unwrap_or(memory);
     let name = if own_root {
@@ -60,6 +55,27 @@ pub fn identify(transcript: &Path, cwd: &Path) -> ProjectRef {
         root,
         own_root,
     }
+}
+
+/// The project folder Claude Code uses for a chat in `root`, and whether it is the one
+/// named after it.
+fn project_folder(transcript: &Path, root: &Path) -> (PathBuf, bool) {
+    let parent = transcript.parent().unwrap_or(Path::new(""));
+    let projects = parent.parent().unwrap_or(Path::new(""));
+    let folder = projects.join(folder_name(root));
+    // Claude Code shortens the names of long paths; the chat's own folder covers those.
+    if folder.is_dir() {
+        (folder, true)
+    } else {
+        (parent.to_path_buf(), false)
+    }
+}
+
+/// Where the memory folder of a chat is, in its own Claude Code profile. Links are left to
+/// be followed when it is used, so that one made later counts.
+pub fn memory_path(transcript: &Path, cwd: &Path) -> PathBuf {
+    let root = main_root(&tidy(cwd));
+    project_folder(transcript, &root).0.join("memory")
 }
 
 /// Claude Code cuts a longer folder name to this length and adds a hash.

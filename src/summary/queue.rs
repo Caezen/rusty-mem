@@ -36,7 +36,7 @@ pub fn queue(tx: &Transaction, session: i64) -> rusqlite::Result<()> {
              (SELECT coalesce(max(id), 0) FROM records WHERE session_id = ?1))
          ON CONFLICT(session_id) DO UPDATE SET
              attempts = 0, not_before = excluded.not_before, last_error = NULL,
-             seen_to = excluded.seen_to
+             general_seen = NULL, seen_to = excluded.seen_to
          WHERE excluded.seen_to > jobs.seen_to",
         [session],
     )?;
@@ -150,6 +150,33 @@ pub(super) fn unpause(store: &mut Store, folder: &str) -> rusqlite::Result<()> {
     drop_meta(store, &format!("paused_until:{folder}"))
 }
 
+/// `claude` gave a reply that can be used.
+pub(super) fn answered(store: &mut Store, folder: &str) -> rusqlite::Result<()> {
+    store.write(|tx| {
+        tx.execute(
+            "INSERT INTO meta(key, value) VALUES (?1, 1)
+             ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
+            [format!("answers:{folder}")],
+        )
+    })?;
+    Ok(())
+}
+
+/// Notes that this chat met a general failure, and says whether it is the chat that is
+/// refused: it met one before, and `claude` has answered others since.
+pub(super) fn refused(store: &mut Store, folder: &str, session: i64) -> rusqlite::Result<bool> {
+    store.write(|tx| {
+        let answers = meta(tx, &format!("answers:{folder}"))?.and_then(|n| n.parse().ok());
+        let answers: i64 = answers.unwrap_or(0);
+        tx.query_row(
+            "UPDATE jobs SET general_seen = coalesce(general_seen, ?2)
+             WHERE session_id = ?1 RETURNING general_seen < ?2",
+            (session, answers),
+            |r| r.get(0),
+        )
+    })
+}
+
 /// A failure that is this chat's own: it counts, and after a few the chat is given up.
 pub(super) fn failed(store: &mut Store, session: i64, why: &str) -> rusqlite::Result<()> {
     store.write(|tx| {
@@ -165,11 +192,12 @@ pub(super) fn failed(store: &mut Store, session: i64, why: &str) -> rusqlite::Re
 }
 
 /// The memory folder could not be written. That is no fault of the chat's, so it is tried
-/// for as long as it takes.
+/// for as long as it takes, behind the others so that it does not crowd them out.
 pub(super) fn defer(store: &mut Store, session: i64, why: &str) -> rusqlite::Result<()> {
     store.write(|tx| {
         tx.execute(
-            "UPDATE jobs SET not_before = unixepoch() + ?3, last_error = ?2
+            "UPDATE jobs SET not_before = unixepoch() + ?3, last_error = ?2,
+                 queued_at = (SELECT max(queued_at) + 1 FROM jobs)
              WHERE session_id = ?1",
             (session, why, FOLDER_WAIT),
         )
