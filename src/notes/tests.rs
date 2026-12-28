@@ -296,3 +296,128 @@ fn a_project_with_no_folder_on_record_keeps_the_folder_name() {
         "-work-demo"
     );
 }
+
+#[test]
+fn folded_and_literal_descriptions_are_gathered() {
+    let mut home = Home::new();
+    for (name, marker, joined) in [
+        ("folded", ">", "When the boats leave and return"),
+        ("folded-strip", ">-", "When the boats leave and return"),
+        ("literal", "|", "When the boats leave\nand return"),
+        ("literal-strip", "|-", "When the boats leave\nand return"),
+    ] {
+        let text = format!(
+            "---\nname: {name}\ndescription: {marker}\n  When the boats leave\n  and return\n\
+             metadata:\n  type: project\n  source: >-\n    rusty-mem\n---\nEvery hour.\n"
+        );
+        home.write(&format!("decision-{name}.md"), text);
+        home.refresh(&[]);
+        let row = format!(
+            "SELECT description || '/' || kind || '/' || body FROM notes WHERE name = '{name}'"
+        );
+        assert_eq!(
+            home.value::<String>(&row),
+            format!("{joined}/decision/Every hour.")
+        );
+    }
+}
+
+#[test]
+fn a_secret_in_a_file_name_is_not_shown() {
+    let mut home = Home::new();
+    let key = format!("sk-{}", "a1B2".repeat(8));
+    home.write(&format!("{key}.md"), "The pelican nests here.");
+    home.refresh(&[]);
+    let title: String = home.value("SELECT name FROM notes");
+    assert_eq!(title, "[removed: api key]");
+    assert_eq!(home.matching(&format!("\"{}\"", "a1B2".repeat(8))), 0);
+}
+
+#[test]
+fn only_markdown_that_is_not_secret_is_followed() {
+    assert!(may_follow(Path::new("/shared/notes/tides.MD")));
+    for target in [
+        "/home/a/.env",
+        "/home/a/key.pem",
+        "/home/a/notes.txt",
+        "/home/a/.env.md",
+    ] {
+        assert!(!may_follow(Path::new(target)), "{target}");
+    }
+}
+
+#[test]
+fn a_linked_note_must_point_at_a_note() {
+    let mut home = Home::new();
+    let outside = home.dir.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    for (target, link) in [("tides.md", "good.md"), ("credentials.txt", "bad.md")] {
+        fs::write(outside.join(target), "The pelican nests here.").unwrap();
+        let link = home.memory().join(link);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.join(target), link).unwrap();
+        // Windows only allows this with developer mode or as an administrator.
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_file(outside.join(target), link).is_err() {
+            return;
+        }
+    }
+    home.refresh(&[]);
+    assert_eq!(
+        home.value::<String>("SELECT group_concat(name) FROM notes"),
+        "good"
+    );
+}
+
+fn settings(extra: &[PathBuf], auto: Option<PathBuf>, unread: bool) -> Config {
+    Config {
+        extra_note_folders: extra.to_vec(),
+        auto_memory: auto,
+        unread,
+        ..Config::default()
+    }
+}
+
+#[test]
+fn an_unreadable_config_keeps_the_extra_notes() {
+    let mut home = Home::new();
+    let extra = home.dir.path().join("my notes");
+    fs::create_dir_all(&extra).unwrap();
+    fs::write(extra.join("tides.md"), "The pelican nests here.").unwrap();
+    home.write("birds.md", "A cormorant too.");
+    home.refresh(std::slice::from_ref(&extra));
+    let projects = home.projects();
+    fs::remove_file(home.memory().join("birds.md")).unwrap();
+    refresh_with(&mut home.store, &projects, &settings(&[], None, true)).unwrap();
+    // A memory folder's notes are still known to have gone.
+    assert_eq!(
+        home.value::<String>("SELECT group_concat(name) FROM notes"),
+        "tides"
+    );
+    refresh_with(&mut home.store, &projects, &settings(&[], None, false)).unwrap();
+    assert_eq!(home.count(), 0);
+}
+
+#[test]
+fn auto_memory_notes_take_their_project_from_the_header() {
+    let mut home = Home::new();
+    let auto = home.dir.path().join("auto");
+    fs::create_dir_all(&auto).unwrap();
+    home.store
+        .write(|tx| tx.execute("INSERT INTO projects(key, name) VALUES ('/k', 'Ferry')", []))
+        .unwrap();
+    let note = |project: &str| format!("---\nmetadata:\n  project: {project}\n---\nPelican.");
+    fs::write(auto.join("a.md"), note("ferry")).unwrap();
+    fs::write(auto.join("b.md"), note("Harbour")).unwrap();
+    fs::write(auto.join("c.md"), "No project named.").unwrap();
+    let projects = home.projects();
+    refresh_with(
+        &mut home.store,
+        &projects,
+        &settings(&[], Some(auto), false),
+    )
+    .unwrap();
+    let named = "SELECT group_concat(n.name || ':' || p.name, ' ' ORDER BY n.name)
+                 FROM notes n JOIN projects p ON p.id = n.project_id";
+    assert_eq!(home.value::<String>(named), "a:Ferry b:Harbour c:auto");
+}

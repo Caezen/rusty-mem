@@ -6,9 +6,9 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
+use crate::notes;
 use crate::search::{self, Query};
 use crate::store::Store;
-use crate::{log, notes, scrub};
 
 /// Longer requests are refused.
 const MAX_LINE: usize = 2 * 1024 * 1024;
@@ -175,10 +175,8 @@ fn open(data_dir: &Path) -> Result<Store, String> {
 fn run_search(data_dir: &Path, arguments: &Map<String, Value>) -> Result<String, String> {
     let query = query(arguments)?;
     let mut store = open(data_dir)?;
-    // The search is still worth running on what is already indexed.
-    if let Err(e) = notes::refresh_configured(&mut store, data_dir) {
-        log::write(data_dir, &scrub::scrub(&format!("mcp: notes: {e}")));
-    }
+    // Problems are logged there; the search still runs on what is indexed.
+    notes::refresh_configured(&mut store, data_dir);
     let failed = |e: rusqlite::Error| format!("search failed: {e}");
     if let Some(name) = &query.project
         && let Some(unknown) = search::unknown_project(&store, name).map_err(failed)?

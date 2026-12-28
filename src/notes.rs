@@ -1,6 +1,6 @@
 //! Indexes the Markdown notes in Claude Code's memory folders. Notes are only read.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
 use std::io::Read;
@@ -10,12 +10,15 @@ use std::time::UNIX_EPOCH;
 use rusqlite::{OptionalExtension, Transaction};
 
 use crate::capture::first_cwd;
-use crate::config;
+use crate::config::{self, Config};
 use crate::index;
-use crate::paths;
 use crate::project::{ProjectRef, identify, norm};
-use crate::scrub::scrub;
-use crate::store::{Store, project_id};
+use crate::scrub::{is_secret_path, scrub};
+use crate::store::{Store, project_id, projects_called};
+use crate::{log, paths};
+
+mod parse;
+use parse::{Note, parse};
 
 /// Larger files are not notes.
 const MAX_NOTE: u64 = 1024 * 1024;
@@ -29,6 +32,8 @@ struct Folder {
     chats: Option<PathBuf>,
     /// The project the notes belong to.
     project: ProjectRef,
+    /// Claude Code's auto memory, where a note's header may name its project.
+    by_header: bool,
     /// Other keys a chat may have given this project before the folder could be resolved.
     earlier_keys: Vec<String>,
 }
@@ -44,15 +49,6 @@ struct File {
     size: i64,
 }
 
-struct Note {
-    name: String,
-    description: String,
-    kind: &'static str,
-    source: String,
-    supersedes: String,
-    body: String,
-}
-
 /// Brings the index of notes up to date: `*.md` in every `<projects_dir>/*/memory` and in
 /// each extra folder. Nothing is written, and no lock taken, when nothing has changed.
 pub fn refresh(
@@ -60,8 +56,21 @@ pub fn refresh(
     projects_dir: &Path,
     extra: &[PathBuf],
 ) -> Result<(), Box<dyn Error>> {
+    let config = Config {
+        extra_note_folders: extra.to_vec(),
+        ..Config::default()
+    };
+    refresh_with(store, projects_dir, &config)
+}
+
+/// `refresh`, with all that the settings say.
+fn refresh_with(
+    store: &mut Store,
+    projects_dir: &Path,
+    config: &Config,
+) -> Result<(), Box<dyn Error>> {
     index::update_model(store)?;
-    let mut folders = folders(projects_dir, extra);
+    let mut folders = folders(projects_dir, config);
     let mut known = HashMap::new();
     let mut statement = store
         .conn()
@@ -87,7 +96,16 @@ pub fn refresh(
             changed.push((file, note));
         }
     }
-    // Whatever is left in `known` has gone, or can no longer be read.
+    // Whatever is left in `known` has gone, or can no longer be read. When the settings
+    // cannot be read, only a folder that was looked in can be said to have lost a note.
+    if config.unread {
+        known.retain(|path, _| {
+            let parent = path.rsplit_once('/').map(|(parent, _)| parent);
+            folders
+                .iter()
+                .any(|folder| parent == Some(folder.project.key.as_str()))
+        });
+    }
     if changed.is_empty() && known.is_empty() {
         return Ok(());
     }
@@ -106,15 +124,26 @@ pub fn refresh(
     Ok(())
 }
 
-/// `refresh` with Claude Code's projects folder and the folders listed in the settings.
-pub fn refresh_configured(store: &mut Store, data_dir: &Path) -> Result<(), Box<dyn Error>> {
-    let extra = config::load(data_dir).extra_note_folders;
-    let projects = paths::projects_dir().ok_or("no home folder")?;
-    refresh(store, &projects, &extra)
+/// `refresh` with Claude Code's projects folder and the folders the settings name. What
+/// went wrong is logged and returned; the search is still worth running on what is indexed.
+pub fn refresh_configured(store: &mut Store, data_dir: &Path) -> Vec<String> {
+    let config = config::load(data_dir);
+    let outcome = match paths::projects_dir() {
+        Some(projects) => refresh_with(store, &projects, &config),
+        None => Err("no home folder".into()),
+    };
+    let mut problems = config.problems;
+    if let Err(e) = outcome {
+        problems.push(format!("notes not refreshed: {e}"));
+    }
+    for problem in &problems {
+        log::write(data_dir, &scrub(problem));
+    }
+    problems
 }
 
 /// The folders to read; ones that resolve to the same place appear once.
-fn folders(projects_dir: &Path, extra: &[PathBuf]) -> Vec<Folder> {
+fn folders(projects_dir: &Path, config: &Config) -> Vec<Folder> {
     let mut chats: Vec<PathBuf> = fs::read_dir(projects_dir)
         .into_iter()
         .flatten()
@@ -132,20 +161,36 @@ fn folders(projects_dir: &Path, extra: &[PathBuf]) -> Vec<Folder> {
         earlier.extend(fs::canonicalize(chat).map(|chat| chat.join("memory")));
         (memory, name(chat), earlier, Some(chat.clone()))
     });
-    let others = extra
-        .iter()
-        .map(|folder| (folder.clone(), name(folder), Vec::new(), None));
-    let mut seen = HashSet::new();
-    let mut folders = Vec::new();
-    for (folder, name, earlier, chats) in memories.chain(others) {
+    let auto = config.auto_memory.iter();
+    let others = auto
+        .map(|folder| (folder, true))
+        .chain(
+            config
+                .extra_note_folders
+                .iter()
+                .map(|folder| (folder, false)),
+        )
+        .map(|(folder, auto)| (folder.clone(), name(folder), Vec::new(), None, auto));
+    let memories = memories.map(|(dir, name, earlier, chats)| (dir, name, earlier, chats, false));
+    let mut seen = HashMap::new();
+    let mut folders: Vec<Folder> = Vec::new();
+    for (folder, name, earlier, chats, by_header) in memories.chain(others) {
         let Ok(dir) = fs::canonicalize(&folder) else {
             continue;
         };
-        if !dir.is_dir() || !seen.insert(norm(&dir)) {
+        if !dir.is_dir() {
             continue;
         }
         let key = norm(&dir);
+        // The auto memory folder may also be a project's own.
+        if let Some(&at) = seen.get(&key) {
+            let found: &mut Folder = &mut folders[at];
+            found.by_header |= by_header;
+            continue;
+        }
+        seen.insert(key.clone(), folders.len());
         folders.push(Folder {
+            by_header,
             project: ProjectRef {
                 key,
                 name,
@@ -207,6 +252,12 @@ fn files((folder, found): (usize, &Folder)) -> Vec<File> {
         if !markdown || entry.file_name().eq_ignore_ascii_case("MEMORY.md") {
             continue;
         }
+        // A linked file could point anywhere; a linked folder was chosen by someone.
+        if entry.file_type().is_ok_and(|kind| kind.is_symlink())
+            && !fs::canonicalize(&path).is_ok_and(|target| may_follow(&target))
+        {
+            continue;
+        }
         // Follows links, unlike the entry's own metadata.
         let Ok(meta) = fs::metadata(&path) else {
             continue;
@@ -232,6 +283,14 @@ fn files((folder, found): (usize, &Folder)) -> Vec<File> {
     files
 }
 
+/// Whether what a linked note points at may be read.
+fn may_follow(target: &Path) -> bool {
+    target
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        && !is_secret_path(&target.to_string_lossy())
+}
+
 /// `None` if the file cannot be read as text.
 fn read(path: &Path) -> Option<Note> {
     let mut text = String::new();
@@ -243,66 +302,6 @@ fn read(path: &Path) -> Option<Note> {
         .ok()?;
     let stem = path.file_stem()?.to_string_lossy().into_owned();
     Some(parse(&stem, &scrub(&text)))
-}
-
-/// Splits off the header between `---` lines: `key: value`, at most one level under
-/// `metadata`.
-fn parse(stem: &str, text: &str) -> Note {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut fields = HashMap::new();
-    let mut body = text;
-    let mut lines = text.split_inclusive('\n');
-    if lines.next().is_some_and(|line| line.trim_end() == "---") {
-        let mut read = text.find('\n').map_or(text.len(), |at| at + 1);
-        let mut nested = "";
-        for line in lines {
-            read += line.len();
-            let line = line.trim_end();
-            if line == "---" {
-                body = &text[read..];
-                break;
-            }
-            let Some((key, value)) = line.split_once(':') else {
-                continue;
-            };
-            let indented = key.starts_with([' ', '\t']);
-            if !indented {
-                nested = key;
-            } else if nested != "metadata" {
-                continue;
-            }
-            let value = value.trim().trim_matches(['"', '\'']);
-            if !value.is_empty() {
-                fields.entry(key.trim()).or_insert(value);
-            }
-        }
-        // Without a closing line there was no header.
-        if body.len() == text.len() {
-            fields.clear();
-        }
-    }
-    let field = |key: &str| fields.get(key).copied().unwrap_or_default().to_string();
-    let source = field("source");
-    let ours = |prefix: &str| source == "rusty-mem" && stem.starts_with(prefix);
-    let kind = if ours("decision-") {
-        "decision"
-    } else if ours("lesson-") {
-        "lesson"
-    } else if stem.starts_with("chats-") {
-        "chats"
-    } else {
-        "note"
-    };
-    let name = fields.get("name").copied().unwrap_or(stem).to_string();
-    let supersedes = field("supersedes");
-    Note {
-        name,
-        description: field("description"),
-        kind,
-        supersedes: supersedes.trim_end_matches(".md").to_string(),
-        source,
-        body: body.trim().to_string(),
-    }
 }
 
 fn forget(tx: &Transaction, path: &str) -> rusqlite::Result<()> {
@@ -328,8 +327,28 @@ fn project(tx: &Transaction, folder: &Folder) -> rusqlite::Result<i64> {
     project_id(tx, &folder.project)
 }
 
+/// The project with the name a note gives, made if there is none.
+fn project_named(tx: &Transaction, name: &str) -> rusqlite::Result<i64> {
+    if let Some(&id) = projects_called(tx, name)?.first() {
+        return Ok(id);
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO projects(key, name) VALUES (?1, ?2)",
+        (format!("name:{}", name.to_lowercase()), name),
+    )?;
+    tx.query_row(
+        "SELECT id FROM projects WHERE key = ?1",
+        [format!("name:{}", name.to_lowercase())],
+        |r| r.get(0),
+    )
+}
+
 fn save(tx: &Transaction, folder: &Folder, file: &File, note: &Note) -> rusqlite::Result<()> {
-    let project = project(tx, folder)?;
+    let project = if folder.by_header && !note.project.is_empty() {
+        project_named(tx, &note.project)?
+    } else {
+        project(tx, folder)?
+    };
     let (id, at): (i64, String) = tx.query_row(
         "INSERT INTO notes(path, project_id, name, description, kind, source, supersedes, body,
              modified, size, at)

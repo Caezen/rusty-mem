@@ -59,9 +59,8 @@ fn run_search(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let found = Store::open(&dir).and_then(|mut store| {
-        // The search is still worth running on what is already indexed.
-        if let Err(e) = notes::refresh_configured(&mut store, &dir) {
-            eprintln!("rusty-mem: notes not refreshed: {e}");
+        for problem in notes::refresh_configured(&mut store, &dir) {
+            eprintln!("rusty-mem: {problem}");
         }
         let unknown = match &query.project {
             Some(name) => search::unknown_project(&store, name)?,

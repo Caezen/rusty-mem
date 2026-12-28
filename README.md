@@ -27,6 +27,11 @@ Other folders of Markdown notes can be listed in `config.json` in the data folde
 { "extra_note_folders": ["/absolute/path/to/notes"] }
 ```
 
+A leading `~` means your home folder; relative paths are ignored with a warning. Claude
+Code's `autoMemoryDirectory` setting is read too, and a note there belongs to the project
+named by `metadata.project` in its header. A note that is a symbolic link is only read if it
+points at a Markdown file.
+
 The data folder is `%LOCALAPPDATA%\rusty-mem` on Windows, `~/Library/Application Support/rusty-mem`
 on macOS and `~/.local/share/rusty-mem` on Linux. `RUSTY_MEM_DATA_DIR` overrides it.
 

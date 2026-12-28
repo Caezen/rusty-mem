@@ -76,6 +76,20 @@ fn options_are_passed_on() {
 }
 
 #[test]
+fn a_bad_config_is_warned_about_and_logged() {
+    let home = Home::new();
+    let data = home.dir.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("config.json"), "{ not json").unwrap();
+    let out = home.run(&["pelican"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("tides"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("config.json"));
+    let log = fs::read_to_string(data.join("rusty-mem.log")).unwrap();
+    assert!(log.contains("config.json"), "{log}");
+}
+
+#[test]
 fn wrong_options_are_refused() {
     let home = Home::new();
     for args in [
