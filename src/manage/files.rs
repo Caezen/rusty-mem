@@ -48,6 +48,15 @@ pub(super) fn memory_folders(conn: &Connection, data_dir: &Path) -> rusqlite::Re
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => problems.push(unreadable(&profile, &e)),
         }
+        // A folder that settings name is expected to be there: a drive may be unplugged.
+        if let Some(folder) = &config.auto_memory
+            && fs::symlink_metadata(folder).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        {
+            problems.push(format!(
+                "{}: the memory folder set in settings is missing",
+                folder.display()
+            ));
+        }
         looked.extend(config.auto_memory.clone());
         dirs.extend(notes::memory_folders(&profile, &config));
     }

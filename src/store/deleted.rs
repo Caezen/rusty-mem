@@ -17,6 +17,12 @@ pub const IMPORT: &str = "import";
 /// again is not an error.
 pub const ID: &str = "id";
 pub const PROJECT: &str = "project";
+/// `<search ID>:<session ID>`, of what went with a whole chat: so that the chat can still be
+/// named by one of its items.
+pub const CHAT_OF: &str = "chat_of";
+/// The `meta` keys, `note_going:<search ID>`, of notes whose files are being removed. The
+/// value is the note's path.
+const GOING: &str = "note_going:";
 
 /// The `meta` key set while deleted text may still be in the database's log.
 const PENDING: &str = "log_to_empty";
@@ -38,6 +44,50 @@ pub fn mark(tx: &Transaction, kind: &str, key: &str) -> rusqlite::Result<()> {
 fn mark_at(tx: &Transaction, kind: &str, key: &str, at: &str) -> rusqlite::Result<()> {
     tx.prepare_cached("INSERT OR IGNORE INTO deleted(kind, key, at) VALUES (?1, ?2, ?3)")?
         .execute((kind, key, at))?;
+    Ok(())
+}
+
+/// The chat an item that went with one was part of.
+pub fn chat_of(conn: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
+    let start = format!("{id}:");
+    conn.query_row(
+        "SELECT substr(key, ?3) FROM deleted WHERE kind = ?4 AND key >= ?1 AND key < ?2",
+        (&start, format!("{id};"), start.len() as i64 + 1, CHAT_OF),
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// Marks a note's ID as deleted before its file is touched, so that a delete cut off after
+/// that can be finished.
+pub fn note_going(tx: &Transaction, id: i64, path: &str) -> rusqlite::Result<()> {
+    mark(tx, ID, &id.to_string())?;
+    tx.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
+        (format!("{GOING}{id}"), path),
+    )?;
+    Ok(())
+}
+
+/// The path of a note whose delete was begun and not finished.
+pub fn going(conn: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT value FROM meta WHERE key = ?1",
+        [format!("{GOING}{id}")],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// The note has gone, or with `kept` it has not and is as it was.
+pub fn note_done(tx: &Transaction, id: i64, kept: bool) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM meta WHERE key = ?1", [format!("{GOING}{id}")])?;
+    if kept {
+        tx.execute(
+            "DELETE FROM deleted WHERE kind = ?1 AND key = ?2",
+            (ID, id.to_string()),
+        )?;
+    }
     Ok(())
 }
 
