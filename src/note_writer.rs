@@ -173,10 +173,16 @@ pub fn append_chat(
     }
     let path = match open {
         Some((path, mut text)) => {
+            // Line endings stay as they are, so that git sees only what was added.
+            let end = if text.windows(2).any(|pair| pair == b"\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
             if !text.ends_with(b"\n") {
-                text.push(b'\n');
+                text.extend_from_slice(end.as_bytes());
             }
-            text.extend_from_slice(entry.as_bytes());
+            text.extend_from_slice(entry.replace('\n', end).as_bytes());
             replace(&path, &text)?;
             path
         }
@@ -327,6 +333,8 @@ fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // A linked file stays a link.
     let path = fs::canonicalize(path)?;
     let temp = temporary(&path, bytes)?;
+    #[cfg(unix)]
+    let _ = fs::metadata(&path).and_then(|old| fs::set_permissions(&temp, old.permissions()));
     let done = fs::rename(&temp, &path);
     if done.is_err() {
         let _ = fs::remove_file(&temp);

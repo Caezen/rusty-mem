@@ -21,6 +21,17 @@ Rusty-Mem did not write, `MEMORY.md` and `todo.md` are never changed. A new chat
 started with the current decisions and lessons, the last five summaries and open to-do items.
 `rusty-mem summarise` runs whatever is due.
 
+Each summary is one model call, which comes out of your Claude usage allowance. `claude` is
+run with your environment as it is, so if `ANTHROPIC_API_KEY` is set, `claude -p` may bill
+that key instead. The variable is left alone because some people sign in that way.
+
+If `claude` cannot answer at all (not signed in, at its limit, not found), summaries pause for
+10 minutes, then an hour, then 6 hours at a time, and nothing is given up. A chat that gets an
+unusable reply is tried five times. If a memory folder cannot be written, the reply is kept and
+written later. Chats that were last active over 7 days ago, or while summaries were off, are not
+caught up. Each Claude Code profile (`CLAUDE_CONFIG_DIR`) has its own queue. While
+`config.json` cannot be read, nothing is summarised; the log says why.
+
 These can be set in `config.json`, described below:
 
 - `model`: `sonnet` unless set; `none` turns summaries off.

@@ -7,120 +7,47 @@ use std::error::Error;
 use std::fs::TryLockError;
 use std::io::{self, ErrorKind};
 use std::path::Path;
-use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, Transaction};
+use rusqlite::{OptionalExtension, Transaction};
 
-use crate::config::{self, Config, NO_MODEL};
+use crate::claude::Failure;
+use crate::config::{self, Config};
 use crate::note_writer::{append_chat, machine, write_note};
 use crate::paths::{create_private_dir, private_file};
-use crate::project::{ProjectRef, is_own_folder, memory_dir, notes_dir};
+use crate::project::{ProjectRef, folder_key, is_own_folder, memory_dir, notes_dir};
 use crate::scrub::scrub;
 use crate::store::{Store, project_ref};
-use crate::{capture, claude, index, log};
+use crate::{claude, index, log};
 
 mod input;
+mod queue;
 mod reply;
+mod tidy;
+pub use queue::{allowed, queue, wanted};
 use reply::Reply;
 
-/// How long nothing must have happened for a chat to be taken as over, or left open.
-const IDLE: Duration = Duration::from_secs(30 * 60);
-/// The longest a chat start goes without having the transcripts looked through, in seconds.
-const SWEEP_EVERY: i64 = 30 * 60;
 /// The most chats one run takes on.
 const MAX_JOBS: usize = 10;
-const MAX_ATTEMPTS: i64 = 5;
-/// The wait, in seconds, after the first failure, the second and so on.
-const WAITS: [i64; 4] = [10 * 60, 60 * 60, 6 * 60 * 60, 24 * 60 * 60];
 
-/// Puts a chat in the queue. New activity since it was last queued starts its attempts again.
-pub fn queue(tx: &Transaction, session: i64) -> rusqlite::Result<()> {
-    tx.execute(
-        "INSERT INTO jobs(session_id, queued_at, not_before, seen_to)
-         VALUES (?1, unixepoch(), unixepoch(),
-             (SELECT coalesce(max(id), 0) FROM records WHERE session_id = ?1))
-         ON CONFLICT(session_id) DO UPDATE SET
-             attempts = 0, not_before = excluded.not_before, last_error = NULL,
-             seen_to = excluded.seen_to
-         WHERE excluded.seen_to > jobs.seen_to",
-        [session],
-    )?;
-    Ok(())
+/// Why a chat was not summarised, or its notes not written.
+enum Trouble {
+    /// No reply from `claude`, or not one that can be used.
+    Claude(Failure),
+    /// The memory folder could not be written.
+    Folder(String),
+    Other(Box<dyn Error>),
 }
 
-/// Whether part of a chat is worth a summary: it changed a file, or was asked three things.
-fn worth(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT coalesce(sum(kind = 'file_change'), 0) > 0
-             OR coalesce(sum(kind = 'prompt' AND agent_id IS NULL), 0) >= 3
-         FROM records WHERE session_id = ?1 AND id > ?2",
-        (session, from),
-        |r| r.get(0),
-    )
-}
-
-fn due(conn: &Connection) -> rusqlite::Result<Option<i64>> {
-    conn.query_row(
-        "SELECT session_id FROM jobs WHERE attempts < ?1 AND not_before <= unixepoch()
-         ORDER BY queued_at, session_id LIMIT 1",
-        [MAX_ATTEMPTS],
-        |r| r.get(0),
-    )
-    .optional()
-}
-
-/// Whether there is anything for a summariser to do: a chat is due, or the transcripts
-/// have not been looked through lately.
-pub fn wanted(conn: &Connection) -> rusqlite::Result<bool> {
-    if due(conn)?.is_some() {
-        return Ok(true);
+impl From<rusqlite::Error> for Trouble {
+    fn from(e: rusqlite::Error) -> Trouble {
+        Trouble::Other(e.into())
     }
-    conn.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM meta
-             WHERE key = 'swept' AND unixepoch() - CAST(value AS INTEGER) < ?1)",
-        [SWEEP_EVERY],
-        |r| r.get(0),
-    )
 }
 
-/// Captures what no hook did and queues every chat that has gone quiet with something new.
-fn sweep(store: &mut Store, data_dir: &Path, projects_dir: &Path) -> rusqlite::Result<()> {
-    store.write(|tx| {
-        tx.execute(
-            "INSERT OR REPLACE INTO meta(key, value) VALUES ('swept', unixepoch())",
-            [],
-        )
-    })?;
-    // What cannot be read is logged; the rest is still summarised.
-    if let Err(e) = capture::sweep(store, projects_dir, IDLE) {
-        log::write(data_dir, &scrub(&format!("sweep: {e}")));
-    }
-    store.write(|tx| {
-        let mut statement = tx.prepare(
-            "SELECT id, coalesce(summarised_to, 0) FROM sessions s
-             WHERE (julianday('now') - julianday(last_at)) * 86400 >= ?1 AND EXISTS(
-                 SELECT 1 FROM records r
-                 WHERE r.session_id = s.id AND r.id > coalesce(s.summarised_to, 0))",
-        )?;
-        let quiet = statement
-            .query_map([IDLE.as_secs() as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
-        for (session, from) in quiet {
-            if worth(tx, session, from)? {
-                queue(tx, session)?;
-            }
-        }
-        Ok(())
-    })
-}
-
-/// Works through the due chats and returns how many were summarised. Returns at once if
-/// summaries are turned off or another process is at it.
+/// Works through the due chats of one projects folder and returns how many were
+/// summarised. Returns at once if summaries are not allowed or another process is at it.
 pub fn run(data_dir: &Path, projects_dir: &Path) -> Result<usize, Box<dyn Error>> {
-    let config = config::load(data_dir);
-    if config.model() == NO_MODEL {
-        return Ok(0);
-    }
+    let config = config::load_for(data_dir, Some(projects_dir));
     create_private_dir(data_dir)?;
     let lock = private_file()
         .create(true)
@@ -134,21 +61,33 @@ pub fn run(data_dir: &Path, projects_dir: &Path) -> Result<usize, Box<dyn Error>
         Err(TryLockError::Error(e)) => return Err(e.into()),
     }
     let mut store = Store::open(data_dir)?;
-    sweep(&mut store, data_dir, projects_dir)?;
+    // A saved reply must be on the disk before notes are written from it.
+    store.conn().pragma_update(None, "synchronous", "FULL")?;
+    if !allowed(&mut store, data_dir, &config)? {
+        return Ok(0);
+    }
+    tidy::leftovers(data_dir, projects_dir);
+    queue::sweep(&mut store, data_dir, projects_dir)?;
+    let folder = folder_key(projects_dir);
     let mut run = Run {
         store,
         config,
+        folder,
         data_dir,
         projects_dir,
     };
     let (mut taken, mut done) = (0, 0);
     while taken < MAX_JOBS
-        && let Some(session) = due(run.store.conn())?
+        && let Some(session) = queue::due(run.store.conn(), &run.folder)?
     {
         match run.summarise(session) {
             Ok(false) => continue,
             Ok(true) => done += 1,
-            Err(e) => run.failed(session, &e.to_string())?,
+            Err(trouble) => {
+                if !run.note(session, trouble)? {
+                    break;
+                }
+            }
         }
         taken += 1;
     }
@@ -158,6 +97,8 @@ pub fn run(data_dir: &Path, projects_dir: &Path) -> Result<usize, Box<dyn Error>
 struct Run<'a> {
     store: Store,
     config: Config,
+    /// The projects folder as the database knows it.
+    folder: String,
     data_dir: &'a Path,
     projects_dir: &'a Path,
 }
@@ -177,7 +118,7 @@ struct Target {
 
 impl Run<'_> {
     /// False if the chat was not worth a summary.
-    fn summarise(&mut self, session: i64) -> Result<bool, Box<dyn Error>> {
+    fn summarise(&mut self, session: i64) -> Result<bool, Trouble> {
         let target = self.target(session)?;
         let saved = match self.unwritten(session)? {
             Some(saved) => saved,
@@ -186,7 +127,8 @@ impl Run<'_> {
                 None => return Ok(false),
             },
         };
-        self.write_notes(&target, &saved)?;
+        self.write_notes(&target, &saved)
+            .map_err(|e| Trouble::Folder(format!("notes not written: {e}")))?;
         self.store.write(|tx| -> rusqlite::Result<()> {
             tx.execute("UPDATE summaries SET written = 1 WHERE id = ?1", [saved.id])?;
             // A job queued for something newer stays.
@@ -196,6 +138,31 @@ impl Run<'_> {
             )?;
             Ok(())
         })?;
+        Ok(true)
+    }
+
+    /// Records what went wrong; false if the run should end.
+    fn note(&mut self, session: i64, trouble: Trouble) -> rusqlite::Result<bool> {
+        let why = scrub(&match &trouble {
+            Trouble::Claude(failure) => failure.to_string(),
+            Trouble::Folder(why) => why.clone(),
+            Trouble::Other(e) => e.to_string(),
+        });
+        log::write(self.data_dir, &format!("summary failed: {why}"));
+        match trouble {
+            Trouble::Claude(Failure::General(_)) => {
+                queue::pause(&mut self.store, &self.folder, session, &why)?;
+                return Ok(false);
+            }
+            Trouble::Claude(Failure::TimedOut(_)) => {
+                queue::failed(&mut self.store, session, &why)?;
+                return Ok(false);
+            }
+            Trouble::Folder(_) => queue::defer(&mut self.store, session, &why)?,
+            Trouble::Claude(Failure::Chat(_)) | Trouble::Other(_) => {
+                queue::failed(&mut self.store, session, &why)?;
+            }
+        }
         Ok(true)
     }
 
@@ -212,7 +179,7 @@ impl Run<'_> {
         })
     }
 
-    fn unwritten(&self, session: i64) -> Result<Option<Saved>, Box<dyn Error>> {
+    fn unwritten(&self, session: i64) -> Result<Option<Saved>, Trouble> {
         let found: Option<(i64, i64, String)> = self
             .store
             .conn()
@@ -226,12 +193,15 @@ impl Run<'_> {
         let Some((id, to, saved)) = found else {
             return Ok(None);
         };
-        let reply = reply::read(&serde_json::from_str(&saved)?).ok_or("saved reply is damaged")?;
+        let reply = serde_json::from_str(&saved)
+            .ok()
+            .and_then(|saved| reply::read(&saved))
+            .ok_or_else(|| Trouble::Other("saved reply is damaged".into()))?;
         Ok(Some(Saved { id, to, reply }))
     }
 
     /// Asks for a summary of what is new and saves it; `None` if there is too little.
-    fn ask(&mut self, session: i64, target: &Target) -> Result<Option<Saved>, Box<dyn Error>> {
+    fn ask(&mut self, session: i64, target: &Target) -> Result<Option<Saved>, Trouble> {
         let conn = self.store.conn();
         let (from, to): (i64, i64) = conn.query_row(
             "SELECT coalesce(summarised_to, 0),
@@ -240,7 +210,7 @@ impl Run<'_> {
             [session],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        if !worth(conn, session, from)? {
+        if !queue::worth(conn, session, from)? {
             self.store
                 .write(|tx| tx.execute("DELETE FROM jobs WHERE session_id = ?1", [session]))?;
             return Ok(None);
@@ -250,18 +220,23 @@ impl Run<'_> {
             input::existing_notes(&dir, shared.then_some(target.project.name.as_str()))
         });
         let text = input::build(conn, session, (from, to), &notes.unwrap_or_default())?;
-        let value = claude::ask(
+        let answer = claude::ask(
             &self.config,
             &self.data_dir.join("claude-run"),
             reply::SYSTEM,
             &reply::schema(),
             &text,
+        );
+        if matches!(answer, Ok(_) | Err(Failure::Chat(_))) {
+            queue::unpause(&mut self.store, &self.folder)?;
+        }
+        let value = answer.map_err(Trouble::Claude)?;
+        let at: String = self.store.conn().query_row(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
+            [],
+            |r| r.get(0),
         )?;
-        let at: String =
-            conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')", [], |r| {
-                r.get(0)
-            })?;
-        let reply = reply::check(&value, at)?;
+        let reply = reply::check(&value, at).map_err(|why| Trouble::Claude(Failure::Chat(why)))?;
         let id = self
             .store
             .write(|tx| save(tx, session, (from, to), &reply))?;
@@ -269,8 +244,8 @@ impl Run<'_> {
     }
 
     fn write_notes(&self, target: &Target, saved: &Saved) -> io::Result<()> {
-        // With no memory folder, the summary stays in the database.
-        let Some(dir) = &notes_dir(self.projects_dir, &target.project) else {
+        // With memory off, or no folder for the project, the summary stays in the database.
+        let Some(dir) = &notes_dir(self.projects_dir, &target.project)? else {
             return Ok(());
         };
         let reply = &saved.reply;
@@ -294,21 +269,6 @@ impl Run<'_> {
             &reply.summary,
             &key,
         )?;
-        Ok(())
-    }
-
-    fn failed(&mut self, session: i64, why: &str) -> rusqlite::Result<()> {
-        let why = scrub(why);
-        log::write(self.data_dir, &format!("summary failed: {why}"));
-        self.store.write(|tx| {
-            tx.execute(
-                "UPDATE jobs SET not_before = unixepoch()
-                     + CASE attempts WHEN 0 THEN ?3 WHEN 1 THEN ?4 WHEN 2 THEN ?5 ELSE ?6 END,
-                     attempts = attempts + 1, last_error = ?2
-                 WHERE session_id = ?1",
-                (session, &why, WAITS[0], WAITS[1], WAITS[2], WAITS[3]),
-            )
-        })?;
         Ok(())
     }
 }

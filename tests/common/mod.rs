@@ -7,7 +7,8 @@ use std::env::consts::EXE_SUFFIX;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, SystemTime};
 
 use rusqlite::Connection;
 use rusty_mem::capture::capture_session;
@@ -118,7 +119,8 @@ impl Home {
             let n = self.next.get();
             let mut line = line.clone();
             line["uuid"] = json!(format!("u{n}"));
-            let past = format!("2020-01-01T10:{:02}:{:02}Z", n / 60, n % 60);
+            // A day ago: idle, and not so old that it is left alone.
+            let past = self.time(&["-1 day", &format!("+{n} seconds")]);
             line["timestamp"] = json!(at.map_or(past, str::to_string));
             line["cwd"] = json!(self.work());
             writeln!(file, "{line}").unwrap();
@@ -143,6 +145,50 @@ impl Home {
             .unwrap();
     }
 
+    /// The time now, moved by SQLite's modifiers, as a transcript writes it.
+    pub fn time(&self, moved: &[&str]) -> String {
+        let moved: String = moved.iter().map(|by| format!(", '{by}'")).collect();
+        let sql = format!("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now'{moved})");
+        Connection::open_in_memory()
+            .unwrap()
+            .query_row(&sql, [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// Runs a hook as Claude Code would and returns what it printed.
+    pub fn hook(&self, event: &str, session: &str) -> String {
+        self.hook_with(event, session, &[])
+    }
+
+    pub fn hook_with(&self, event: &str, session: &str, envs: &[(&str, &str)]) -> String {
+        let input = json!({"session_id": session, "transcript_path": self.transcript(session),
+            "cwd": self.work()});
+        let mut child = self
+            .command(&["hook", event])
+            .envs(envs.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Dates a chat's transcript back, as if nothing had happened for an hour.
+    pub fn leave_alone(&self, session: &str) {
+        age(&self.transcript(session));
+    }
+
+    pub fn log(&self) -> String {
+        fs::read_to_string(self.data().join("rusty-mem.log")).unwrap_or_default()
+    }
+
     pub fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rusty-mem"));
         command
@@ -154,6 +200,7 @@ impl Home {
             .env_remove("FAKE_CLAUDE_REPLY")
             .env_remove("FAKE_CLAUDE_MODE")
             .env_remove("RUSTY_MEM_TEST_TIMEOUT_MS")
+            .env_remove("RUSTY_MEM_TEST_SUMMARISER")
             .env_remove("RUSTY_MEM_CHILD");
         command
     }
@@ -217,4 +264,11 @@ impl Home {
             .execute("UPDATE jobs SET not_before = 0", [])
             .unwrap();
     }
+}
+
+/// Sets a file's time of change to an hour or so ago.
+pub fn age(path: &Path) {
+    let file = fs::File::options().append(true).open(path).unwrap();
+    let then = SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+    file.set_modified(then).unwrap();
 }

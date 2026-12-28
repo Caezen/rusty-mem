@@ -2,6 +2,7 @@
 //! else of theirs: no tools, MCP servers, settings or saved session.
 
 use std::env;
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -13,11 +14,31 @@ use serde_json::Value;
 
 use crate::config::Config;
 use crate::paths::{create_private_dir, private_file};
+use crate::scrub::scrub;
 
 const TIME_LIMIT: Duration = Duration::from_secs(180);
 /// The most of a reply or of an error that is read.
 const MAX_REPLY: u64 = 4 * 1024 * 1024;
 const MAX_ERROR: usize = 500;
+
+/// Why there is no reply, and whose fault that looks to be.
+#[derive(Debug)]
+pub enum Failure {
+    /// Nothing would have been answered: `claude` is missing, signed out, at its limit or
+    /// broken.
+    General(String),
+    /// `claude` ran but gave no usable reply to this input.
+    Chat(String),
+    /// It was stopped for taking too long, which may be the input or the service.
+    TimedOut(String),
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let (Failure::General(why) | Failure::Chat(why) | Failure::TimedOut(why)) = self;
+        f.write_str(why)
+    }
+}
 
 /// The structured reply to `input`, or why there is none. `work_dir` holds the files of one
 /// call at a time. No argument may hold a line break, which a batch file cannot be given.
@@ -27,7 +48,7 @@ pub fn ask(
     system: &str,
     schema: &str,
     input: &str,
-) -> Result<Value, String> {
+) -> Result<Value, Failure> {
     let files = ["input.txt", "output.json", "errors.txt"].map(|name| work_dir.join(name));
     let outcome = call(cfg, work_dir, &files, [system, schema], input);
     for file in &files {
@@ -42,8 +63,8 @@ fn call(
     [stdin, stdout, stderr]: &[PathBuf; 3],
     [system, schema]: [&str; 2],
     input: &str,
-) -> Result<Value, String> {
-    let failed = |e: io::Error| format!("claude could not be run: {e}");
+) -> Result<Value, Failure> {
+    let failed = |e: io::Error| Failure::General(format!("claude could not be run: {e}"));
     // Empty, so that there is no project for Claude Code to read.
     let empty = work_dir.join("empty");
     let _ = fs::remove_dir_all(&empty);
@@ -60,7 +81,7 @@ fn call(
         .claude_path
         .clone()
         .or_else(on_path)
-        .ok_or("claude was not found on the PATH")?;
+        .ok_or_else(|| Failure::General("claude was not found on the PATH".to_string()))?;
     let mut command = Command::new(program);
     command
         .args(["-p", "--model", cfg.model()])
@@ -85,28 +106,39 @@ fn call(
         .stderr(Stdio::from(write(stderr).map_err(failed)?));
     alone(&mut command);
     let child = command.spawn().map_err(failed)?;
-    let status = wait(child, time_limit()).map_err(failed)?;
+    // Held until the run is over: closing it stops whatever is left of the run.
+    let tree = Tree::of(&child);
+    let status = wait(child, tree, time_limit()).map_err(failed)?;
     let Some(status) = status else {
-        return Err("claude took too long and was stopped".to_string());
+        let why = "claude took too long and was stopped";
+        return Err(Failure::TimedOut(why.to_string()));
     };
     read(status, &text(stdout), &text(stderr))
 }
 
+/// The start of what an error said, scrubbed first: a secret cut in half would pass.
+fn short(text: &str) -> String {
+    scrub(text.trim()).chars().take(MAX_ERROR).collect()
+}
+
 /// What a finished run said.
-fn read(status: ExitStatus, output: &str, errors: &str) -> Result<Value, String> {
-    let short = |text: &str| text.trim().chars().take(MAX_ERROR).collect::<String>();
+fn read(status: ExitStatus, output: &str, errors: &str) -> Result<Value, Failure> {
     let reply: Value = serde_json::from_str(output).unwrap_or_default();
+    // Claude Code gave up getting this input's reply to keep to the schema.
+    if reply["subtype"] == "error_max_structured_output_retries" {
+        let why = "claude could not reply in the form asked for";
+        return Err(Failure::Chat(why.to_string()));
+    }
     if reply["is_error"] == true {
-        return Err(format!(
-            "claude: {}",
-            short(reply["result"].as_str().unwrap_or("it reported an error"))
-        ));
+        let why = short(reply["result"].as_str().unwrap_or("it reported an error"));
+        return Err(Failure::General(format!("claude: {why}")));
     }
     if !status.success() {
-        return Err(format!("claude failed ({status}): {}", short(errors)));
+        let why = format!("claude failed ({status}): {}", short(errors));
+        return Err(Failure::General(why));
     }
     match &reply["structured_output"] {
-        Value::Null => Err("claude gave no structured reply".to_string()),
+        Value::Null => Err(Failure::Chat("claude gave no structured reply".to_string())),
         found => Ok(found.clone()),
     }
 }
@@ -142,14 +174,16 @@ fn time_limit() -> Duration {
 }
 
 /// `None` if it had to be stopped.
-fn wait(mut child: Child, limit: Duration) -> io::Result<Option<ExitStatus>> {
+fn wait(mut child: Child, tree: Tree, limit: Duration) -> io::Result<Option<ExitStatus>> {
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(Some(status));
         }
         if start.elapsed() >= limit {
-            stop(&mut child);
+            // A batch file or a launcher has children of its own, stopped with it.
+            drop(tree);
+            let _ = child.kill();
             child.wait()?;
             return Ok(None);
         }
@@ -157,49 +191,138 @@ fn wait(mut child: Child, limit: Duration) -> io::Result<Option<ExitStatus>> {
     }
 }
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 /// The summariser has no console, so without this Windows would open one for `claude`.
 #[cfg(windows)]
 fn alone(command: &mut Command) {
     use std::os::windows::process::CommandExt;
 
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
-/// A batch file or a launcher has children of its own, which must be stopped with it.
+/// A child and all it starts, in a job object that Windows empties when its last handle is
+/// closed: on dropping this, or when this process ends in any way.
 #[cfg(windows)]
-fn stop(child: &mut Child) {
-    use std::os::windows::process::CommandExt;
-
-    let system = env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    let _ = Command::new(Path::new(&system).join("System32\\taskkill.exe"))
-        .args(["/T", "/F", "/PID", &child.id().to_string()])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let _ = child.kill();
+struct Tree {
+    _job: Option<std::os::windows::io::OwnedHandle>,
 }
 
-/// Its own process group, so that it can be stopped with its children.
+#[cfg(windows)]
+impl Tree {
+    /// Without a job, only the child itself can be stopped.
+    fn of(child: &Child) -> Tree {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+
+        // `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`, of which only the flags are set.
+        #[repr(C)]
+        #[derive(Default)]
+        struct Limits {
+            process_time: i64,
+            job_time: i64,
+            flags: u32,
+            working_set: [usize; 2],
+            active_processes: u32,
+            affinity: usize,
+            priority: u32,
+            scheduling: u32,
+            io: [u64; 6],
+            memory: [usize; 4],
+        }
+        const EXTENDED_LIMITS: i32 = 9;
+        const KILL_ON_JOB_CLOSE: u32 = 0x2000;
+        unsafe extern "system" {
+            fn CreateJobObjectW(attributes: *const u8, name: *const u16) -> RawHandle;
+            fn SetInformationJobObject(
+                job: RawHandle,
+                class: i32,
+                info: *const Limits,
+                length: u32,
+            ) -> i32;
+            fn AssignProcessToJobObject(job: RawHandle, process: RawHandle) -> i32;
+        }
+        let limits = Limits {
+            flags: KILL_ON_JOB_CLOSE,
+            ..Limits::default()
+        };
+        // SAFETY: the new handle is checked and then owned; `Limits` has the layout and
+        // size Windows expects of this class; the child's handle is open while it is.
+        let job = unsafe {
+            let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            (!raw.is_null())
+                .then(|| OwnedHandle::from_raw_handle(raw))
+                .filter(|job| {
+                    let size = size_of::<Limits>() as u32;
+                    let job = job.as_raw_handle();
+                    SetInformationJobObject(job, EXTENDED_LIMITS, &limits, size) != 0
+                        && AssignProcessToJobObject(job, child.as_raw_handle()) != 0
+                })
+        };
+        Tree { _job: job }
+    }
+}
+
+/// Its own process group, so that it can be stopped with its children. On Linux it is also
+/// stopped if this process is.
 #[cfg(unix)]
 fn alone(command: &mut Command) {
     use std::os::unix::process::CommandExt;
 
     command.process_group(0);
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            fn prctl(option: i32, ...) -> i32;
+        }
+        const PR_SET_PDEATHSIG: i32 = 1;
+        const SIGKILL: std::ffi::c_ulong = 9;
+        // SAFETY: `prctl` is a plain system call, safe to make between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                prctl(PR_SET_PDEATHSIG, SIGKILL);
+                Ok(())
+            });
+        }
+    }
+}
+
+/// The child's process group, killed on dropping this.
+#[cfg(unix)]
+struct Tree {
+    group: i32,
 }
 
 #[cfg(unix)]
-fn stop(child: &mut Child) {
-    unsafe extern "C" {
-        fn kill(pid: i32, signal: i32) -> i32;
+impl Tree {
+    fn of(child: &Child) -> Tree {
+        Tree {
+            group: child.id() as i32,
+        }
     }
-    const SIGKILL: i32 = 9;
-    // SAFETY: a negative ID names the process group made for this child, which is not
-    // reused while the child has yet to be waited for.
-    unsafe { kill(-(child.id() as i32), SIGKILL) };
-    let _ = child.kill();
+}
+
+#[cfg(unix)]
+impl Drop for Tree {
+    fn drop(&mut self) {
+        unsafe extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        const SIGKILL: i32 = 9;
+        // SAFETY: a negative ID names the process group made for this child. A group that
+        // has emptied is not found; its ID is not given out again this soon.
+        unsafe { kill(-self.group, SIGKILL) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_are_scrubbed_before_they_are_cut() {
+        // Put together here so that nothing that looks like a key is in the source.
+        let key = format!("sk-{}", "a1B2c3D4e5".repeat(3));
+        let cut = short(&format!("{} {key}", "x".repeat(MAX_ERROR - 8)));
+        assert!(!cut.contains("a1B2"), "{cut}");
+        assert!(cut.chars().count() <= MAX_ERROR);
+    }
 }

@@ -231,7 +231,7 @@ fn linked_folder_is_followed() {
     fs::create_dir(&shared).unwrap();
     let link = projects.join("demo/memory");
     link_dir(&shared, &link);
-    let dir = notes_dir(&projects, &found).unwrap();
+    let dir = notes_dir(&projects, &found).unwrap().unwrap();
     write_note(&dir, "demo", &note(NoteKind::Lesson, "x"), AT, "a1b2").unwrap();
     assert_eq!(names(&shared), ["lesson-x-a1b2.md"]);
     assert_eq!(
@@ -246,7 +246,7 @@ fn custom_memory_directory_is_used() {
     let custom = home.path().join("elsewhere/notes");
     let settings = serde_json::json!({ "autoMemoryDirectory": custom }).to_string();
     let (projects, found) = project(home.path(), &settings);
-    assert_eq!(notes_dir(&projects, &found), Some(custom.clone()));
+    assert_eq!(notes_dir(&projects, &found).unwrap(), Some(custom.clone()));
     assert!(custom.is_dir());
     assert!(!projects.join("demo/memory").exists());
 }
@@ -255,16 +255,35 @@ fn custom_memory_directory_is_used() {
 fn disabled_memory_gives_none() {
     let home = tempfile::tempdir().unwrap();
     let (projects, found) = project(home.path(), "{\"autoMemoryEnabled\": false}");
-    assert_eq!(notes_dir(&projects, &found), None);
-    let (projects, mut found) = project(home.path(), "{");
-    assert_eq!(notes_dir(&projects, &found), None);
-    let (projects, _) = project(home.path(), "{}");
+    assert_eq!(notes_dir(&projects, &found).unwrap(), None);
+    let (projects, mut found) = project(home.path(), "{}");
     found.key = norm(&projects.join("never-opened/memory"));
-    assert_eq!(notes_dir(&projects, &found), None);
+    assert_eq!(notes_dir(&projects, &found).unwrap(), None);
     found.key = "name:demo".to_string();
-    assert_eq!(notes_dir(&projects, &found), None);
+    assert_eq!(notes_dir(&projects, &found).unwrap(), None);
     found.key = norm(&projects.join("demo/memory"));
-    assert!(notes_dir(&projects, &found).unwrap().is_dir());
+    assert!(notes_dir(&projects, &found).unwrap().unwrap().is_dir());
+}
+
+#[test]
+fn a_folder_that_cannot_be_known_or_made_is_an_error() {
+    let home = tempfile::tempdir().unwrap();
+    // Unreadable settings could name any folder.
+    let (projects, found) = project(home.path(), "{");
+    assert!(notes_dir(&projects, &found).is_err());
+    // A file is where the folder should be.
+    let (projects, found) = project(home.path(), "{}");
+    fs::write(projects.join("demo/memory"), "").unwrap();
+    assert!(notes_dir(&projects, &found).is_err());
+    let blocked = home.path().join("blocked");
+    fs::write(&blocked, "").unwrap();
+    let settings = serde_json::json!({ "autoMemoryDirectory": blocked.join("notes") });
+    let (projects, found) = project(home.path(), &settings.to_string());
+    assert!(notes_dir(&projects, &found).is_err());
+    // A linked folder that is not there at present, on a drive not plugged in.
+    let (projects, mut found) = project(home.path(), "{}");
+    found.key = norm(&home.path().join("away/shared"));
+    assert!(notes_dir(&projects, &found).is_err());
 }
 
 #[test]
@@ -288,4 +307,35 @@ fn description_with_quotes_and_colons_round_trips() {
     new.description = "é".repeat(400);
     let path = write_note(dir.path(), "demo", &new, AT, "eeee").unwrap();
     assert_eq!(parse("x", &text(&path)).description.chars().count(), 300);
+}
+
+#[test]
+fn appending_keeps_the_line_endings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = chat(dir.path(), "s1:1", "one");
+    // As git may check it out on Windows.
+    fs::write(&path, text(&path).replace('\n', "\r\n")).unwrap();
+    chat(dir.path(), "s1:2", "two");
+    chat(dir.path(), "s1:2", "two");
+    let written = text(&path);
+    assert_eq!(written.matches("- two\r\n").count(), 1, "{written}");
+    assert_eq!(
+        written.matches('\n').count(),
+        written.matches("\r\n").count()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn appending_keeps_the_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = chat(dir.path(), "s1:1", "one");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    chat(dir.path(), "s1:2", "two");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
 }

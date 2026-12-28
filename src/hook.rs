@@ -3,15 +3,15 @@
 use std::env;
 use std::error::Error;
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use crate::capture::{baseline, capture_session};
-use crate::config::{self, Config, NO_MODEL};
+use crate::config::{self, Config};
 use crate::project::{identify, memory_dir};
 use crate::store::{Store, find_session, project_id, project_ref};
-use crate::{context, detach, notes, summary};
+use crate::{context, detach, log, notes, scrub, summary};
 
 /// All four capture what is new.
 const EVENTS: [&str; 4] = ["SessionStart", "Stop", "PreCompact", "SessionEnd"];
@@ -45,7 +45,7 @@ pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, 
         return Ok(None);
     }
     let config = config::load_for(data_dir, Some(projects));
-    let summaries = config.model() != NO_MODEL;
+    let summaries = summary::allowed(&mut store, data_dir, &config)?;
     if event != "SessionStart" {
         let queued = summaries
             && store.write(|tx| -> rusqlite::Result<bool> {
@@ -60,12 +60,13 @@ pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, 
         }
         return Ok(None);
     }
-    let due = summaries && summary::wanted(store.conn())?;
+    let due = summaries && summary::wanted(store.conn(), projects)?;
     let text = start_context(&mut store, &config, projects, (session_id, transcript, cwd));
     // Started last, so that it does not make this hook wait for the database, and whatever
     // became of the context.
-    if due {
-        summarise(projects)?;
+    if due && let Err(e) = summarise(projects) {
+        let problem = format!("SessionStart: the summariser was not started: {e}");
+        log::write(data_dir, &scrub::scrub(&problem));
     }
     text
 }
@@ -107,5 +108,13 @@ fn summarise(projects: &Path) -> std::io::Result<()> {
         OsStr::new("--projects"),
         projects.as_os_str(),
     ];
-    detach::spawn(&env::current_exe()?, &args)
+    // Tests name another program; a released one does not read the variable.
+    let other = cfg!(debug_assertions)
+        .then(|| env::var_os("RUSTY_MEM_TEST_SUMMARISER"))
+        .flatten();
+    let program = match other {
+        Some(program) => PathBuf::from(program),
+        None => env::current_exe()?,
+    };
+    detach::spawn(&program, &args)
 }

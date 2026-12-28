@@ -27,6 +27,10 @@ pub struct Config {
     pub problems: Vec<String>,
     /// A settings file could not be understood, so the folders it names are not known.
     pub unread: bool,
+    /// That file was `config.json`, so what was asked of Rusty-Mem is not known.
+    pub config_unread: bool,
+    /// That file was Claude Code's `settings.json`.
+    pub settings_unread: bool,
 }
 
 /// Turns summaries off when given as the model.
@@ -48,7 +52,9 @@ pub fn load_for(data_dir: &Path, projects_dir: Option<&Path>) -> Config {
 fn load_from(data_dir: &Path, claude_dir: Option<&Path>, home: Option<&Path>) -> Config {
     let mut config = Config::default();
     let file = data_dir.join("config.json");
-    if let Some(value) = config.read(&file) {
+    let value = config.read(&file);
+    config.config_unread = config.unread;
+    if let Some(value) = value {
         match &value["extra_note_folders"] {
             Value::Null => {}
             Value::Array(folders) if folders.iter().all(Value::is_string) => {
@@ -87,7 +93,11 @@ impl Config {
 
     fn claude_settings(&mut self, claude_dir: &Path, home: Option<&Path>) {
         let file = claude_dir.join("settings.json");
-        if let Some(value) = self.read(&file) {
+        let unread = std::mem::replace(&mut self.unread, false);
+        let value = self.read(&file);
+        self.settings_unread = self.unread;
+        self.unread |= unread;
+        if let Some(value) = value {
             if let Some(folder) = value["autoMemoryDirectory"].as_str() {
                 self.auto_memory = self.folder(&file, folder, home);
             }
@@ -173,6 +183,10 @@ mod tests {
             let config = read(dir.path(), None, None);
             assert!(config.extra_note_folders.is_empty(), "{bad:?}");
             assert!(config.unread, "{bad:?}");
+            // A setting of the wrong kind is not a file that cannot be read.
+            let listed = bad.starts_with(b"{\"extra");
+            assert_eq!(config.config_unread, !listed, "{bad:?}");
+            assert!(!config.settings_unread, "{bad:?}");
             assert_eq!(config.problems.len(), 1, "{bad:?}");
             assert!(config.problems[0].contains("config.json"), "{bad:?}");
         }
@@ -235,5 +249,6 @@ mod tests {
         assert!(relative.auto_memory.is_none() && relative.problems.len() == 1);
         let broken = auto("{".into());
         assert!(broken.unread && broken.problems[0].contains("settings.json"));
+        assert!(broken.settings_unread && !broken.config_unread);
     }
 }

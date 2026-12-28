@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use rusqlite::{OptionalExtension, Transaction};
 
-use crate::project::{identify, norm};
+use crate::project::{folder_key, identify, norm};
 use crate::store::{Store, find_session, insert, project_id, session_row};
 use crate::transcript::parse_line;
 use serde_json::Value;
@@ -21,15 +21,17 @@ const BATCH: u64 = 4 * 1024 * 1024;
 /// How far below the projects folder transcripts are looked for.
 const DEPTH: usize = 6;
 
-/// Marks every existing transcript as already seen. Only the first call does anything.
+/// Marks every existing transcript as already seen. Only the first call for a projects
+/// folder does anything.
 pub fn baseline(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()> {
-    if store.write(baselined)? {
+    let key = format!("baseline:{}", folder_key(projects_dir));
+    if store.write(|tx| baselined(tx, &key))? {
         return Ok(());
     }
     // Walked before taking the lock, so that other hooks are not kept waiting.
     let files = transcripts(projects_dir, DEPTH);
     store.write(|tx| -> rusqlite::Result<()> {
-        if baselined(tx)? {
+        if baselined(tx, &key)? {
             return Ok(());
         }
         let mut save = tx.prepare("INSERT OR IGNORE INTO sources(path, offset) VALUES (?1, ?2)")?;
@@ -38,16 +40,13 @@ pub fn baseline(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()> 
                 save.execute((norm(file), meta.len() as i64))?;
             }
         }
-        tx.execute(
-            "INSERT INTO meta(key, value) VALUES ('baseline', 'done')",
-            [],
-        )?;
+        tx.execute("INSERT INTO meta(key, value) VALUES (?1, 'done')", [&key])?;
         Ok(())
     })
 }
 
-fn baselined(tx: &Transaction) -> rusqlite::Result<bool> {
-    tx.query_row("SELECT 1 FROM meta WHERE key = 'baseline'", [], |_| Ok(()))
+fn baselined(tx: &Transaction, key: &str) -> rusqlite::Result<bool> {
+    tx.query_row("SELECT 1 FROM meta WHERE key = ?1", [key], |_| Ok(()))
         .optional()
         .map(|found| found.is_some())
 }
@@ -129,12 +128,23 @@ impl Chat<'_> {
     /// The chat's row. A chat keeps the project it was first given; a new one belongs to
     /// the folder it started in.
     fn session(&self, tx: &Transaction) -> rusqlite::Result<i64> {
-        if let Some(id) = find_session(tx, self.session_id)? {
-            return Ok(id);
+        let id = match find_session(tx, self.session_id)? {
+            Some(id) => id,
+            None => {
+                let start = first_cwd(self.transcript, BATCH);
+                let start = start.unwrap_or_else(|| self.cwd.to_path_buf());
+                let project = project_id(tx, &identify(self.transcript, &start))?;
+                session_row(tx, self.session_id, project, &start.to_string_lossy())?
+            }
+        };
+        // Which Claude Code profile the chat is in: `<projects>/<project>/<id>.jsonl`.
+        if let Some(projects) = self.transcript.parent().and_then(Path::parent) {
+            tx.execute(
+                "UPDATE sessions SET projects = ?2 WHERE id = ?1 AND projects IS NOT ?2",
+                (id, folder_key(projects)),
+            )?;
         }
-        let start = first_cwd(self.transcript, BATCH).unwrap_or_else(|| self.cwd.to_path_buf());
-        let project = project_id(tx, &identify(self.transcript, &start))?;
-        session_row(tx, self.session_id, project, &start.to_string_lossy())
+        Ok(id)
     }
 }
 

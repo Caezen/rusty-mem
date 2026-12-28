@@ -58,6 +58,8 @@ fn arguments_and_environment_are_right() {
         ("CLAUDECODE", "1"),
         ("CLAUDE_CODE_ENTRYPOINT", "cli"),
         ("CLAUDE_CODE_SESSION_ID", "abc"),
+        // Some people's login: it is left as it is.
+        ("ANTHROPIC_API_KEY", "test-value"),
     ];
     assert_eq!(home.summarise(&inherited), 1);
     let call = &home.calls()[0];
@@ -90,6 +92,7 @@ fn arguments_and_environment_are_right() {
     assert_eq!(schema["properties"]["notes"]["maxItems"], 3);
     assert_eq!(args.len(), 15);
     assert_eq!(call["child"], "1");
+    assert_eq!(call["key_passed_on"], true);
     assert_eq!(call["inherited"], json!([]));
     assert_eq!(call["files_in_cwd"], 0);
     let cwd = fs::canonicalize(call["cwd"].as_str().unwrap()).unwrap();
@@ -181,14 +184,10 @@ fn secrets_are_not_sent_or_written() {
 
 #[test]
 fn bad_replies_are_retried_later() {
-    for mode in ["badjson", "schema", "error", "exit1", "missing"] {
+    for mode in ["badjson", "schema", "structure"] {
         let home = Home::new();
-        if mode == "missing" {
-            home.config(json!({"claude_path": home.dir.path().join("no-such-claude")}));
-        }
         home.chat("s1", &chat_lines());
-        let envs = [("FAKE_CLAUDE_MODE", mode)];
-        assert_eq!(home.summarise(&envs), 0, "{mode}");
+        assert_eq!(home.summarise(&[("FAKE_CLAUDE_MODE", mode)]), 0, "{mode}");
         assert!(home.notes().is_empty(), "{mode}");
         assert_eq!(home.number("SELECT count(*) FROM summaries"), 0, "{mode}");
         assert_eq!(home.number("SELECT attempts FROM jobs"), 1, "{mode}");
@@ -198,8 +197,7 @@ fn bad_replies_are_retried_later() {
             home.number("SELECT count(*) FROM jobs WHERE length(last_error) > 0"),
             1
         );
-        let log = fs::read_to_string(home.data().join("rusty-mem.log")).unwrap();
-        assert!(log.contains("summary"), "{mode}: {log}");
+        assert!(home.log().contains("summary"), "{mode}: {}", home.log());
     }
 }
 
@@ -207,7 +205,7 @@ fn bad_replies_are_retried_later() {
 fn retries_stop_until_the_chat_moves_on() {
     let home = Home::new();
     home.chat("s1", &chat_lines());
-    let envs = [("FAKE_CLAUDE_MODE", "exit1")];
+    let envs = [("FAKE_CLAUDE_MODE", "schema")];
     for (attempt, wait) in [(1, 600), (2, 3600), (3, 21600), (4, 86400), (5, 86400)] {
         home.make_due();
         home.summarise(&envs);

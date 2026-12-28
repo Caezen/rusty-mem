@@ -1,10 +1,8 @@
 //! The hooks: what a new chat is told, and when a summary is started.
 
 use std::fs::{self, File};
-use std::io::Write;
-use std::process::Stdio;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use rusty_mem::note_writer::{NewNote, NoteKind, append_chat, write_note};
 use serde_json::{Value, json};
@@ -12,29 +10,9 @@ use serde_json::{Value, json};
 mod common;
 use common::*;
 
-/// Runs a hook as Claude Code would and returns what it printed.
-fn hook(home: &Home, event: &str, session: &str) -> String {
-    let input = json!({"session_id": session, "transcript_path": home.transcript(session),
-        "cwd": home.work()});
-    let mut child = home
-        .command(&["hook", event])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(input.to_string().as_bytes()).unwrap();
-    drop(stdin);
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert!(output.stderr.is_empty(), "{output:?}");
-    String::from_utf8(output.stdout).unwrap()
-}
-
 /// What a new chat is given.
 fn context(home: &Home) -> String {
-    let printed = hook(home, "SessionStart", "new");
+    let printed = home.hook("SessionStart", "new");
     if printed.is_empty() {
         return printed;
     }
@@ -246,9 +224,9 @@ fn parked_and_done_todos_are_left_out() {
 #[test]
 fn empty_project_prints_nothing() {
     let home = quiet();
-    assert_eq!(hook(&home, "SessionStart", "new"), "");
+    assert_eq!(home.hook("SessionStart", "new"), "");
     todo(&home, "- [x] done\n");
-    assert_eq!(hook(&home, "SessionStart", "new"), "");
+    assert_eq!(home.hook("SessionStart", "new"), "");
     assert!(!home.data().join("rusty-mem.log").exists());
 }
 
@@ -320,23 +298,13 @@ fn idle(home: &Home) -> bool {
     File::create(home.data().join("summarise.lock")).is_ok_and(|lock| lock.try_lock().is_ok())
 }
 
-/// Dates a chat's transcript back, as if nothing had happened for an hour.
-fn leave_alone(home: &Home, session: &str) {
-    let file = File::options()
-        .append(true)
-        .open(home.transcript(session))
-        .unwrap();
-    let hour_ago = SystemTime::now() - Duration::from_secs(60 * 60);
-    file.set_modified(hour_ago).unwrap();
-}
-
 #[test]
 fn other_hooks_still_print_nothing() {
     let home = quiet();
     note(&home, "aaaa", NoteKind::Decision, "Something to say", None);
     home.write("new", None, &chat_lines());
     for event in ["Stop", "PreCompact", "SessionEnd"] {
-        assert_eq!(hook(&home, event, "new"), "", "{event}");
+        assert_eq!(home.hook(event, "new"), "", "{event}");
     }
     // Turned off, nothing is queued.
     assert_eq!(home.number("SELECT count(*) FROM jobs"), 0);
@@ -347,9 +315,9 @@ fn session_end_starts_a_detached_summary() {
     for event in ["SessionEnd", "PreCompact"] {
         let home = Home::new();
         // The first hook marks what is already there as seen.
-        hook(&home, "Stop", "s1");
+        home.hook("Stop", "s1");
         home.write("s1", None, &chat_lines());
-        assert_eq!(hook(&home, event, "s1"), "", "{event}");
+        assert_eq!(home.hook(event, "s1"), "", "{event}");
         wait_for_summary(&home, 1);
         assert_eq!(home.calls().len(), 1);
         assert_eq!(home.notes().len(), 1);
@@ -359,11 +327,11 @@ fn session_end_starts_a_detached_summary() {
 #[test]
 fn killed_chat_is_summarised_later_once() {
     let home = Home::new();
-    hook(&home, "Stop", "first");
+    home.hook("Stop", "first");
     // No hook ran again for this one: its terminal was closed.
     home.write("lost", None, &chat_lines());
-    leave_alone(&home, "lost");
-    hook(&home, "SessionStart", "next");
+    home.leave_alone("lost");
+    home.hook("SessionStart", "next");
     wait_for_summary(&home, 1);
     assert!(home.input(0).contains("User: Add a CSV export"));
     assert_eq!(home.summarise(&[]), 0);
@@ -375,7 +343,7 @@ fn killed_chat_is_summarised_later_once() {
 #[test]
 fn open_chat_is_not_summarised_until_idle() {
     let home = Home::new();
-    hook(&home, "Stop", "first");
+    home.hook("Stop", "first");
     let now: String = home
         .database()
         .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')", [], |r| {
@@ -387,12 +355,15 @@ fn open_chat_is_not_summarised_until_idle() {
     assert_eq!(home.summarise(&[]), 0);
     assert_eq!(home.number("SELECT count(*) FROM records"), 0);
     // Read, but its last activity is recent.
-    hook(&home, "Stop", "open");
-    leave_alone(&home, "open");
+    home.hook("Stop", "open");
+    home.leave_alone("open");
     assert_eq!(home.summarise(&[]), 0);
     assert!(home.calls().is_empty());
     home.database()
-        .execute("UPDATE sessions SET last_at = '2020-01-01T00:00:00Z'", [])
+        .execute(
+            "UPDATE sessions SET last_at = ?1",
+            [home.time(&["-1 hour"])],
+        )
         .unwrap();
     assert_eq!(home.summarise(&[]), 1);
     assert_eq!(home.summarise(&[]), 0);
@@ -402,8 +373,8 @@ fn open_chat_is_not_summarised_until_idle() {
 #[test]
 fn session_start_starts_a_summary_only_when_there_is_cause() {
     let home = Home::new();
-    let swept = "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'swept'";
-    hook(&home, "SessionStart", "a");
+    let swept = "SELECT CAST(value AS INTEGER) FROM meta WHERE key LIKE 'swept:%'";
+    home.hook("SessionStart", "a");
     let start = Instant::now();
     while home
         .database()
@@ -416,10 +387,13 @@ fn session_start_starts_a_summary_only_when_there_is_cause() {
     }
     // Swept a moment ago and nothing due: no new run.
     home.database()
-        .execute("UPDATE meta SET value = value - 60 WHERE key = 'swept'", [])
+        .execute(
+            "UPDATE meta SET value = value - 60 WHERE key LIKE 'swept:%'",
+            [],
+        )
         .unwrap();
     let before = home.number(swept);
-    hook(&home, "SessionStart", "b");
+    home.hook("SessionStart", "b");
     thread::sleep(Duration::from_secs(2));
     assert_eq!(home.number(swept), before);
 }
@@ -429,7 +403,7 @@ fn looking_creates_no_memory_folder() {
     let home = Home::new();
     home.chat("small", &[prompt("hello")]);
     assert_eq!(home.good(), 0);
-    hook(&home, "SessionStart", "new");
+    home.hook("SessionStart", "new");
     // Someone may yet link a synced folder here.
     assert!(!home.memory().exists());
 }
@@ -458,4 +432,21 @@ fn a_chat_start_forgets_deleted_notes_and_keeps_other_folders_indexed() {
     );
     let left = "SELECT count(*) FROM notes WHERE name = 'tides'";
     assert_eq!(home.number(left), 1);
+}
+
+#[test]
+fn a_summariser_that_cannot_start_does_not_lose_the_context() {
+    let home = Home::new();
+    fs::create_dir_all(home.memory()).unwrap();
+    note(&home, "aaaa", NoteKind::Decision, "Use semicolons", None);
+    let missing = home
+        .dir
+        .path()
+        .join("no-such-program")
+        .display()
+        .to_string();
+    let envs = [("RUSTY_MEM_TEST_SUMMARISER", missing.as_str())];
+    let printed = home.hook_with("SessionStart", "new", &envs);
+    assert!(printed.contains("Use semicolons"), "{printed}");
+    assert!(home.log().contains("summariser"), "{}", home.log());
 }

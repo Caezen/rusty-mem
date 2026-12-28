@@ -67,6 +67,8 @@ CREATE TABLE summaries(
     to_record INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, at TEXT NOT NULL,
     reply TEXT NOT NULL, written INTEGER NOT NULL DEFAULT 0);
 ALTER TABLE sessions ADD COLUMN summarised_to INTEGER;
+-- The projects folder the chat's transcript is in.
+ALTER TABLE sessions ADD COLUMN projects TEXT;
 PRAGMA user_version = 3;
 ";
 

@@ -2,6 +2,7 @@
 //! memory folder, so subfolders and worktrees of one git repo count as one. Git is not run.
 
 use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::config;
@@ -98,49 +99,79 @@ pub fn identify_in(projects_dir: &Path, cwd: &Path) -> ProjectRef {
     identify(&own.join("session.jsonl"), cwd)
 }
 
+/// The form in which a projects folder is remembered, links resolved.
+pub fn folder_key(dir: &Path) -> String {
+    norm(&fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()))
+}
+
 /// Whether `dir` is the memory folder of the project with this key, rather than one that
 /// several projects share.
 pub fn is_own_folder(dir: &Path, key: &str) -> bool {
-    let resolved = |path: &Path| norm(&fs::canonicalize(path).unwrap_or(path.to_path_buf()));
-    resolved(dir) == resolved(Path::new(key))
+    folder_key(dir) == folder_key(Path::new(key))
 }
 
-/// Where a project's notes are written; `None` if Claude Code keeps no memory for it.
-/// Links are followed, never replaced. The folder is made if need be, so ask only in order
-/// to write; `memory_dir` is for looking.
-pub fn notes_dir(projects_dir: &Path, p: &ProjectRef) -> Option<PathBuf> {
-    let (dir, custom) = place(projects_dir, p)?;
-    if !dir.is_dir() {
-        // A project's own folder is made only inside a project folder that there is.
-        let made = if custom {
-            fs::create_dir_all(&dir)
-        } else {
-            fs::create_dir(&dir)
-        };
-        made.ok()?;
+/// Where a project's notes are written; `None` if Claude Code keeps no memory for it, or
+/// has no folder for it. An error if that cannot be told, or the folder cannot be made: the
+/// notes should then wait. Links are followed, never replaced. The folder is made if need
+/// be, so ask only in order to write; `memory_dir` is for looking.
+pub fn notes_dir(projects_dir: &Path, p: &ProjectRef) -> io::Result<Option<PathBuf>> {
+    let Some((dir, custom)) = place(projects_dir, p)? else {
+        return Ok(None);
+    };
+    if dir.is_dir() {
+        return Ok(Some(dir));
     }
-    Some(dir)
+    if custom {
+        fs::create_dir_all(&dir)?;
+        return Ok(Some(dir));
+    }
+    // A project's own folder is made only inside a project folder that there is.
+    let parent = dir.parent().unwrap_or(Path::new(""));
+    match fs::metadata(parent) {
+        Ok(_) => fs::create_dir(&dir)?,
+        // No project folder. A memory folder linked from elsewhere may only be away.
+        Err(e) if e.kind() == io::ErrorKind::NotFound && is_inside(&dir, projects_dir) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    }
+    Ok(Some(dir))
+}
+
+fn is_inside(dir: &Path, projects_dir: &Path) -> bool {
+    let dir = norm(dir);
+    [norm(projects_dir), folder_key(projects_dir)]
+        .iter()
+        .any(|projects| dir.starts_with(&format!("{}/", projects.trim_end_matches('/'))))
 }
 
 /// The folder `notes_dir` names, if it is there already.
 pub fn memory_dir(projects_dir: &Path, p: &ProjectRef) -> Option<PathBuf> {
-    let (dir, _) = place(projects_dir, p)?;
+    let (dir, _) = place(projects_dir, p).ok()??;
     dir.is_dir().then_some(dir)
 }
 
 /// The folder a project's notes belong in, and whether it is one the settings name.
-fn place(projects_dir: &Path, p: &ProjectRef) -> Option<(PathBuf, bool)> {
-    let settings = config::claude_only(projects_dir.parent()?);
+fn place(projects_dir: &Path, p: &ProjectRef) -> io::Result<Option<(PathBuf, bool)>> {
+    let Some(claude_dir) = projects_dir.parent() else {
+        return Ok(None);
+    };
+    let settings = config::claude_only(claude_dir);
     // If the settings cannot be read, neither can where the notes belong.
-    if settings.unread || settings.auto_memory_off {
-        return None;
+    if settings.settings_unread {
+        return Err(io::Error::other(
+            "Claude Code's settings.json cannot be read",
+        ));
+    }
+    if settings.auto_memory_off {
+        return Ok(None);
     }
     if let Some(dir) = settings.auto_memory {
-        return Some((dir, true));
+        return Ok(Some((dir, true)));
     }
     let memory = PathBuf::from(&p.key);
     // A project known only by name has a key that is not a folder.
-    memory.is_absolute().then_some((memory, false))
+    Ok(memory.is_absolute().then_some((memory, false)))
 }
 
 /// The main git working folder above `cwd`, or `cwd` itself outside git.

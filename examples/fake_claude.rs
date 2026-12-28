@@ -30,6 +30,7 @@ fn main() -> ExitCode {
         "files_in_cwd": fs::read_dir(&cwd).unwrap().count(),
         "child": var("RUSTY_MEM_CHILD"),
         "inherited": inherited,
+        "key_passed_on": var("ANTHROPIC_API_KEY").is_some_and(|key| key == "test-value"),
         "input": input,
     });
     let mut file = OpenOptions::new()
@@ -56,6 +57,12 @@ fn main() -> ExitCode {
         Some("badjson") => println!("Sorry, I cannot do that."),
         Some("schema") => result(false, json!({"title": "x", "summary": "not a list"})),
         Some("error") => result(true, reply),
+        // Claude Code gave up getting the model to keep to the schema.
+        Some("structure") => println!(
+            "{}",
+            json!({"type": "result", "subtype": "error_max_structured_output_retries",
+                "is_error": true})
+        ),
         Some("hang") => {
             thread::sleep(Duration::from_secs(4));
             // Only reached if nobody stopped it.

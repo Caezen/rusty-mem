@@ -348,6 +348,7 @@ fn run_remember(data_dir: &Path, arguments: &Map<String, Value>) -> Result<Strin
         .map_err(|e| format!("the project folder is not known: {e}"))?;
     let project = identify_in(&projects, &cwd);
     let dir = notes_dir(&projects, &project)
+        .map_err(|e| format!("not saved: {e}"))?
         .ok_or("Not saved: there is no memory folder for this project.")?;
     let replaces = note
         .supersedes
