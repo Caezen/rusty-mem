@@ -1,0 +1,270 @@
+//! Works out which project a chat belongs to. A project is identified by its Claude Code
+//! memory folder, so subfolders and worktrees of one git repo count as one. Git is not run.
+
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct ProjectRef {
+    /// The memory folder, links resolved.
+    pub key: String,
+    pub name: String,
+    /// The main git working folder, or the chat's folder outside git.
+    pub root: PathBuf,
+    /// Whether `root` is really where this chat's folder came from. If not, the root says
+    /// nothing about the project and is not recorded.
+    pub own_root: bool,
+}
+
+/// How paths are compared and stored: `/` and lower case on Windows, unchanged elsewhere.
+pub fn norm(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if !cfg!(windows) {
+        return path.into_owned();
+    }
+    let path = match path.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(&path).to_string(),
+    };
+    path.replace('\\', "/").to_lowercase()
+}
+
+/// `transcript` is `<projects folder>/<project folder>/<session>.jsonl`.
+pub fn identify(transcript: &Path, cwd: &Path) -> ProjectRef {
+    let start = tidy(cwd);
+    let root = main_root(&start);
+    let parent = transcript.parent().unwrap_or(Path::new(""));
+    let projects = parent.parent().unwrap_or(Path::new(""));
+    let mut folder = projects.join(folder_name(&root));
+    // Claude Code shortens the names of long paths; the chat's own folder covers those.
+    let mut own_root = true;
+    let chat_folder = parent.file_name().unwrap_or_default().to_string_lossy();
+    if !folder.is_dir() {
+        folder = parent.to_path_buf();
+        own_root = is_named_for(&chat_folder, &root) || is_named_for(&chat_folder, &start);
+    }
+    let memory = folder.join("memory");
+    let memory = fs::canonicalize(&memory).unwrap_or(memory);
+    let name = if own_root {
+        let name = root.file_name().unwrap_or(root.as_os_str());
+        name.to_string_lossy().into_owned()
+    } else {
+        chat_folder.into_owned()
+    };
+    ProjectRef {
+        key: norm(&memory),
+        name,
+        root,
+        own_root,
+    }
+}
+
+/// Claude Code cuts a longer folder name to this length and adds a hash.
+const LONGEST_NAME: usize = 200;
+
+/// True if `folder` is what Claude Code would call the folder of a chat started in `path`.
+fn is_named_for(folder: &str, path: &Path) -> bool {
+    let full = folder_name(path);
+    let same = |a: &str, b: &str| {
+        if cfg!(windows) {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    same(folder, &full)
+        || full.len() > LONGEST_NAME
+            && folder
+                .get(..LONGEST_NAME)
+                .is_some_and(|start| same(start, &full[..LONGEST_NAME]))
+}
+
+/// The name Claude Code gives a project's folder under `~/.claude/projects`.
+pub(crate) fn folder_name(root: &Path) -> String {
+    root.to_string_lossy()
+        .encode_utf16()
+        .map(|unit| match char::from_u32(unit.into()) {
+            Some(c) if c.is_ascii_alphanumeric() => c,
+            _ => '-',
+        })
+        .collect()
+}
+
+/// The main git working folder above `cwd`, or `cwd` itself outside git.
+fn main_root(cwd: &Path) -> PathBuf {
+    for dir in cwd.ancestors() {
+        let dot_git = dir.join(".git");
+        if dot_git.is_dir() {
+            return dir.to_path_buf();
+        }
+        if dot_git.is_file() {
+            return worktree_owner(dir, &dot_git).unwrap_or_else(|| dir.to_path_buf());
+        }
+    }
+    cwd.to_path_buf()
+}
+
+/// Follows a `.git` file to the repo a worktree belongs to. `None` for submodules.
+fn worktree_owner(dir: &Path, dot_git: &Path) -> Option<PathBuf> {
+    let pointer = fs::read_to_string(dot_git).ok()?;
+    let git_dir = dir.join(pointer.trim().strip_prefix("gitdir:")?.trim());
+    let common = fs::read_to_string(git_dir.join("commondir")).ok()?;
+    let common = tidy(&git_dir.join(common.trim()));
+    if common.file_name()? == ".git" {
+        common.parent().map(Path::to_path_buf)
+    } else {
+        Some(common)
+    }
+}
+
+/// Resolves `.` and `..` by name and uses the platform's separators. Links are left alone,
+/// so the result still matches the way Claude Code wrote the path.
+fn tidy(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::fs;
+
+    /// A temporary home with a repo and a projects folder.
+    struct Home {
+        dir: tempfile::TempDir,
+    }
+
+    impl Home {
+        fn new() -> Home {
+            Home {
+                dir: tempfile::tempdir().unwrap(),
+            }
+        }
+
+        fn path(&self, rel: &str) -> PathBuf {
+            let path = self.dir.path().join(rel);
+            fs::create_dir_all(&path).unwrap();
+            path.components().collect()
+        }
+
+        fn project_folder(&self, root: &Path) -> PathBuf {
+            self.path(&format!("projects/{}", folder_name(root)))
+        }
+
+        /// The transcript of a chat started in `cwd`.
+        fn transcript(&self, cwd: &Path) -> PathBuf {
+            self.project_folder(cwd).join("s1.jsonl")
+        }
+    }
+
+    pub(crate) fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            // `mklink` reads a `/` as the start of a switch.
+            let native = |path: &Path| path.to_string_lossy().replace('/', "\\");
+            let (link, target) = (native(link), native(target));
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+    }
+
+    #[test]
+    fn folder_name_replaces_everything_but_ascii_letters_and_digits() {
+        assert_eq!(folder_name(Path::new("C:\\a b\\é_1.x")), "C--a-b---1-x");
+    }
+
+    #[test]
+    fn subfolder_is_the_same_project() {
+        let home = Home::new();
+        let repo = home.path("repo");
+        home.path("repo/.git");
+        let sub = home.path("repo/src/deep");
+        home.project_folder(&repo);
+        let top = identify(&home.transcript(&repo), &repo);
+        let below = identify(&home.transcript(&sub), &sub);
+        assert_eq!(below.key, top.key);
+        assert_eq!((below.root, below.name.as_str()), (repo, "repo"));
+        assert!(top.key.ends_with("/memory"), "{}", top.key);
+        assert!(!top.key.contains('\\'));
+    }
+
+    #[test]
+    fn worktree_is_the_same_project() {
+        let home = Home::new();
+        let repo = home.path("repo");
+        let admin = home.path("repo/.git/worktrees/wt");
+        fs::write(admin.join("commondir"), "../..\n").unwrap();
+        let tree = home.path("elsewhere/wt");
+        let pointer = format!("gitdir: {}\n", admin.to_string_lossy().replace('\\', "/"));
+        fs::write(tree.join(".git"), pointer).unwrap();
+        home.project_folder(&repo);
+        let main = identify(&home.transcript(&repo), &repo);
+        let other = identify(&home.transcript(&tree), &tree);
+        assert_eq!(other.root, repo);
+        assert_eq!(other.key, main.key);
+    }
+
+    #[test]
+    fn linked_memory_folders_share_a_project() {
+        let home = Home::new();
+        let (a, b) = (home.path("a"), home.path("b"));
+        let shared = home.path("shared");
+        link_dir(&shared, &home.project_folder(&a).join("memory"));
+        link_dir(&shared, &home.project_folder(&b).join("memory"));
+        let first = identify(&home.transcript(&a), &a);
+        let second = identify(&home.transcript(&b), &b);
+        assert_eq!(first.key, second.key);
+        assert!(first.key.ends_with("/shared"), "{}", first.key);
+    }
+
+    #[test]
+    fn missing_project_folder_uses_transcript_parent() {
+        let home = Home::new();
+        let root = home.path("work");
+        let folder = home.path("projects/shortened-abc123");
+        let found = identify(&folder.join("s1.jsonl"), &root);
+        assert_eq!(found.key, norm(&folder.join("memory")));
+        assert!(!found.own_root);
+        assert_eq!(found.name, "shortened-abc123");
+    }
+
+    #[test]
+    fn shortened_folder_names_still_belong_to_their_root() {
+        let home = Home::new();
+        let root = home.path(&format!("work/{}", "long-name-".repeat(12)));
+        let root = root.join("x".repeat(60));
+        let full = folder_name(&root);
+        assert!(full.len() > 200);
+        let folder = home.path(&format!("projects/{}-1a2b3c", &full[..200]));
+        let found = identify(&folder.join("s1.jsonl"), &root);
+        assert!(found.own_root);
+        assert_eq!(found.key, norm(&folder.join("memory")));
+    }
+
+    #[test]
+    fn a_subfolder_chat_belongs_to_a_repo_never_opened_itself() {
+        let home = Home::new();
+        let repo = home.path("repo");
+        home.path("repo/.git");
+        let sub = home.path("repo/src");
+        let found = identify(&home.transcript(&sub), &sub);
+        assert!(found.own_root);
+        assert_eq!(found.root, repo);
+    }
+}

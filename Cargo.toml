@@ -1,0 +1,21 @@
+[package]
+name = "rusty-mem"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A small memory tool for Claude Code"
+publish = false
+
+[dependencies]
+regex = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

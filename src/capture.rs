@@ -1,0 +1,235 @@
+//! Copies new transcript lines into the database, remembering how far each file has been read.
+
+use std::error::Error;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use rusqlite::{OptionalExtension, Transaction};
+
+use crate::project::{identify, norm};
+use crate::store::{Store, find_session, insert, project_id, session_row};
+use crate::transcript::parse_line;
+use serde_json::Value;
+
+/// Lines over this length are skipped.
+const MAX_LINE: usize = 16 * 1024 * 1024;
+/// How much of a file one transaction covers, so other hooks are not kept waiting.
+const BATCH: u64 = 4 * 1024 * 1024;
+/// How far below the projects folder transcripts are looked for.
+const DEPTH: usize = 6;
+
+/// Marks every existing transcript as already seen. Only the first call does anything.
+pub fn baseline(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()> {
+    if store.write(baselined)? {
+        return Ok(());
+    }
+    // Walked before taking the lock, so that other hooks are not kept waiting.
+    let files = transcripts(projects_dir, DEPTH);
+    store.write(|tx| -> rusqlite::Result<()> {
+        if baselined(tx)? {
+            return Ok(());
+        }
+        let mut save = tx.prepare("INSERT OR IGNORE INTO sources(path, offset) VALUES (?1, ?2)")?;
+        for file in &files {
+            if let Ok(meta) = fs::metadata(file) {
+                save.execute((norm(file), meta.len() as i64))?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO meta(key, value) VALUES ('baseline', 'done')",
+            [],
+        )?;
+        Ok(())
+    })
+}
+
+fn baselined(tx: &Transaction) -> rusqlite::Result<bool> {
+    tx.query_row("SELECT 1 FROM meta WHERE key = 'baseline'", [], |_| Ok(()))
+        .optional()
+        .map(|found| found.is_some())
+}
+
+/// Every `*.jsonl` under `dir`; folders that cannot be read are passed over.
+fn transcripts(dir: &Path, depth: usize) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if depth > 0 {
+                found.extend(transcripts(&path, depth - 1));
+            }
+        } else if path.extension().is_some_and(|e| e == "jsonl") {
+            found.push(path);
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The chat whose files are being read.
+struct Chat<'a> {
+    session_id: &'a str,
+    transcript: &'a Path,
+    /// The hook's folder, which may have changed since the chat started.
+    cwd: &'a Path,
+}
+
+impl Chat<'_> {
+    /// The chat's row. A chat keeps the project it was first given; a new one belongs to
+    /// the folder it started in.
+    fn session(&self, tx: &Transaction) -> rusqlite::Result<i64> {
+        if let Some(id) = find_session(tx, self.session_id)? {
+            return Ok(id);
+        }
+        let start = first_cwd(self.transcript).unwrap_or_else(|| self.cwd.to_path_buf());
+        let project = project_id(tx, &identify(self.transcript, &start))?;
+        session_row(tx, self.session_id, project, &start.to_string_lossy())
+    }
+}
+
+/// The first folder recorded near the start of a transcript.
+fn first_cwd(transcript: &Path) -> Option<PathBuf> {
+    let mut reader = BufReader::new(File::open(transcript).ok()?);
+    let mut line = Vec::new();
+    let mut passed = 0;
+    while passed < BATCH {
+        passed += next_line(&mut reader, &mut line).ok()??;
+        if !line.windows(5).any(|w| w == b"\"cwd\"") {
+            continue;
+        }
+        let value: Value = serde_json::from_slice(&line).unwrap_or_default();
+        if let Some(cwd) = value["cwd"].as_str().map(PathBuf::from)
+            && cwd.is_absolute()
+        {
+            return Some(cwd);
+        }
+    }
+    None
+}
+
+/// What one transaction did.
+struct Step {
+    added: usize,
+    more: bool,
+}
+
+/// Stores what is new in a chat's transcript and its subagents'; returns how many records.
+/// A file that cannot be read does not stop the others, and is reported at the end.
+pub fn capture_session(
+    store: &mut Store,
+    session_id: &str,
+    transcript: &Path,
+    cwd: &Path,
+) -> Result<usize, Box<dyn Error>> {
+    let chat = Chat {
+        session_id,
+        transcript,
+        cwd,
+    };
+    let subagents = transcript.with_extension("").join("subagents");
+    let mut files = vec![transcript.to_path_buf()];
+    files.extend(transcripts(&subagents, DEPTH));
+    let mut added = 0;
+    let mut unreadable = Vec::new();
+    for file in files {
+        loop {
+            match store.write(|tx| read_batch(tx, &chat, &file)) {
+                Ok(step) => {
+                    added += step.added;
+                    if !step.more {
+                        break;
+                    }
+                }
+                // A database error would only repeat, after another wait, for every file.
+                Err(e) if e.is::<io::Error>() => {
+                    unreadable.push(format!("{}: {e}", file.display()));
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    if unreadable.is_empty() {
+        Ok(added)
+    } else {
+        Err(unreadable.join("; ").into())
+    }
+}
+
+/// Reads whole lines from the saved offset, up to about `BATCH` bytes, and saves the new one.
+fn read_batch(tx: &Transaction, chat: &Chat, path: &Path) -> Result<Step, Box<dyn Error>> {
+    let mut step = Step {
+        added: 0,
+        more: false,
+    };
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(step),
+        Err(e) => return Err(e.into()),
+    };
+    let key = norm(path);
+    let saved: i64 = tx
+        .query_row("SELECT offset FROM sources WHERE path = ?1", [&key], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .unwrap_or(0);
+    let len = file.metadata()?.len();
+    let mut offset = saved as u64;
+    if len == offset {
+        return Ok(step);
+    }
+    // A shorter file has been rewritten; records already stored are recognised by their ID.
+    if len < offset {
+        offset = 0;
+    }
+    let start = offset;
+    let mut reader = BufReader::new(file);
+    reader.seek(SeekFrom::Start(start))?;
+    let mut line = Vec::new();
+    let mut session = None;
+    while let Some(read) = next_line(&mut reader, &mut line)? {
+        offset += read;
+        for record in parse_line(&line) {
+            let session = match session {
+                Some(id) => id,
+                None => *session.insert(chat.session(tx)?),
+            };
+            step.added += usize::from(insert(tx, session, &record)?);
+        }
+        if offset - start >= BATCH {
+            step.more = true;
+            break;
+        }
+    }
+    tx.execute(
+        "INSERT INTO sources(path, session_id, offset) VALUES (?1, ?2, ?3)
+         ON CONFLICT(path) DO UPDATE SET
+             session_id = coalesce(excluded.session_id, session_id), offset = excluded.offset",
+        (&key, session, offset as i64),
+    )?;
+    Ok(step)
+}
+
+/// Reads the next whole line into `line` and returns the bytes passed over, or `None` if
+/// only part of a line is left. A line over `MAX_LINE` is passed over and left empty.
+fn next_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<u64>> {
+    line.clear();
+    let read = reader
+        .by_ref()
+        .take(MAX_LINE as u64 + 1)
+        .read_until(b'\n', line)?;
+    if line.ends_with(b"\n") {
+        return Ok(Some(read as u64));
+    }
+    if read <= MAX_LINE {
+        return Ok(None);
+    }
+    line.clear();
+    let rest = reader.skip_until(b'\n')?;
+    Ok(Some((read + rest) as u64))
+}
+
+#[cfg(test)]
+mod tests;
