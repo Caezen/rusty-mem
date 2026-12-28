@@ -34,10 +34,15 @@ pub const NO_MODEL: &str = "none";
 
 /// The settings, or the defaults where a file is missing or cannot be understood.
 pub fn load(data_dir: &Path) -> Config {
-    // `settings.json` is beside the projects folder, wherever that has been put.
-    let claude = paths::projects_dir().and_then(|dir| dir.parent().map(Path::to_path_buf));
+    load_for(data_dir, paths::projects_dir().as_deref())
+}
+
+/// `load` for a projects folder already known. `settings.json` is beside it, wherever it
+/// has been put.
+pub fn load_for(data_dir: &Path, projects_dir: Option<&Path>) -> Config {
+    let claude = projects_dir.and_then(Path::parent);
     let home = paths::home_dir();
-    load_from(data_dir, claude.as_deref(), home.as_deref())
+    load_from(data_dir, claude, home.as_deref())
 }
 
 fn load_from(data_dir: &Path, claude_dir: Option<&Path>, home: Option<&Path>) -> Config {

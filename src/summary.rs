@@ -6,22 +6,27 @@
 use std::error::Error;
 use std::fs::TryLockError;
 use std::io::{self, ErrorKind};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 use crate::config::{self, Config, NO_MODEL};
 use crate::note_writer::{append_chat, machine, write_note};
 use crate::paths::{create_private_dir, private_file};
-use crate::project::{ProjectRef, is_own_folder, notes_dir};
+use crate::project::{ProjectRef, is_own_folder, memory_dir, notes_dir};
 use crate::scrub::scrub;
-use crate::store::Store;
-use crate::{claude, index, log};
+use crate::store::{Store, project_ref};
+use crate::{capture, claude, index, log};
 
 mod input;
 mod reply;
 use reply::Reply;
 
+/// How long nothing must have happened for a chat to be taken as over, or left open.
+const IDLE: Duration = Duration::from_secs(30 * 60);
+/// The longest a chat start goes without having the transcripts looked through, in seconds.
+const SWEEP_EVERY: i64 = 30 * 60;
 /// The most chats one run takes on.
 const MAX_JOBS: usize = 10;
 const MAX_ATTEMPTS: i64 = 5;
@@ -64,6 +69,51 @@ fn due(conn: &Connection) -> rusqlite::Result<Option<i64>> {
     .optional()
 }
 
+/// Whether there is anything for a summariser to do: a chat is due, or the transcripts
+/// have not been looked through lately.
+pub fn wanted(conn: &Connection) -> rusqlite::Result<bool> {
+    if due(conn)?.is_some() {
+        return Ok(true);
+    }
+    conn.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM meta
+             WHERE key = 'swept' AND unixepoch() - CAST(value AS INTEGER) < ?1)",
+        [SWEEP_EVERY],
+        |r| r.get(0),
+    )
+}
+
+/// Captures what no hook did and queues every chat that has gone quiet with something new.
+fn sweep(store: &mut Store, data_dir: &Path, projects_dir: &Path) -> rusqlite::Result<()> {
+    store.write(|tx| {
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES ('swept', unixepoch())",
+            [],
+        )
+    })?;
+    // What cannot be read is logged; the rest is still summarised.
+    if let Err(e) = capture::sweep(store, projects_dir, IDLE) {
+        log::write(data_dir, &scrub(&format!("sweep: {e}")));
+    }
+    store.write(|tx| {
+        let mut statement = tx.prepare(
+            "SELECT id, coalesce(summarised_to, 0) FROM sessions s
+             WHERE (julianday('now') - julianday(last_at)) * 86400 >= ?1 AND EXISTS(
+                 SELECT 1 FROM records r
+                 WHERE r.session_id = s.id AND r.id > coalesce(s.summarised_to, 0))",
+        )?;
+        let quiet = statement
+            .query_map([IDLE.as_secs() as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
+        for (session, from) in quiet {
+            if worth(tx, session, from)? {
+                queue(tx, session)?;
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Works through the due chats and returns how many were summarised. Returns at once if
 /// summaries are turned off or another process is at it.
 pub fn run(data_dir: &Path, projects_dir: &Path) -> Result<usize, Box<dyn Error>> {
@@ -83,8 +133,10 @@ pub fn run(data_dir: &Path, projects_dir: &Path) -> Result<usize, Box<dyn Error>
         Err(TryLockError::WouldBlock) => return Ok(0),
         Err(TryLockError::Error(e)) => return Err(e.into()),
     }
+    let mut store = Store::open(data_dir)?;
+    sweep(&mut store, data_dir, projects_dir)?;
     let mut run = Run {
-        store: Store::open(data_dir)?,
+        store,
         config,
         data_dir,
         projects_dir,
@@ -117,11 +169,10 @@ struct Saved {
     reply: Reply,
 }
 
-/// Where a chat's notes go, and what it is called there.
+/// The project a chat's notes are for, and what the chat is called.
 struct Target {
     project: ProjectRef,
     session_id: String,
-    dir: Option<PathBuf>,
 }
 
 impl Run<'_> {
@@ -149,21 +200,14 @@ impl Run<'_> {
     }
 
     fn target(&self, session: i64) -> rusqlite::Result<Target> {
-        let (key, name, session_id): (String, String, String) = self.store.conn().query_row(
-            "SELECT p.key, p.name, s.session_id FROM sessions s
-             JOIN projects p ON p.id = s.project_id WHERE s.id = ?1",
+        let conn = self.store.conn();
+        let (project, session_id): (i64, String) = conn.query_row(
+            "SELECT project_id, session_id FROM sessions WHERE id = ?1",
             [session],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let project = ProjectRef {
-            key,
-            name,
-            root: PathBuf::new(),
-            own_root: false,
-        };
         Ok(Target {
-            dir: notes_dir(self.projects_dir, &project),
-            project,
+            project: project_ref(conn, project)?,
             session_id,
         })
     }
@@ -202,9 +246,9 @@ impl Run<'_> {
             })?;
             return Ok(None);
         }
-        let notes = target.dir.as_deref().map(|dir| {
-            let shared = !is_own_folder(dir, &target.project.key);
-            input::existing_notes(dir, shared.then_some(target.project.name.as_str()))
+        let notes = memory_dir(self.projects_dir, &target.project).map(|dir| {
+            let shared = !is_own_folder(&dir, &target.project.key);
+            input::existing_notes(&dir, shared.then_some(target.project.name.as_str()))
         });
         let text = input::build(conn, session, (from, to), &notes.unwrap_or_default())?;
         let value = claude::ask(
@@ -226,7 +270,7 @@ impl Run<'_> {
 
     fn write_notes(&self, target: &Target, saved: &Saved) -> io::Result<()> {
         // With no memory folder, the summary stays in the database.
-        let Some(dir) = &target.dir else {
+        let Some(dir) = &notes_dir(self.projects_dir, &target.project) else {
             return Ok(());
         };
         let reply = &saved.reply;

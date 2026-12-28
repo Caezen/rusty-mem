@@ -1,5 +1,5 @@
 use std::env;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::panic;
 use std::process::ExitCode;
 use std::slice;
@@ -62,6 +62,10 @@ fn run_summarise(args: &[String]) -> ExitCode {
         eprintln!("rusty-mem: no data folder");
         return ExitCode::FAILURE;
     };
+    // So as not to hold open the folder of the chat whose hook started this.
+    if projects.is_absolute() {
+        let _ = env::set_current_dir(&dir);
+    }
     match summary::run(&dir, &projects) {
         Ok(count) => {
             println!("Summarised {count}.");
@@ -158,7 +162,8 @@ fn parse_search(args: &[String]) -> Result<(Query, bool), String> {
     Ok((query, json))
 }
 
-/// A hook must never disturb a chat: it prints nothing and failures only reach the log.
+/// A hook must never disturb a chat: it prints only what `SessionStart` has to say, and
+/// failures only reach the log.
 fn run_hook(event: &str) {
     // Set on the Claude Code runs Rusty-Mem starts itself, so that they cannot loop.
     if env::var_os("RUSTY_MEM_CHILD").is_some() {
@@ -174,7 +179,13 @@ fn run_hook(event: &str) {
         hook::run(event, &String::from_utf8_lossy(&input), &dir)
     });
     let failure = match outcome {
-        Ok(Ok(())) => return,
+        Ok(Ok(printed)) => {
+            // Claude Code may have stopped listening.
+            if let Some(printed) = printed {
+                let _ = writeln!(io::stdout(), "{printed}");
+            }
+            return;
+        }
         Ok(Err(e)) => e.to_string(),
         Err(panic) => {
             let message = panic

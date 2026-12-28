@@ -1,9 +1,11 @@
 //! Copies new transcript lines into the database, remembering how far each file has been read.
 
+use std::collections::HashMap;
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rusqlite::{OptionalExtension, Transaction};
 
@@ -65,6 +67,54 @@ fn transcripts(dir: &Path, depth: usize) -> Vec<PathBuf> {
     }
     found.sort();
     found
+}
+
+/// Captures every chat with something unread, in files that have not changed for `idle`:
+/// chats whose hooks never ran, or ran before the last of it was written.
+pub fn sweep(store: &mut Store, projects_dir: &Path, idle: Duration) -> Result<(), Box<dyn Error>> {
+    baseline(store, projects_dir)?;
+    let read: HashMap<String, u64> = store
+        .conn()
+        .prepare("SELECT path, offset FROM sources")?
+        .query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut problems = Vec::new();
+    for folder in fs::read_dir(projects_dir).into_iter().flatten().flatten() {
+        let folder = folder.path();
+        for transcript in transcripts(&folder, 0) {
+            let name = transcript.file_stem().unwrap_or_default().to_string_lossy();
+            // Older versions of Claude Code put subagents' files beside the chats'.
+            if name.starts_with("agent-") {
+                continue;
+            }
+            let mut files = vec![transcript.clone()];
+            let subagents = transcript.with_extension("").join("subagents");
+            files.extend(transcripts(&subagents, DEPTH));
+            let mut unread = false;
+            let mut quiet = true;
+            for file in &files {
+                let Ok(meta) = fs::metadata(file) else {
+                    continue;
+                };
+                unread |= meta.len() != read.get(&norm(file)).copied().unwrap_or(0);
+                // A time ahead of ours, from another PC's clock, counts as recent.
+                quiet &= meta
+                    .modified()
+                    .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= idle));
+            }
+            if unread
+                && quiet
+                && let Err(e) = capture_session(store, &name, &transcript, &folder)
+            {
+                problems.push(e.to_string());
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; ").into())
+    }
 }
 
 /// The chat whose files are being read.

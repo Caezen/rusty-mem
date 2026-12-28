@@ -3,6 +3,7 @@
 pub mod capture;
 pub mod claude;
 pub mod config;
+pub mod context;
 pub mod detach;
 pub mod embed;
 pub mod hook;

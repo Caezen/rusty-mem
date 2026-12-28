@@ -1,11 +1,12 @@
 //! Starts a process that keeps running after the hook, and the chat, have ended.
 
+use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// Starts `program` with no input or output and does not wait for it.
-pub fn spawn(program: &Path, args: &[&str]) -> io::Result<()> {
+pub fn spawn(program: &Path, args: &[impl AsRef<OsStr>]) -> io::Result<()> {
     let mut command = Command::new(program);
     command
         .args(args)

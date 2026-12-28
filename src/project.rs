@@ -106,27 +106,41 @@ pub fn is_own_folder(dir: &Path, key: &str) -> bool {
 }
 
 /// Where a project's notes are written; `None` if Claude Code keeps no memory for it.
-/// Links are followed, never replaced.
+/// Links are followed, never replaced. The folder is made if need be, so ask only in order
+/// to write; `memory_dir` is for looking.
 pub fn notes_dir(projects_dir: &Path, p: &ProjectRef) -> Option<PathBuf> {
+    let (dir, custom) = place(projects_dir, p)?;
+    if !dir.is_dir() {
+        // A project's own folder is made only inside a project folder that there is.
+        let made = if custom {
+            fs::create_dir_all(&dir)
+        } else {
+            fs::create_dir(&dir)
+        };
+        made.ok()?;
+    }
+    Some(dir)
+}
+
+/// The folder `notes_dir` names, if it is there already.
+pub fn memory_dir(projects_dir: &Path, p: &ProjectRef) -> Option<PathBuf> {
+    let (dir, _) = place(projects_dir, p)?;
+    dir.is_dir().then_some(dir)
+}
+
+/// The folder a project's notes belong in, and whether it is one the settings name.
+fn place(projects_dir: &Path, p: &ProjectRef) -> Option<(PathBuf, bool)> {
     let settings = config::claude_only(projects_dir.parent()?);
     // If the settings cannot be read, neither can where the notes belong.
     if settings.unread || settings.auto_memory_off {
         return None;
     }
     if let Some(dir) = settings.auto_memory {
-        fs::create_dir_all(&dir).ok()?;
-        return Some(dir);
+        return Some((dir, true));
     }
     let memory = PathBuf::from(&p.key);
     // A project known only by name has a key that is not a folder.
-    if !memory.is_absolute() {
-        return None;
-    }
-    if !memory.is_dir() {
-        // Fails, as it should, when there is no project folder.
-        fs::create_dir(&memory).ok()?;
-    }
-    Some(memory)
+    memory.is_absolute().then_some((memory, false))
 }
 
 /// The main git working folder above `cwd`, or `cwd` itself outside git.

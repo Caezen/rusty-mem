@@ -63,14 +63,41 @@ pub fn refresh(
     refresh_with(store, projects_dir, &config)
 }
 
+/// `refresh` for one folder of notes only, quick enough for the start of a chat.
+pub fn refresh_folder(
+    store: &mut Store,
+    projects_dir: &Path,
+    config: &Config,
+    dir: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let only = norm(&fs::canonicalize(dir)?);
+    refresh_some(store, projects_dir, config, Some(&only))
+}
+
 /// `refresh`, with all that the settings say.
 fn refresh_with(
     store: &mut Store,
     projects_dir: &Path,
     config: &Config,
 ) -> Result<(), Box<dyn Error>> {
-    index::update_model(store)?;
+    refresh_some(store, projects_dir, config, None)
+}
+
+/// Every folder, or `only` the one with this key.
+fn refresh_some(
+    store: &mut Store,
+    projects_dir: &Path,
+    config: &Config,
+    only: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
+    // Rebuilding every vector is left to a search.
+    if only.is_none() {
+        index::update_model(store)?;
+    }
     let mut folders = folders(projects_dir, config);
+    if let Some(only) = only {
+        folders.retain(|folder| folder.project.key == only);
+    }
     let mut known = HashMap::new();
     let mut statement = store
         .conn()
@@ -97,8 +124,9 @@ fn refresh_with(
         }
     }
     // Whatever is left in `known` has gone, or can no longer be read. When the settings
-    // cannot be read, only a folder that was looked in can be said to have lost a note.
-    if config.unread {
+    // cannot be read, or one folder was asked for, only a folder that was looked in can be
+    // said to have lost a note.
+    if config.unread || only.is_some() {
         known.retain(|path, _| {
             let parent = path.rsplit_once('/').map(|(parent, _)| parent);
             folders
