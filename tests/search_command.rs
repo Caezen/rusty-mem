@@ -97,10 +97,17 @@ fn wrong_options_are_refused() {
         &["--also"],
         &["x", "--nonsense"],
         &["x", "--since", "yesterday"],
+        &["x", "--until", "2026-13-45"],
         &["x", "--limit", "many"],
     ] {
         let out = home.run(args);
         assert_eq!(out.status.code(), Some(2), "{args:?} {out:?}");
         assert!(!out.stderr.is_empty());
     }
+    let out = home.run(&["x", "--since", "2026-13-45"]);
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        message.contains("--since needs a real date, YYYY-MM-DD"),
+        "{message}"
+    );
 }

@@ -215,6 +215,7 @@ fn bad_input_keeps_the_server_alive() {
         ("search", json!({"query": "x", "rewordings": "y"})),
         ("search", json!({"query": "x", "rewordings": [1]})),
         ("search", json!({"query": "x", "since": "yesterday"})),
+        ("search", json!({"query": "x", "until": "2026-13-45"})),
         ("search", json!({"query": "x", "limit": "ten"})),
         ("search", json!({"query": "x", "project": []})),
         ("search", json!([1])),

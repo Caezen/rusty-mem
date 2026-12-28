@@ -155,37 +155,42 @@ fn superseded_ranks_below_its_replacement() {
 }
 
 #[test]
-fn recent_wins_a_tie_only() {
+fn recency_decides_close_results_only() {
     let mut home = Home::new();
-    let text = "The pelican counter resets at midnight.";
-    for at in ["2025-01-01T00:00:00Z", "2026-01-01T00:00:00Z"] {
-        home.record("demo", Kind::Reply, at, text);
-    }
+    let yesterday: String = home
+        .store
+        .conn()
+        .query_row(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let old = "2020-01-01T00:00:00Z";
+    // Commands are ranked by keyword alone, so the older, shorter one is one place ahead.
+    home.record("demo", Kind::Command, old, "count pelican nests");
+    home.record(
+        "demo",
+        Kind::Command,
+        &yesterday,
+        "count pelican nests twice",
+    );
+    let first = |home: &Home, text: &str| home.search(query(text)).remove(0).at;
+    assert_eq!(first(&home, "pelican nests"), yesterday);
+    // A clearly better older item still wins: it is ahead by keyword and by meaning.
     home.record(
         "demo",
         Kind::Reply,
-        "2024-01-01T00:00:00Z",
-        "Cormorant ledger: the cormorant ledger is kept by the cormorant warden.",
+        old,
+        "The cormorant ledger is kept by the warden.",
     );
     home.record(
         "demo",
         Kind::Reply,
-        "2026-06-01T00:00:00Z",
-        "A long note about many other things which only once mentions a cormorant in passing.",
+        &yesterday,
+        "A long reply about many other things which only once names a cormorant.",
     );
-    let dates: Vec<String> = home
-        .search(query("pelican counter"))
-        .into_iter()
-        .map(|h| h.at)
-        .collect();
-    assert_eq!(
-        &dates[..2],
-        ["2026-01-01T00:00:00Z", "2025-01-01T00:00:00Z"]
-    );
-    assert_eq!(
-        home.search(query("cormorant ledger"))[0].at,
-        "2024-01-01T00:00:00Z"
-    );
+    assert_eq!(first(&home, "cormorant ledger"), old);
 }
 
 #[test]
@@ -353,4 +358,24 @@ fn an_unknown_project_is_reported_with_the_known_ones() {
     let message = unknown_project(&home.store, "ferry").unwrap().unwrap();
     assert!(message.contains("Known projects: p00, p01,"), "{message}");
     assert!(message.ends_with("p19 and 3 more."), "{message}");
+}
+
+#[test]
+fn only_real_dates_are_dates() {
+    for good in ["2026-01-31", "2024-02-29", "2000-02-29", "2026-12-01"] {
+        assert!(is_date(good), "{good}");
+    }
+    for bad in [
+        "2026-13-45",
+        "2026-00-10",
+        "2026-04-31",
+        "2025-02-29",
+        "1900-02-29",
+        "2026-01-00",
+        "2026-1-01",
+        "yesterday",
+        "+026-01-01",
+    ] {
+        assert!(!is_date(bad), "{bad}");
+    }
 }

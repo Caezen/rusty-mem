@@ -51,8 +51,12 @@ fn run_mcp() -> ExitCode {
 
 /// Brings the notes up to date, searches and prints.
 fn run_search(args: &[String]) -> ExitCode {
-    let Some((query, json)) = parse_search(args) else {
-        return usage();
+    let (query, json) = match parse_search(args) {
+        Ok(parsed) => parsed,
+        Err(problem) => {
+            eprintln!("rusty-mem: {problem}");
+            return usage();
+        }
     };
     let Some(dir) = paths::data_dir() else {
         eprintln!("rusty-mem: no data folder");
@@ -84,31 +88,47 @@ fn run_search(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The question and whether to print JSON; `None` if the arguments are wrong.
-fn parse_search(args: &[String]) -> Option<(Query, bool)> {
+/// The question and whether to print JSON, or what is wrong with the arguments.
+fn parse_search(args: &[String]) -> Result<(Query, bool), String> {
     let mut query = Query::default();
     let mut json = false;
     let mut words: Vec<&str> = Vec::new();
     let mut args = args.iter();
-    let value = |args: &mut slice::Iter<String>| args.next().cloned();
-    let date = |args: &mut slice::Iter<String>| value(args).filter(|v| search::is_date(v));
+    let value = |args: &mut slice::Iter<String>, flag: &str| {
+        args.next()
+            .cloned()
+            .ok_or_else(|| format!("{flag} needs a value"))
+    };
+    let date = |args: &mut slice::Iter<String>, flag: &str| {
+        let date = value(args, flag)?;
+        match search::is_date(&date) {
+            true => Ok(date),
+            false => Err(format!("{flag} needs a real date, YYYY-MM-DD, not {date}")),
+        }
+    };
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--also" => query.rewordings.push(value(&mut args)?),
-            "--project" => query.project = Some(value(&mut args)?),
-            "--kind" => query.kind = Some(value(&mut args)?),
-            "--since" => query.since = Some(date(&mut args)?),
-            "--until" => query.until = Some(date(&mut args)?),
-            "--limit" => query.limit = value(&mut args)?.parse().ok()?,
+            "--also" => query.rewordings.push(value(&mut args, arg)?),
+            "--project" => query.project = Some(value(&mut args, arg)?),
+            "--kind" => query.kind = Some(value(&mut args, arg)?),
+            "--since" => query.since = Some(date(&mut args, arg)?),
+            "--until" => query.until = Some(date(&mut args, arg)?),
+            "--limit" => {
+                let limit = value(&mut args, arg)?;
+                query.limit = limit.parse().map_err(|_| "--limit needs a number")?;
+            }
             "--json" => json = true,
             "--" => words.extend(args.by_ref().map(String::as_str)),
             // A single dash may well be part of the question.
-            flag if flag.starts_with("--") => return None,
+            flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             word => words.push(word),
         }
     }
     query.text = words.join(" ");
-    (!words.is_empty()).then_some((query, json))
+    if words.is_empty() {
+        return Err("nothing to search for".to_string());
+    }
+    Ok((query, json))
 }
 
 /// A hook must never disturb a chat: it prints nothing and failures only reach the log.

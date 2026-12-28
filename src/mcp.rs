@@ -202,7 +202,9 @@ fn query(arguments: &Map<String, Value>) -> Result<Query, String> {
             .ok_or_else(|| format!("{name} must be a string")),
     };
     let date = |name: &str| match string(name)? {
-        Some(text) if !search::is_date(&text) => Err(format!("{name} must be YYYY-MM-DD")),
+        Some(text) if !search::is_date(&text) => {
+            Err(format!("{name} must be a real date, YYYY-MM-DD"))
+        }
         date => Ok(date),
     };
     let mut query = Query {
