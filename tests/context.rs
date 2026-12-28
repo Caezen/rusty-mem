@@ -52,7 +52,13 @@ fn quiet() -> Home {
     home
 }
 
-fn note(home: &Home, id: &str, kind: NoteKind, description: &str, supersedes: Option<String>) -> String {
+fn note(
+    home: &Home,
+    id: &str,
+    kind: NoteKind,
+    description: &str,
+    supersedes: Option<String>,
+) -> String {
     let new = NewNote {
         kind,
         title: "rule".to_string(),
@@ -82,9 +88,21 @@ fn line(text: &str) -> Vec<String> {
 #[test]
 fn context_has_each_part_in_order() {
     let home = quiet();
-    let name = note(&home, "aaaa", NoteKind::Decision, "Exports use semicolons", None);
+    let name = note(
+        &home,
+        "aaaa",
+        NoteKind::Decision,
+        "Exports use semicolons",
+        None,
+    );
     note(&home, "bbbb", NoteKind::Lesson, "Run the tests first", None);
-    chat(&home, "testpc", "2026-03-04T05:06:00Z", "Added export", &line("Export added."));
+    chat(
+        &home,
+        "testpc",
+        "2026-03-04T05:06:00Z",
+        "Added export",
+        &line("Export added."),
+    );
     todo(&home, "- [ ] Write the export tests\n");
     let text = context(&home);
     let at = |part: &str| text.find(part).unwrap_or_else(|| panic!("{part}: {text}"));
@@ -112,7 +130,13 @@ fn context_never_exceeds_the_limit() {
     }
     for day in 1..=9 {
         let lines = vec![long.clone(); 6];
-        chat(&home, "testpc", &format!("2026-03-0{day}T05:06:00Z"), &format!("chat{day}"), &lines);
+        chat(
+            &home,
+            "testpc",
+            &format!("2026-03-0{day}T05:06:00Z"),
+            &format!("chat{day}"),
+            &lines,
+        );
     }
     todo(&home, &format!("- [ ] {long}{long}\n").repeat(20));
     let text = context(&home);
@@ -128,7 +152,10 @@ fn context_never_exceeds_the_limit() {
     assert!((2000..=3000).contains(&notes), "{notes}");
     // Cut only at line ends, newest chats first.
     assert!(text.contains("chat9") && !text.contains("chat4"), "{text}");
-    for part in text.lines().filter(|line| line.contains('é') && !line.contains("- [ ]")) {
+    for part in text
+        .lines()
+        .filter(|line| line.contains('é') && !line.contains("- [ ]"))
+    {
         assert!(part.ends_with('é') || part.ends_with('…'), "{part}");
     }
 }
@@ -137,22 +164,46 @@ fn context_never_exceeds_the_limit() {
 fn superseded_notes_are_left_out() {
     let home = quiet();
     let old = note(&home, "aaaa", NoteKind::Decision, "Use commas", None);
-    note(&home, "bbbb", NoteKind::Decision, "Use semicolons", Some(old));
-    fs::write(home.memory().join("mine.md"), "---\nname: mine\ndescription: hand written\n---\n")
-        .unwrap();
+    note(
+        &home,
+        "bbbb",
+        NoteKind::Decision,
+        "Use semicolons",
+        Some(old),
+    );
+    fs::write(
+        home.memory().join("mine.md"),
+        "---\nname: mine\ndescription: hand written\n---\n",
+    )
+    .unwrap();
     let text = context(&home);
     assert!(text.contains("Use semicolons"), "{text}");
-    assert!(!text.contains("Use commas") && !text.contains("hand written"), "{text}");
+    assert!(
+        !text.contains("Use commas") && !text.contains("hand written"),
+        "{text}"
+    );
 }
 
 #[test]
 fn other_pcs_chats_are_included() {
     let home = quiet();
     for n in 1..=4 {
-        chat(&home, "testpc", &format!("2026-03-0{n}T05:00:00Z"), &format!("mine{n}"), &line("x"));
+        chat(
+            &home,
+            "testpc",
+            &format!("2026-03-0{n}T05:00:00Z"),
+            &format!("mine{n}"),
+            &line("x"),
+        );
     }
     for n in 1..=3 {
-        chat(&home, "laptop", &format!("2026-03-0{n}T06:00:00Z"), &format!("theirs{n}"), &line("y"));
+        chat(
+            &home,
+            "laptop",
+            &format!("2026-03-0{n}T06:00:00Z"),
+            &format!("theirs{n}"),
+            &line("y"),
+        );
     }
     chat(&home, "laptop", "2026-02-09T06:00:00Z", "older", &line("z"));
     let text = context(&home);
@@ -161,7 +212,11 @@ fn other_pcs_chats_are_included() {
         .filter_map(|line| line.strip_prefix("- 2026-"))
         .map(|line| line.rsplit(' ').next().unwrap())
         .collect();
-    assert_eq!(shown, ["mine4", "theirs3", "mine3", "theirs2", "mine2"], "{text}");
+    assert_eq!(
+        shown,
+        ["mine4", "theirs3", "mine3", "theirs2", "mine2"],
+        "{text}"
+    );
 }
 
 #[test]
@@ -174,7 +229,13 @@ fn parked_and_done_todos_are_left_out() {
          - [ ] open four\n- [ ] open five\n- [ ] open six\n",
     );
     let text = context(&home);
-    for shown in ["open one", "open two", "open three", "open four", "open five"] {
+    for shown in [
+        "open one",
+        "open two",
+        "open three",
+        "open four",
+        "open five",
+    ] {
         assert!(text.contains(shown), "{shown}: {text}");
     }
     for hidden in ["done thing", "parked thing", "sub item", "open six"] {
@@ -245,15 +306,18 @@ fn wait_for_summary(home: &Home, calls: usize) {
         if finished {
             return;
         }
-        assert!(start.elapsed() < Duration::from_secs(30), "{:?}", home.calls().len());
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{:?}",
+            home.calls().len()
+        );
         thread::sleep(Duration::from_millis(100));
     }
 }
 
 /// Whether no summariser holds the lock.
 fn idle(home: &Home) -> bool {
-    File::create(home.data().join("summarise.lock"))
-        .is_ok_and(|lock| lock.try_lock().is_ok())
+    File::create(home.data().join("summarise.lock")).is_ok_and(|lock| lock.try_lock().is_ok())
 }
 
 /// Dates a chat's transcript back, as if nothing had happened for an hour.
@@ -314,7 +378,9 @@ fn open_chat_is_not_summarised_until_idle() {
     hook(&home, "Stop", "first");
     let now: String = home
         .database()
-        .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')", [], |r| r.get(0))
+        .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     home.write("open", Some(&now), &chat_lines());
     // Written a moment ago, so the file is left for its own hooks.

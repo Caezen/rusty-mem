@@ -276,7 +276,7 @@ fn header(name: &str, description: &str, kind: &str, project: &str, at: &str) ->
 }
 
 /// The name of the decision or lesson of ours that `written` means, if there is one.
-fn ours(dir: &Path, written: &str) -> Option<String> {
+pub(crate) fn ours(dir: &Path, written: &str) -> Option<String> {
     let name = written.trim().trim_end_matches(".md");
     let plain = name
         .bytes()
@@ -291,7 +291,10 @@ fn ours(dir: &Path, written: &str) -> Option<String> {
 /// A file beside `path`, holding `bytes`, that is not yet a note.
 fn temporary(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let temp = path.with_file_name(format!(".rusty-mem-{}.tmp", new_id()));
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     if let Err(e) = written {

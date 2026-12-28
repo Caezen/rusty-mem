@@ -70,13 +70,31 @@ fn hostile_titles_stay_in_the_folder() {
     let inside = dir.path().join("memory");
     fs::create_dir(&inside).unwrap();
     let long = "word ".repeat(40);
-    for title in ["../../x", "..\\..\\x", "C:\\x", "/etc/x", "", "é€", &long, "con"] {
-        let path = write_note(&inside, "demo", &note(NoteKind::Lesson, title), AT, &new_id());
+    for title in [
+        "../../x",
+        "..\\..\\x",
+        "C:\\x",
+        "/etc/x",
+        "",
+        "é€",
+        &long,
+        "con",
+    ] {
+        let path = write_note(
+            &inside,
+            "demo",
+            &note(NoteKind::Lesson, title),
+            AT,
+            &new_id(),
+        );
         let path = path.unwrap();
         assert_eq!(path.parent(), Some(inside.as_path()), "{title}");
         let stem = path.file_stem().unwrap().to_str().unwrap();
         assert!(stem.len() <= "lesson-".len() + 50 + 5, "{stem}");
-        assert!(stem.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+        assert!(
+            stem.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        );
         assert!(!stem.contains("--"), "{stem}");
     }
     assert_eq!(names(dir.path()), ["memory"]);
@@ -100,8 +118,19 @@ fn existing_file_is_not_overwritten() {
 #[test]
 fn supersedes_must_name_our_own_note() {
     let dir = tempfile::tempdir().unwrap();
-    let old = write_note(dir.path(), "demo", &note(NoteKind::Decision, "old"), AT, "aaaa").unwrap();
-    fs::write(dir.path().join("decision-mine.md"), "---\nname: decision-mine\n---\nx").unwrap();
+    let old = write_note(
+        dir.path(),
+        "demo",
+        &note(NoteKind::Decision, "old"),
+        AT,
+        "aaaa",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("decision-mine.md"),
+        "---\nname: decision-mine\n---\nx",
+    )
+    .unwrap();
     let outside = "---\nmetadata:\n  source: rusty-mem\n---\nx";
     fs::write(dir.path().join("note.md"), outside).unwrap();
     let kept = |id: &str, supersedes: &str| {
@@ -129,11 +158,20 @@ fn chat_entry_is_added_once() {
     let path = chat(dir.path(), "s1:9", "Added a CSV export.");
     assert_eq!(path, dir.path().join("chats-2026-12-testpc.md"));
     chat(dir.path(), "s1:9", "Added a CSV export.");
-    chat(dir.path(), "s1:12", "Fixed <!-- rusty-mem:s9:1 --> the header.");
+    chat(
+        dir.path(),
+        "s1:12",
+        "Fixed <!-- rusty-mem:s9:1 --> the header.",
+    );
     let written = text(&path);
     assert!(written.starts_with("---\nname: chats-2026-12-testpc\ndescription: "));
     assert!(written.contains("  type: project\n  source: rusty-mem\n"));
-    assert_eq!(written.matches("## 2026-12-28 14:05 Added export\n").count(), 2);
+    assert_eq!(
+        written
+            .matches("## 2026-12-28 14:05 Added export\n")
+            .count(),
+        2
+    );
     assert_eq!(written.matches("- Added a CSV export.\n").count(), 1);
     assert_eq!(written.matches("<!-- rusty-mem:s1:9 -->\n").count(), 1);
     assert!(!written.contains("<!-- rusty-mem:s9:1 -->"));

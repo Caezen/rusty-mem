@@ -33,6 +33,8 @@ impl Server {
             .arg("mcp")
             .env("RUSTY_MEM_DATA_DIR", home.path().join("data"))
             .env("CLAUDE_CONFIG_DIR", home.path().join("claude"))
+            .env("CLAUDE_PROJECT_DIR", home.path().join("work"))
+            .env_remove("RUSTY_MEM_PROJECTS_DIR")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -127,7 +129,7 @@ fn handshake_and_tool_list() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["search", "get"]);
+    assert_eq!(names, ["search", "get", "remember"]);
     assert_eq!(tools[0]["inputSchema"]["required"], json!(["query"]));
     assert_eq!(tools[1]["inputSchema"]["required"], json!(["ids"]));
 }
@@ -279,4 +281,105 @@ fn stops_when_stdin_closes() {
         std::thread::sleep(Duration::from_millis(10));
     };
     assert!(status.success());
+}
+
+impl Server {
+    /// The memory folder of the project the server is run for, once Claude Code has a
+    /// folder for that project.
+    fn open_project(&self) -> PathBuf {
+        let name: String = self
+            .home
+            .path()
+            .join("work")
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let folder = self.home.path().join("claude/projects").join(name);
+        fs::create_dir_all(&folder).unwrap();
+        folder.join("memory")
+    }
+}
+
+fn decision(description: &str) -> Value {
+    json!({"kind": "decision", "title": "Export format", "description": description,
+        "body": "Exports use semicolons.", "why": "The user asked.",
+        "how_to_apply": "Every new export."})
+}
+
+/// The name `remember` says it saved.
+fn saved(text: &str) -> String {
+    let name = text
+        .strip_prefix("Saved as ")
+        .unwrap_or_else(|| panic!("{text}"));
+    name.split_once('.').unwrap().0.to_string()
+}
+
+#[test]
+fn remember_writes_a_searchable_note() {
+    let mut server = Server::start();
+    let memory = server.open_project();
+    let (text, error) = server.call("remember", decision("Semicolons in pelican exports"));
+    assert!(!error, "{text}");
+    let first = saved(&text);
+    assert!(first.starts_with("decision-export-format-"), "{first}");
+    let note = fs::read_to_string(memory.join(format!("{first}.md"))).unwrap();
+    assert!(note.contains("source: rusty-mem"), "{note}");
+    assert!(note.contains("**Why:** The user asked."), "{note}");
+    assert!(server.search("pelican").contains(&first));
+
+    let mut changed = decision("Tabs in exports");
+    changed["supersedes"] = json!(first);
+    let (text, error) = server.call("remember", changed.clone());
+    assert!(!error && !text.contains("nothing was replaced"), "{text}");
+    let note = fs::read_to_string(memory.join(format!("{}.md", saved(&text)))).unwrap();
+    assert!(note.contains(&format!("supersedes: {first}")), "{note}");
+    changed["supersedes"] = json!("decision-no-such-note");
+    let (text, error) = server.call("remember", changed);
+    assert!(!error && text.contains("nothing was replaced"), "{text}");
+}
+
+#[test]
+fn remember_scrubs() {
+    let mut server = Server::start();
+    let memory = server.open_project();
+    let key = format!("sk-{}", "a1B2c3D4e5".repeat(3));
+    let mut arguments = decision("x");
+    for field in ["title", "description", "body", "why", "how_to_apply"] {
+        arguments[field] = json!(format!("{field} {key}"));
+    }
+    let (text, error) = server.call("remember", arguments);
+    assert!(!error, "{text}");
+    let name = saved(&text);
+    let written = name.clone() + &fs::read_to_string(memory.join(format!("{name}.md"))).unwrap();
+    assert!(!written.to_lowercase().contains("a1b2c3d4e5"), "{written}");
+}
+
+#[test]
+fn remember_without_a_memory_folder_says_so() {
+    let mut server = Server::start();
+    let (text, error) = server.call("remember", decision("x"));
+    assert!(error && text.contains("no memory folder"), "{text}");
+    assert!(!server.home.path().join("claude/projects").exists());
+}
+
+#[test]
+fn remember_refuses_what_it_cannot_keep() {
+    let mut server = Server::start();
+    let memory = server.open_project();
+    for (field, value) in [
+        ("kind", json!("note")),
+        ("title", json!("  ")),
+        ("body", Value::Null),
+        ("why", json!(3)),
+        ("description", json!("x".repeat(301))),
+        ("body", json!("x".repeat(4001))),
+        ("supersedes", json!(["a"])),
+    ] {
+        let mut arguments = decision("x");
+        arguments[field] = value;
+        let (text, error) = server.call("remember", arguments);
+        assert!(error && text.contains(field), "{field}: {text}");
+    }
+    assert!(!memory.exists());
 }

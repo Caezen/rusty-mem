@@ -241,9 +241,8 @@ impl Run<'_> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         if !worth(conn, session, from)? {
-            self.store.write(|tx| {
-                tx.execute("DELETE FROM jobs WHERE session_id = ?1", [session])
-            })?;
+            self.store
+                .write(|tx| tx.execute("DELETE FROM jobs WHERE session_id = ?1", [session]))?;
             return Ok(None);
         }
         let notes = memory_dir(self.projects_dir, &target.project).map(|dir| {
@@ -258,13 +257,14 @@ impl Run<'_> {
             &reply::schema(),
             &text,
         )?;
-        let at: String = conn.query_row(
-            "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
-            [],
-            |r| r.get(0),
-        )?;
+        let at: String =
+            conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')", [], |r| {
+                r.get(0)
+            })?;
         let reply = reply::check(&value, at)?;
-        let id = self.store.write(|tx| save(tx, session, (from, to), &reply))?;
+        let id = self
+            .store
+            .write(|tx| save(tx, session, (from, to), &reply))?;
         Ok(Some(Saved { id, to, reply }))
     }
 
@@ -324,7 +324,15 @@ fn save(
     tx.execute(
         "INSERT INTO summaries(session_id, from_record, to_record, title, body, at, reply)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        (session, from, to, &reply.title, &body, &reply.at, reply.saved()),
+        (
+            session,
+            from,
+            to,
+            &reply.title,
+            &body,
+            &reply.at,
+            reply.saved(),
+        ),
     )?;
     let id = tx.last_insert_rowid();
     tx.execute(
@@ -337,7 +345,16 @@ fn save(
         |r| r.get(0),
     )?;
     index::add(
-        tx, "summary", id, project, None, "summary", &reply.at, &reply.title, &body, true,
+        tx,
+        "summary",
+        id,
+        project,
+        None,
+        "summary",
+        &reply.at,
+        &reply.title,
+        &body,
+        true,
     )?;
     Ok(id)
 }

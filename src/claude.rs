@@ -48,7 +48,13 @@ fn call(
     let empty = work_dir.join("empty");
     let _ = fs::remove_dir_all(&empty);
     create_private_dir(&empty).map_err(failed)?;
-    let write = |path: &Path| private_file().create(true).write(true).truncate(true).open(path);
+    let write = |path: &Path| {
+        private_file()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(path)
+    };
     io::Write::write_all(&mut write(stdin).map_err(failed)?, input.as_bytes()).map_err(failed)?;
     let program = cfg
         .claude_path
@@ -58,7 +64,13 @@ fn call(
     let mut command = Command::new(program);
     command
         .args(["-p", "--model", cfg.model()])
-        .args(["--tools", "", "--strict-mcp-config", "--setting-sources", ""])
+        .args([
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+        ])
         .args(["--no-session-persistence", "--system-prompt", system])
         .args(["--output-format", "json", "--json-schema", schema])
         .current_dir(&empty)

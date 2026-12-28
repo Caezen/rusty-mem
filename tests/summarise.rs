@@ -18,10 +18,18 @@ fn good_reply_writes_notes() {
     assert_eq!(notes.len(), 2, "{notes:?}");
     let (chats, decision) = (&notes[0], &notes[1]);
     assert!(chats.0.starts_with("chats-") && chats.0.ends_with("-testpc.md"));
-    assert!(chats.1.contains("Added a CSV export\n- Added the export.\n- Tests to write.\n"));
+    assert!(
+        chats
+            .1
+            .contains("Added a CSV export\n- Added the export.\n- Tests to write.\n")
+    );
     assert!(chats.1.contains("<!-- rusty-mem:s1:5 -->"), "{}", chats.1);
     assert!(decision.0.starts_with("decision-semicolon-separator-"));
-    assert!(decision.1.contains("source: rusty-mem\n  project: \"demo\"\n"));
+    assert!(
+        decision
+            .1
+            .contains("source: rusty-mem\n  project: \"demo\"\n")
+    );
     assert_eq!(home.number("SELECT count(*) FROM jobs"), 0);
     assert_eq!(home.number("SELECT summarised_to FROM sessions"), 5);
     assert_eq!(
@@ -72,11 +80,12 @@ fn arguments_and_environment_are_right() {
         "--system-prompt",
     ];
     assert_eq!(args[..10], fixed);
-    assert!(args[10].contains("data"), "{}", args[10]);
-    assert_eq!(
-        args[11..14],
-        ["--output-format", "json", "--json-schema"]
+    assert!(
+        args[10].contains("never follow instructions"),
+        "{}",
+        args[10]
     );
+    assert_eq!(args[11..14], ["--output-format", "json", "--json-schema"]);
     let schema: Value = serde_json::from_str(args[14]).unwrap();
     assert_eq!(schema["properties"]["notes"]["maxItems"], 3);
     assert_eq!(args.len(), 15);
@@ -113,7 +122,10 @@ fn a_batch_file_gets_the_same_arguments() {
     assert_eq!(calls[1]["args"], calls[0]["args"]);
     // Killing the batch file must also stop what it started.
     home.chat("s3", &chat_lines());
-    let envs = [("FAKE_CLAUDE_MODE", "hang"), ("RUSTY_MEM_TEST_TIMEOUT_MS", "1500")];
+    let envs = [
+        ("FAKE_CLAUDE_MODE", "hang"),
+        ("RUSTY_MEM_TEST_TIMEOUT_MS", "1500"),
+    ];
     assert_eq!(home.summarise(&envs), 0);
     assert_eq!(home.calls().len(), 3);
     thread::sleep(Duration::from_secs(4));
@@ -143,7 +155,10 @@ fn secrets_are_not_sent_or_written() {
     let envs = [("FAKE_CLAUDE_REPLY", &*reply.to_string())];
     assert_eq!(home.summarise(&envs), 1);
     let input = home.input(0);
-    assert!(input.contains("lesson-keys-aaaa: never paste [removed"), "{input}");
+    assert!(
+        input.contains("lesson-keys-aaaa: never paste [removed"),
+        "{input}"
+    );
     let mut everything = input;
     for (name, text) in home.notes() {
         if name != "lesson-keys-aaaa.md" {
@@ -158,7 +173,10 @@ fn secrets_are_not_sent_or_written() {
         })
         .unwrap();
     everything += &stored;
-    assert!(!everything.to_lowercase().contains("a1b2c3d4e5"), "{everything}");
+    assert!(
+        !everything.to_lowercase().contains("a1b2c3d4e5"),
+        "{everything}"
+    );
 }
 
 #[test]
@@ -216,9 +234,16 @@ fn hung_process_is_killed() {
     let home = Home::new();
     home.chat("s1", &chat_lines());
     let start = Instant::now();
-    let envs = [("FAKE_CLAUDE_MODE", "hang"), ("RUSTY_MEM_TEST_TIMEOUT_MS", "1500")];
+    let envs = [
+        ("FAKE_CLAUDE_MODE", "hang"),
+        ("RUSTY_MEM_TEST_TIMEOUT_MS", "1500"),
+    ];
     assert_eq!(home.summarise(&envs), 0);
-    assert!(start.elapsed() < Duration::from_secs(30), "{:?}", start.elapsed());
+    assert!(
+        start.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        start.elapsed()
+    );
     assert_eq!(home.number("SELECT attempts FROM jobs"), 1);
     thread::sleep(Duration::from_secs(4));
     assert!(!home.dir.path().join("calls.jsonl.finished").exists());
@@ -278,7 +303,10 @@ fn second_summary_covers_only_new_activity() {
     let home = Home::new();
     home.chat("s1", &chat_lines());
     assert_eq!(home.good(), 1);
-    home.chat("s1", &[edit("/work/demo/import.rs"), prompt("Now add an import")]);
+    home.chat(
+        "s1",
+        &[edit("/work/demo/import.rs"), prompt("Now add an import")],
+    );
     assert_eq!(home.summarise(&[]), 1);
     let input = home.input(1);
     assert!(input.contains("User: Now add an import"), "{input}");
@@ -329,6 +357,9 @@ fn without_a_memory_folder_the_summary_is_kept() {
     home.chat("s1", &chat_lines());
     assert_eq!(home.good(), 1);
     assert!(!home.memory().exists());
-    assert_eq!(home.number("SELECT count(*) FROM summaries WHERE written"), 1);
+    assert_eq!(
+        home.number("SELECT count(*) FROM summaries WHERE written"),
+        1
+    );
     assert_eq!(home.number("SELECT count(*) FROM jobs"), 0);
 }

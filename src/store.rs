@@ -272,18 +272,14 @@ pub fn project_id(tx: &Transaction, p: &ProjectRef) -> rusqlite::Result<i64> {
 /// The project with this ID, as far as the database knows it: where its memory folder is
 /// and what it is called, not where its code is.
 pub fn project_ref(conn: &Connection, id: i64) -> rusqlite::Result<ProjectRef> {
-    conn.query_row(
-        "SELECT key, name FROM projects WHERE id = ?1",
-        [id],
-        |r| {
-            Ok(ProjectRef {
-                key: r.get(0)?,
-                name: r.get(1)?,
-                root: PathBuf::new(),
-                own_root: false,
-            })
-        },
-    )
+    conn.query_row("SELECT key, name FROM projects WHERE id = ?1", [id], |r| {
+        Ok(ProjectRef {
+            key: r.get(0)?,
+            name: r.get(1)?,
+            root: PathBuf::new(),
+            own_root: false,
+        })
+    })
 }
 
 /// The row for a chat, created on first sight.

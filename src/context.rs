@@ -138,7 +138,10 @@ fn chat_section(chats: &[Chat], room: usize) -> String {
     let mut any = false;
     'chats: for chat in chats {
         let heading = format!("- {}\n", scrub(&chat.heading));
-        let lines = chat.lines.iter().map(|line| format!("  - {}\n", scrub(line)));
+        let lines = chat
+            .lines
+            .iter()
+            .map(|line| format!("  - {}\n", scrub(line)));
         for line in std::iter::once(heading).chain(lines) {
             used += length(&line);
             if used > room {
@@ -214,7 +217,8 @@ fn entries(name: &str, text: &str, wanted: Option<&str>, chats: &mut Vec<Chat>) 
             } else if line.starts_with("<!-- rusty-mem:") {
                 break;
             } else if !line.is_empty() {
-                chat.lines.push(line.strip_prefix("- ").unwrap_or(line).to_string());
+                chat.lines
+                    .push(line.strip_prefix("- ").unwrap_or(line).to_string());
             }
         }
         if wanted.is_none_or(|wanted| wanted.eq_ignore_ascii_case(project)) {

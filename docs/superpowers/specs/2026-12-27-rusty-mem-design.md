@@ -213,6 +213,7 @@ Imported items are searchable but are not turned into notes, which would flood t
 
 - Unit tests: scrubbing, transcript reading (partial lines, unknown types, truncation), subagent transcripts, note writing, superseded notes, project matching, import, and a search quality check on invented notes that fails if results get worse.
 - Integration tests run the real program against a temporary home folder and a fake `claude` command. They cover simultaneous hooks, a failed summary, re-running import and install followed by uninstall.
+- `RUSTY_MEM_DATA_DIR` moves Rusty-Mem's data, and `RUSTY_MEM_PROJECTS_DIR` moves the projects folder it reads and writes notes in (`settings.json` is read from the folder above it). Together they allow a trial with the real `claude` login that touches no real notes.
 - CI runs format, lint and tests on Windows, macOS and Linux.
 - The resource budget is measured on a real laptop before release.
 

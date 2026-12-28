@@ -16,10 +16,14 @@ fn main() -> ExitCode {
     let log = env::var("FAKE_CLAUDE_LOG").unwrap();
     let var = |name: &str| env::var(name).ok();
     let cwd = env::current_dir().unwrap();
-    let inherited: Vec<&str> = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID"]
-        .into_iter()
-        .filter(|name| var(name).is_some())
-        .collect();
+    let inherited: Vec<&str> = [
+        "CLAUDECODE",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_SESSION_ID",
+    ]
+    .into_iter()
+    .filter(|name| var(name).is_some())
+    .collect();
     let call = json!({
         "args": env::args().skip(1).collect::<Vec<_>>(),
         "cwd": cwd,

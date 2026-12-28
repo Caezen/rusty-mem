@@ -167,7 +167,10 @@ impl Home {
         assert!(output.status.success(), "{output:?}");
         let said = String::from_utf8_lossy(&output.stdout);
         let count = said.trim().strip_prefix("Summarised ").unwrap_or_default();
-        count.trim_end_matches('.').parse().unwrap_or_else(|_| panic!("{output:?}"))
+        count
+            .trim_end_matches('.')
+            .parse()
+            .unwrap_or_else(|_| panic!("{output:?}"))
     }
 
     pub fn good(&self) -> usize {
