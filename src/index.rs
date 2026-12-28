@@ -173,10 +173,11 @@ pub(crate) fn update_model(store: &mut Store) -> rusqlite::Result<()> {
 /// Rebuilds the next batch of vectors and returns the last ID done, or `None` at the end.
 fn rebuild(tx: &Transaction, after: i64) -> rusqlite::Result<Option<i64>> {
     let mut statement = tx.prepare(
-        "SELECT d.id, d.src, d.kind, r.text, n.name, n.description, n.body
+        "SELECT d.id, d.src, d.kind, r.text, n.name, n.description, n.body, m.title, m.body
          FROM docs d
          LEFT JOIN records r ON d.src = 'record' AND r.id = d.src_id
          LEFT JOIN notes n ON d.src = 'note' AND n.id = d.src_id
+         LEFT JOIN summaries m ON d.src = 'summary' AND m.id = d.src_id
          WHERE d.id > ?1 ORDER BY d.id LIMIT ?2",
     )?;
     let mut rows = statement.query((after, REBUILD as i64))?;
@@ -184,9 +185,12 @@ fn rebuild(tx: &Transaction, after: i64) -> rusqlite::Result<Option<i64>> {
     let text = |value: Option<String>| value.unwrap_or_default();
     while let Some(row) = rows.next()? {
         let id: i64 = row.get(0)?;
-        let vec = if row.get::<_, String>(1)? == "note" {
+        let src: String = row.get(1)?;
+        let vec = if src == "note" {
             let title = note_title(&text(row.get(4)?), &text(row.get(5)?));
             vector(&title, &text(row.get(6)?))
+        } else if src == "summary" {
+            vector(&text(row.get(7)?), &text(row.get(8)?))
         } else if has_meaning(&row.get::<_, String>(2)?) {
             vector("", &text(row.get(3)?))
         } else {

@@ -17,7 +17,7 @@ use crate::scrub::{is_secret_path, scrub};
 use crate::store::{Store, project_id, projects_called};
 use crate::{log, paths};
 
-mod parse;
+pub(crate) mod parse;
 use parse::{Note, parse};
 
 /// Larger files are not notes.
@@ -36,6 +36,8 @@ struct Folder {
     by_header: bool,
     /// Other keys a chat may have given this project before the folder could be resolved.
     earlier_keys: Vec<String>,
+    /// The project's ID, where the caller knows it.
+    id: Option<i64>,
 }
 
 /// A file that may need indexing.
@@ -63,6 +65,34 @@ pub fn refresh(
     refresh_with(store, projects_dir, &config)
 }
 
+/// `refresh` for one folder of notes only, quick enough for the start of a chat.
+pub fn refresh_folder(
+    store: &mut Store,
+    config: &Config,
+    dir: &Path,
+    project: Option<i64>,
+) -> Result<(), Box<dyn Error>> {
+    // Named outright: resolving every project's folder to find this one is too slow.
+    let resolved = fs::canonicalize(dir)?;
+    let key = norm(&resolved);
+    let auto = config.auto_memory.as_deref().map(fs::canonicalize);
+    let name = dir.parent().and_then(Path::file_name).unwrap_or_default();
+    let folder = Folder {
+        by_header: auto.is_some_and(|auto| auto.is_ok_and(|auto| auto == resolved)),
+        dir: resolved,
+        chats: None,
+        project: ProjectRef {
+            key,
+            name: name.to_string_lossy().into_owned(),
+            root: PathBuf::new(),
+            own_root: false,
+        },
+        earlier_keys: vec![norm(dir)],
+        id: project,
+    };
+    refresh_some(store, vec![folder], config, true)
+}
+
 /// `refresh`, with all that the settings say.
 fn refresh_with(
     store: &mut Store,
@@ -70,7 +100,16 @@ fn refresh_with(
     config: &Config,
 ) -> Result<(), Box<dyn Error>> {
     index::update_model(store)?;
-    let mut folders = folders(projects_dir, config);
+    refresh_some(store, folders(projects_dir, config), config, false)
+}
+
+/// Brings the index of these folders up to date. With `partial`, they are not all there are.
+fn refresh_some(
+    store: &mut Store,
+    mut folders: Vec<Folder>,
+    config: &Config,
+    partial: bool,
+) -> Result<(), Box<dyn Error>> {
     let mut known = HashMap::new();
     let mut statement = store
         .conn()
@@ -97,8 +136,9 @@ fn refresh_with(
         }
     }
     // Whatever is left in `known` has gone, or can no longer be read. When the settings
-    // cannot be read, only a folder that was looked in can be said to have lost a note.
-    if config.unread {
+    // cannot be read, or not every folder was asked for, only a folder that was looked in
+    // can be said to have lost a note.
+    if config.unread || partial {
         known.retain(|path, _| {
             let parent = path.rsplit_once('/').map(|(parent, _)| parent);
             folders
@@ -200,6 +240,7 @@ fn folders(projects_dir: &Path, config: &Config) -> Vec<Folder> {
             dir,
             chats,
             earlier_keys: earlier.iter().map(|path| norm(path)).collect(),
+            id: None,
         });
     }
     folders
@@ -253,13 +294,17 @@ fn files((folder, found): (usize, &Folder)) -> Vec<File> {
             continue;
         }
         // A linked file could point anywhere; a linked folder was chosen by someone.
-        if entry.file_type().is_ok_and(|kind| kind.is_symlink())
-            && !fs::canonicalize(&path).is_ok_and(|target| may_follow(&target))
-        {
+        let linked = entry.file_type().is_ok_and(|kind| kind.is_symlink());
+        if linked && !fs::canonicalize(&path).is_ok_and(|target| may_follow(&target)) {
             continue;
         }
-        // Follows links, unlike the entry's own metadata.
-        let Ok(meta) = fs::metadata(&path) else {
+        // The entry's own metadata does not follow links, but costs nothing on Windows.
+        let meta = if linked {
+            fs::metadata(&path)
+        } else {
+            entry.metadata()
+        };
+        let Ok(meta) = meta else {
             continue;
         };
         if !meta.is_file() || meta.len() > MAX_NOTE {
@@ -346,6 +391,8 @@ fn project_named(tx: &Transaction, name: &str) -> rusqlite::Result<i64> {
 fn save(tx: &Transaction, folder: &Folder, file: &File, note: &Note) -> rusqlite::Result<()> {
     let project = if folder.by_header && !note.project.is_empty() {
         project_named(tx, &note.project)?
+    } else if let Some(id) = folder.id {
+        id
     } else {
         project(tx, folder)?
     };

@@ -135,7 +135,8 @@ On first install, existing transcripts are marked as already seen, so there is n
 - **How:** a detached process runs `claude -p` with the user's existing login, no tools, no MCP servers, no settings and no saved session. It receives up to 100 KB of condensed new activity, with the main chat taking priority over subagents, plus the names and descriptions of the project's existing notes. If there is more, it keeps the start and the most recent part.
 - **Result:** JSON checked against a schema: a summary of at most six lines, and at most three decisions or lessons, each marked new or as replacing a named note.
 - **No loops:** the process sets `RUSTY_MEM_CHILD=1`, and every hook exits at once when that is set.
-- **Failure:** the work stays queued. It is retried at a later chat start, up to five times, and `status` shows it.
+- **Failure:** the work stays queued and `status` shows it. If `claude` cannot answer at all (missing, signed out, at its limit), summaries pause for 10 minutes, an hour, then 6 hours at a time, and nothing is given up. A missing or unusable reply, or a timeout, counts against that chat, which is tried five times; so does an error for a chat that has had one before while other chats have been answered since. If a memory folder cannot be written, the saved reply is written later.
+- **Limits on catching up:** the sweep leaves chats last active over 7 days ago, and those from while summaries were off. The baseline, sweep, pause and queue are kept for each projects folder, so one Claude Code profile is never summarised with another's login. Each chat keeps the path of its own profile's memory folder, used for its notes and its chat-start context, although search treats the repo as one project. While `config.json` cannot be read, nothing is summarised.
 - **Setting:** `model = "sonnet"`; `"none"` turns summaries off.
 
 Chat text is treated as data. The model has no tools, and its reply can only become scrubbed note text with a validated file name.
@@ -213,6 +214,7 @@ Imported items are searchable but are not turned into notes, which would flood t
 
 - Unit tests: scrubbing, transcript reading (partial lines, unknown types, truncation), subagent transcripts, note writing, superseded notes, project matching, import, and a search quality check on invented notes that fails if results get worse.
 - Integration tests run the real program against a temporary home folder and a fake `claude` command. They cover simultaneous hooks, a failed summary, re-running import and install followed by uninstall.
+- `RUSTY_MEM_DATA_DIR` moves Rusty-Mem's data, and `RUSTY_MEM_PROJECTS_DIR` moves the projects folder it reads and writes notes in (`settings.json` is read from the folder above it). Together they allow a trial with the real `claude` login that touches no real notes.
 - CI runs format, lint and tests on Windows, macOS and Linux.
 - The resource budget is measured on a real laptop before release.
 

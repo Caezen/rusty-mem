@@ -1,0 +1,328 @@
+//! Summarises chats that have finished, one at a time: one model call, then notes.
+//!
+//! A chat waits in `jobs`. The model's reply is saved before any note is written, so that
+//! a run cut short is taken up again without asking twice.
+
+use std::error::Error;
+use std::fs::TryLockError;
+use std::io::{self, ErrorKind};
+use std::path::Path;
+
+use rusqlite::{OptionalExtension, Transaction};
+
+use crate::claude::Failure;
+use crate::config::{self, Config};
+use crate::note_writer::{append_chat, machine, write_note};
+use crate::paths::{create_private_dir, private_file};
+use crate::project::{ProjectRef, folder_key, is_own_folder, memory_dir, notes_dir};
+use crate::scrub::scrub;
+use crate::store::{Store, chat_ref};
+use crate::{claude, index, log};
+
+mod input;
+mod queue;
+mod reply;
+mod tidy;
+pub use queue::{allowed, queue, wanted};
+use reply::Reply;
+
+/// The most chats one run takes on.
+const MAX_JOBS: usize = 10;
+
+/// Why a chat was not summarised, or its notes not written.
+enum Trouble {
+    /// No reply from `claude`, or not one that can be used.
+    Claude(Failure),
+    /// The memory folder could not be written.
+    Folder(String),
+    Other(Box<dyn Error>),
+}
+
+impl From<rusqlite::Error> for Trouble {
+    fn from(e: rusqlite::Error) -> Trouble {
+        Trouble::Other(e.into())
+    }
+}
+
+/// Works through the due chats of one projects folder and returns how many were
+/// summarised. Returns at once if summaries are not allowed or another process is at it.
+pub fn run(data_dir: &Path, projects_dir: &Path) -> Result<usize, Box<dyn Error>> {
+    let config = config::load_for(data_dir, Some(projects_dir));
+    create_private_dir(data_dir)?;
+    let lock = private_file()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(data_dir.join("summarise.lock"))?;
+    // Released when the file is closed, however this process ends.
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Ok(0),
+        Err(TryLockError::Error(e)) => return Err(e.into()),
+    }
+    let mut store = Store::open(data_dir)?;
+    // A saved reply must be on the disk before notes are written from it.
+    store.conn().pragma_update(None, "synchronous", "FULL")?;
+    if !allowed(&mut store, data_dir, &config)? {
+        return Ok(0);
+    }
+    tidy::leftovers(data_dir, projects_dir);
+    queue::sweep(&mut store, data_dir, projects_dir)?;
+    let folder = folder_key(projects_dir);
+    let mut run = Run {
+        store,
+        config,
+        folder,
+        data_dir,
+        projects_dir,
+    };
+    let (mut taken, mut done) = (0, 0);
+    while taken < MAX_JOBS
+        && let Some(session) = queue::due(run.store.conn(), &run.folder)?
+    {
+        match run.summarise(session) {
+            Ok(false) => continue,
+            Ok(true) => done += 1,
+            Err(trouble) => {
+                if !run.note(session, trouble)? {
+                    break;
+                }
+            }
+        }
+        taken += 1;
+    }
+    Ok(done)
+}
+
+struct Run<'a> {
+    store: Store,
+    config: Config,
+    /// The projects folder as the database knows it.
+    folder: String,
+    data_dir: &'a Path,
+    projects_dir: &'a Path,
+}
+
+/// A summary saved but not yet written as notes.
+struct Saved {
+    id: i64,
+    to: i64,
+    reply: Reply,
+}
+
+/// The project a chat's notes are for, and what the chat is called.
+struct Target {
+    project: ProjectRef,
+    session_id: String,
+}
+
+impl Run<'_> {
+    /// False if the chat was not worth a summary.
+    fn summarise(&mut self, session: i64) -> Result<bool, Trouble> {
+        let target = self.target(session)?;
+        let saved = match self.unwritten(session)? {
+            Some(saved) => saved,
+            None => match self.ask(session, &target)? {
+                Some(saved) => saved,
+                None => return Ok(false),
+            },
+        };
+        self.write_notes(&target, &saved)
+            .map_err(|e| Trouble::Folder(format!("notes not written: {e}")))?;
+        self.store.write(|tx| -> rusqlite::Result<()> {
+            tx.execute("UPDATE summaries SET written = 1 WHERE id = ?1", [saved.id])?;
+            // A job queued for something newer stays.
+            tx.execute(
+                "DELETE FROM jobs WHERE session_id = ?1 AND seen_to <= ?2",
+                (session, saved.to),
+            )?;
+            Ok(())
+        })?;
+        Ok(true)
+    }
+
+    /// Records what went wrong; false if the run should end.
+    fn note(&mut self, session: i64, trouble: Trouble) -> rusqlite::Result<bool> {
+        let why = scrub(&match &trouble {
+            Trouble::Claude(failure) => failure.to_string(),
+            Trouble::Folder(why) => why.clone(),
+            Trouble::Other(e) => e.to_string(),
+        });
+        log::write(self.data_dir, &format!("summary failed: {why}"));
+        match trouble {
+            Trouble::Claude(Failure::General(_)) => {
+                // Met before, with other chats answered since: the trouble is this one's.
+                if queue::refused(&mut self.store, &self.folder, session)? {
+                    queue::failed(&mut self.store, session, &why)?;
+                } else {
+                    queue::pause(&mut self.store, &self.folder, session, &why)?;
+                    return Ok(false);
+                }
+            }
+            Trouble::Claude(Failure::TimedOut(_)) => {
+                queue::failed(&mut self.store, session, &why)?;
+                return Ok(false);
+            }
+            Trouble::Folder(_) => queue::defer(&mut self.store, session, &why)?,
+            Trouble::Claude(Failure::Chat(_)) | Trouble::Other(_) => {
+                queue::failed(&mut self.store, session, &why)?;
+            }
+        }
+        Ok(true)
+    }
+
+    fn target(&self, session: i64) -> rusqlite::Result<Target> {
+        let conn = self.store.conn();
+        let session_id = conn.query_row(
+            "SELECT session_id FROM sessions WHERE id = ?1",
+            [session],
+            |r| r.get(0),
+        )?;
+        Ok(Target {
+            project: chat_ref(conn, session)?,
+            session_id,
+        })
+    }
+
+    fn unwritten(&self, session: i64) -> Result<Option<Saved>, Trouble> {
+        let found: Option<(i64, i64, String)> = self
+            .store
+            .conn()
+            .query_row(
+                "SELECT id, to_record, reply FROM summaries
+                 WHERE session_id = ?1 AND NOT written ORDER BY id LIMIT 1",
+                [session],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((id, to, saved)) = found else {
+            return Ok(None);
+        };
+        let reply = serde_json::from_str(&saved)
+            .ok()
+            .and_then(|saved| reply::read(&saved))
+            .ok_or_else(|| Trouble::Other("saved reply is damaged".into()))?;
+        Ok(Some(Saved { id, to, reply }))
+    }
+
+    /// Asks for a summary of what is new and saves it; `None` if there is too little.
+    fn ask(&mut self, session: i64, target: &Target) -> Result<Option<Saved>, Trouble> {
+        let conn = self.store.conn();
+        let (from, to): (i64, i64) = conn.query_row(
+            "SELECT coalesce(summarised_to, 0),
+                 (SELECT coalesce(max(id), 0) FROM records WHERE session_id = ?1)
+             FROM sessions WHERE id = ?1",
+            [session],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if !queue::worth(conn, session, from)? {
+            self.store
+                .write(|tx| tx.execute("DELETE FROM jobs WHERE session_id = ?1", [session]))?;
+            return Ok(None);
+        }
+        let notes = memory_dir(self.projects_dir, &target.project).map(|dir| {
+            let shared = !is_own_folder(&dir, &target.project.key);
+            input::existing_notes(&dir, shared.then_some(target.project.name.as_str()))
+        });
+        let text = input::build(conn, session, (from, to), &notes.unwrap_or_default())?;
+        let answer = claude::ask(
+            &self.config,
+            &self.data_dir.join("claude-run"),
+            reply::SYSTEM,
+            &reply::schema(),
+            &text,
+        );
+        if matches!(answer, Ok(_) | Err(Failure::Chat(_))) {
+            queue::unpause(&mut self.store, &self.folder)?;
+        }
+        if answer.is_ok() {
+            queue::answered(&mut self.store, &self.folder)?;
+        }
+        let value = answer.map_err(Trouble::Claude)?;
+        let at: String = self.store.conn().query_row(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
+            [],
+            |r| r.get(0),
+        )?;
+        let reply = reply::check(&value, at).map_err(|why| Trouble::Claude(Failure::Chat(why)))?;
+        let id = self
+            .store
+            .write(|tx| save(tx, session, (from, to), &reply))?;
+        Ok(Some(Saved { id, to, reply }))
+    }
+
+    fn write_notes(&self, target: &Target, saved: &Saved) -> io::Result<()> {
+        // With memory off, or no folder for the project, the summary stays in the database.
+        let Some(dir) = &notes_dir(self.projects_dir, &target.project)? else {
+            return Ok(());
+        };
+        let reply = &saved.reply;
+        let project = &target.project.name;
+        for (note, id) in &reply.notes {
+            match write_note(dir, project, note, &reply.at, id) {
+                // Written before the run was cut short, or since changed by hand.
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                written => {
+                    written?;
+                }
+            }
+        }
+        let key = format!("{}:{}", target.session_id, saved.to);
+        append_chat(
+            dir,
+            project,
+            &machine(&self.config),
+            &reply.at,
+            &reply.title,
+            &reply.summary,
+            &key,
+        )?;
+        Ok(())
+    }
+}
+
+/// Saves a reply and marks the chat summarised that far, in the one transaction.
+fn save(
+    tx: &Transaction,
+    session: i64,
+    (from, to): (i64, i64),
+    reply: &Reply,
+) -> rusqlite::Result<i64> {
+    let body = reply.summary.join("\n");
+    tx.execute(
+        "INSERT INTO summaries(session_id, from_record, to_record, title, body, at, reply)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        (
+            session,
+            from,
+            to,
+            &reply.title,
+            &body,
+            &reply.at,
+            reply.saved(),
+        ),
+    )?;
+    let id = tx.last_insert_rowid();
+    tx.execute(
+        "UPDATE sessions SET summarised_to = ?2 WHERE id = ?1",
+        (session, to),
+    )?;
+    let project = tx.query_row(
+        "SELECT project_id FROM sessions WHERE id = ?1",
+        [session],
+        |r| r.get(0),
+    )?;
+    index::add(
+        tx,
+        "summary",
+        id,
+        project,
+        None,
+        "summary",
+        &reply.at,
+        &reply.title,
+        &body,
+        true,
+    )?;
+    Ok(id)
+}

@@ -16,9 +16,18 @@ pub fn claude_dir() -> Option<PathBuf> {
     claude_dir_from(|name| env::var_os(name))
 }
 
-/// Claude Code's projects folder.
+/// Claude Code's projects folder: `RUSTY_MEM_PROJECTS_DIR` if set, else the one in
+/// Claude Code's folder. `settings.json` is read from the folder above it. Setting the
+/// variable keeps Rusty-Mem away from the real notes while `claude` keeps its real login.
 pub fn projects_dir() -> Option<PathBuf> {
-    claude_dir().map(|dir| dir.join("projects"))
+    projects_dir_from(|name| env::var_os(name))
+}
+
+fn projects_dir_from(read: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    match folder(&read, "RUSTY_MEM_PROJECTS_DIR") {
+        Some(dir) => Some(dir),
+        None => Some(claude_dir_from(read)?.join("projects")),
+    }
 }
 
 pub fn home_dir() -> Option<PathBuf> {
@@ -92,6 +101,22 @@ mod tests {
         assert_eq!(dir, Some(home.join(".claude")));
         let dir = claude_dir_from(|_| Some(home.clone().into_os_string()));
         assert_eq!(dir, Some(home.clone()));
+    }
+
+    #[test]
+    fn projects_folder_can_be_moved_alone() {
+        let home = std::env::temp_dir();
+        let chosen = home.join("chosen/projects");
+        let dir = projects_dir_from(|name| match name {
+            "RUSTY_MEM_PROJECTS_DIR" => Some(chosen.clone().into_os_string()),
+            _ => Some(home.clone().into_os_string()),
+        });
+        assert_eq!(dir, Some(chosen.clone()));
+        let dir = projects_dir_from(|name| match name {
+            "CLAUDE_CONFIG_DIR" => Some(home.clone().into_os_string()),
+            _ => None,
+        });
+        assert_eq!(dir, Some(home.join("projects")));
     }
 
     #[test]

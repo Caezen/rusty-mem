@@ -12,6 +12,40 @@ A small memory tool for Claude Code, written in Rust.
 - Run nothing in the background between chats.
 - Remove secrets before anything is stored or sent. Scrubbing works by pattern, so it cannot catch everything.
 
+## Summaries
+
+When a chat ends or is compacted, `claude -p` is run once, with your own login and no tools,
+to summarise what is new. It writes the summary to `chats-<year>-<month>-<PC>.md` and up to
+three `decision-*.md` or `lesson-*.md` notes in the project's memory folder. Notes that
+Rusty-Mem did not write, `MEMORY.md` and `todo.md` are never changed. A new chat is then
+started with the current decisions and lessons, the last five summaries and open to-do items.
+`rusty-mem summarise` runs whatever is due.
+
+Each summary is one model call, which comes out of your Claude usage allowance. `claude` is
+run with your environment as it is, so if `ANTHROPIC_API_KEY` is set, `claude -p` may bill
+that key instead. The variable is left alone because some people sign in that way.
+
+If `claude` cannot answer at all (not signed in, at its limit, not found), summaries pause for
+10 minutes, then an hour, then 6 hours at a time, and nothing is given up. A chat that gets an
+unusable reply is tried five times, and so is one that `claude` keeps refusing while it answers
+others. If a memory folder cannot be written, the reply is kept and written later. Chats that
+were last active over 7 days ago, or while summaries were off, are not caught up. While
+`config.json` cannot be read, nothing is summarised; the log says why.
+
+Each Claude Code profile (`CLAUDE_CONFIG_DIR`) has its own queue. A chat's notes go to the
+memory folder of the profile it was in, and a new chat is told of that folder only, even where
+two profiles work in the same repo.
+
+These can be set in `config.json`, described below:
+
+- `model`: `sonnet` unless set; `none` turns summaries off.
+- `claude_path`: where `claude` is, if it is not on the `PATH`.
+- `machine_name`: what this PC is called in chat file names.
+
+To try it without touching your own notes, set `RUSTY_MEM_DATA_DIR` and
+`RUSTY_MEM_PROJECTS_DIR` to temporary folders; `claude` keeps your login, and
+`settings.json` is read from the folder above the projects folder.
+
 ## Search
 
 ```
@@ -19,7 +53,7 @@ rusty-mem search <words> [--also <rewording>]... [--project <name>] [--kind <kin
           [--since <date>] [--until <date>] [--limit <n>] [--json]
 ```
 
-It searches captured chats and Claude Code's memory notes, which it only reads. Notes are
+It searches captured chats and Claude Code's memory notes. Notes are
 looked for in `projects/*/memory` under `~/.claude`, or under `CLAUDE_CONFIG_DIR` if that is set.
 Other folders of Markdown notes can be listed in `config.json` in the data folder:
 
@@ -35,8 +69,8 @@ points at a Markdown file.
 The data folder is `%LOCALAPPDATA%\rusty-mem` on Windows, `~/Library/Application Support/rusty-mem`
 on macOS and `~/.local/share/rusty-mem` on Linux. `RUSTY_MEM_DATA_DIR` overrides it.
 
-`rusty-mem mcp` serves the same search to Claude Code as an MCP server, with a `search` and a
-`get` tool.
+`rusty-mem mcp` serves Claude Code as an MCP server: `search` and `get` for the same search,
+and `remember` to save a decision or lesson straight away.
 
 The search model is described in [assets/README.md](assets/README.md).
 

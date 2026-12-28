@@ -1,18 +1,23 @@
 //! What each Claude Code hook does. The hook's JSON arrives on stdin.
 
+use std::env;
 use std::error::Error;
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::capture::{baseline, capture_session};
-use crate::store::Store;
+use crate::config::{self, Config};
+use crate::project::{ProjectRef, identify, is_own_folder, memory_dir, memory_path};
+use crate::store::{Store, find_session, project_id, project_ref};
+use crate::{context, detach, log, notes, scrub, summary};
 
-/// All four capture what is new; later versions add to individual events.
+/// All four capture what is new.
 const EVENTS: [&str; 4] = ["SessionStart", "Stop", "PreCompact", "SessionEnd"];
 
-/// Handles one hook event, keeping data in `data_dir`.
-pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<(), Box<dyn Error>> {
+/// Handles one hook event, keeping data in `data_dir`, and returns what to print.
+pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, Box<dyn Error>> {
     if !EVENTS.contains(&event) {
         return Err(format!("unknown event {event:?}").into());
     }
@@ -36,5 +41,86 @@ pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<(), Box<dyn Erro
     let mut store = Store::open(data_dir)?;
     baseline(&mut store, projects)?;
     capture_session(&mut store, session_id, transcript, cwd)?;
-    Ok(())
+    if event == "Stop" {
+        return Ok(None);
+    }
+    let config = config::load_for(data_dir, Some(projects));
+    let summaries = summary::allowed(&mut store, data_dir, &config)?;
+    if event != "SessionStart" {
+        let queued = summaries
+            && store.write(|tx| -> rusqlite::Result<bool> {
+                let session = find_session(tx, session_id)?;
+                if let Some(session) = session {
+                    summary::queue(tx, session)?;
+                }
+                Ok(session.is_some())
+            })?;
+        if queued {
+            summarise(projects)?;
+        }
+        return Ok(None);
+    }
+    let due = summaries && summary::wanted(store.conn(), projects)?;
+    let text = start_context(&mut store, &config, projects, (session_id, transcript, cwd));
+    // Started last, so that it does not make this hook wait for the database, and whatever
+    // became of the context.
+    if due && let Err(e) = summarise(projects) {
+        let problem = format!("SessionStart: the summariser was not started: {e}");
+        log::write(data_dir, &scrub::scrub(&problem));
+    }
+    text
+}
+
+/// What `SessionStart` prints: the context for the chat's project, if there is any.
+fn start_context(
+    store: &mut Store,
+    config: &Config,
+    projects: &Path,
+    (session_id, transcript, cwd): (&str, &Path, &Path),
+) -> Result<Option<String>, Box<dyn Error>> {
+    let (project, chat) = store.write(|tx| -> rusqlite::Result<(i64, ProjectRef)> {
+        let (project, memory): (i64, Option<String>) = match find_session(tx, session_id)? {
+            Some(session) => tx.query_row(
+                "SELECT project_id, memory FROM sessions WHERE id = ?1",
+                [session],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?,
+            None => (project_id(tx, &identify(transcript, cwd))?, None),
+        };
+        let mut chat = project_ref(tx, project)?;
+        chat.key =
+            memory.unwrap_or_else(|| memory_path(transcript, cwd).to_string_lossy().into_owned());
+        Ok((project, chat))
+    })?;
+    let dir = memory_dir(projects, &chat);
+    // Only this project's folder, to stay quick.
+    if let Some(dir) = &dir {
+        // A folder of the chat's own holds this project's notes, whatever its path.
+        let own = is_own_folder(dir, &chat.key).then_some(project);
+        notes::refresh_folder(store, config, dir, own)?;
+    }
+    let text = context::build(store, dir.as_deref(), project, &chat, projects)?;
+    Ok((!text.is_empty()).then(|| {
+        json!({"hookSpecificOutput":
+            {"hookEventName": "SessionStart", "additionalContext": text}})
+        .to_string()
+    }))
+}
+
+/// Starts a summariser of its own, which outlives this hook and the chat.
+fn summarise(projects: &Path) -> std::io::Result<()> {
+    let args = [
+        OsStr::new("summarise"),
+        OsStr::new("--projects"),
+        projects.as_os_str(),
+    ];
+    // Tests name another program; a released one does not read the variable.
+    let other = cfg!(debug_assertions)
+        .then(|| env::var_os("RUSTY_MEM_TEST_SUMMARISER"))
+        .flatten();
+    let program = match other {
+        Some(program) => PathBuf::from(program),
+        None => env::current_exe()?,
+    };
+    detach::spawn(&program, &args)
 }

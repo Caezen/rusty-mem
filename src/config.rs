@@ -1,5 +1,5 @@
-//! Optional settings: `<data folder>/config.json`, and the one setting of Claude Code's
-//! that says where notes are.
+//! Optional settings: `<data folder>/config.json`, and Claude Code's own settings for where
+//! memory notes are and whether it keeps any.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -15,23 +15,46 @@ pub struct Config {
     pub extra_note_folders: Vec<PathBuf>,
     /// Claude Code's `autoMemoryDirectory`.
     pub auto_memory: Option<PathBuf>,
+    /// Claude Code's `autoMemoryEnabled` is `false`.
+    pub auto_memory_off: bool,
+    /// The model that writes summaries, if not the default; see `model`.
+    pub model: Option<String>,
+    /// Where `claude` is, if it is not to be looked for on the `PATH`.
+    pub claude_path: Option<PathBuf>,
+    /// What this PC is called in the names of its chat files.
+    pub machine_name: Option<String>,
     /// What was wrong, to be shown and logged.
     pub problems: Vec<String>,
     /// A settings file could not be understood, so the folders it names are not known.
     pub unread: bool,
+    /// That file was `config.json`, so what was asked of Rusty-Mem is not known.
+    pub config_unread: bool,
+    /// That file was Claude Code's `settings.json`.
+    pub settings_unread: bool,
 }
+
+/// Turns summaries off when given as the model.
+pub const NO_MODEL: &str = "none";
 
 /// The settings, or the defaults where a file is missing or cannot be understood.
 pub fn load(data_dir: &Path) -> Config {
-    let claude = paths::claude_dir();
+    load_for(data_dir, paths::projects_dir().as_deref())
+}
+
+/// `load` for a projects folder already known. `settings.json` is beside it, wherever it
+/// has been put.
+pub fn load_for(data_dir: &Path, projects_dir: Option<&Path>) -> Config {
+    let claude = projects_dir.and_then(Path::parent);
     let home = paths::home_dir();
-    load_from(data_dir, claude.as_deref(), home.as_deref())
+    load_from(data_dir, claude, home.as_deref())
 }
 
 fn load_from(data_dir: &Path, claude_dir: Option<&Path>, home: Option<&Path>) -> Config {
     let mut config = Config::default();
     let file = data_dir.join("config.json");
-    if let Some(value) = config.read(&file) {
+    let value = config.read(&file);
+    config.config_unread = config.unread;
+    if let Some(value) = value {
         match &value["extra_note_folders"] {
             Value::Null => {}
             Value::Array(folders) if folders.iter().all(Value::is_string) => {
@@ -43,19 +66,45 @@ fn load_from(data_dir: &Path, claude_dir: Option<&Path>, home: Option<&Path>) ->
             }
             _ => config.broken(&file, "extra_note_folders is not a list of folders"),
         }
+        let text = |name: &str| value[name].as_str().filter(|text| !text.is_empty());
+        config.model = text("model").map(str::to_string);
+        config.machine_name = text("machine_name").map(str::to_string);
+        if let Some(path) = text("claude_path") {
+            config.claude_path = config.folder(&file, path, home);
+        }
     }
     if let Some(claude_dir) = claude_dir {
-        let file = claude_dir.join("settings.json");
-        if let Some(value) = config.read(&file)
-            && let Some(folder) = value["autoMemoryDirectory"].as_str()
-        {
-            config.auto_memory = config.folder(&file, folder, home);
-        }
+        config.claude_settings(claude_dir, home);
     }
     config
 }
 
+/// Only what Claude Code's `settings.json` says.
+pub fn claude_only(claude_dir: &Path) -> Config {
+    let mut config = Config::default();
+    config.claude_settings(claude_dir, paths::home_dir().as_deref());
+    config
+}
+
 impl Config {
+    pub fn model(&self) -> &str {
+        self.model.as_deref().unwrap_or("sonnet")
+    }
+
+    fn claude_settings(&mut self, claude_dir: &Path, home: Option<&Path>) {
+        let file = claude_dir.join("settings.json");
+        let unread = std::mem::replace(&mut self.unread, false);
+        let value = self.read(&file);
+        self.settings_unread = self.unread;
+        self.unread |= unread;
+        if let Some(value) = value {
+            if let Some(folder) = value["autoMemoryDirectory"].as_str() {
+                self.auto_memory = self.folder(&file, folder, home);
+            }
+            self.auto_memory_off = value["autoMemoryEnabled"].as_bool() == Some(false);
+        }
+    }
+
     /// The JSON object in a file; `None` if there is no file or it is not one.
     fn read(&mut self, file: &Path) -> Option<Value> {
         let bytes = match fs::read(file) {
@@ -134,6 +183,10 @@ mod tests {
             let config = read(dir.path(), None, None);
             assert!(config.extra_note_folders.is_empty(), "{bad:?}");
             assert!(config.unread, "{bad:?}");
+            // A setting of the wrong kind is not a file that cannot be read.
+            let listed = bad.starts_with(b"{\"extra");
+            assert_eq!(config.config_unread, !listed, "{bad:?}");
+            assert!(!config.settings_unread, "{bad:?}");
             assert_eq!(config.problems.len(), 1, "{bad:?}");
             assert!(config.problems[0].contains("config.json"), "{bad:?}");
         }
@@ -159,6 +212,23 @@ mod tests {
     }
 
     #[test]
+    fn summary_settings_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.json");
+        let plain = read(dir.path(), None, None);
+        assert_eq!(plain.model(), "sonnet");
+        assert!(plain.claude_path.is_none() && plain.machine_name.is_none());
+        let claude = dir.path().join("claude");
+        let text = serde_json::json!({ "model": "haiku", "machine_name": "desk",
+            "claude_path": claude });
+        std::fs::write(&file, text.to_string()).unwrap();
+        let set = read(dir.path(), None, None);
+        assert_eq!(set.model(), "haiku");
+        assert_eq!(set.machine_name.as_deref(), Some("desk"));
+        assert_eq!(set.claude_path, Some(claude));
+    }
+
+    #[test]
     fn auto_memory_folder_comes_from_claude_settings() {
         let dir = tempfile::tempdir().unwrap();
         let claude = dir.path().join("claude");
@@ -179,5 +249,6 @@ mod tests {
         assert!(relative.auto_memory.is_none() && relative.problems.len() == 1);
         let broken = auto("{".into());
         assert!(broken.unread && broken.problems[0].contains("settings.json"));
+        assert!(broken.settings_unread && !broken.config_unread);
     }
 }

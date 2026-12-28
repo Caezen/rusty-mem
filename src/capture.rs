@@ -1,13 +1,15 @@
 //! Copies new transcript lines into the database, remembering how far each file has been read.
 
+use std::collections::HashMap;
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rusqlite::{OptionalExtension, Transaction};
 
-use crate::project::{identify, norm};
+use crate::project::{folder_key, identify, memory_path, norm};
 use crate::store::{Store, find_session, insert, project_id, session_row};
 use crate::transcript::parse_line;
 use serde_json::Value;
@@ -19,15 +21,17 @@ const BATCH: u64 = 4 * 1024 * 1024;
 /// How far below the projects folder transcripts are looked for.
 const DEPTH: usize = 6;
 
-/// Marks every existing transcript as already seen. Only the first call does anything.
+/// Marks every existing transcript as already seen. Only the first call for a projects
+/// folder does anything.
 pub fn baseline(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()> {
-    if store.write(baselined)? {
+    let key = format!("baseline:{}", folder_key(projects_dir));
+    if store.write(|tx| baselined(tx, &key))? {
         return Ok(());
     }
     // Walked before taking the lock, so that other hooks are not kept waiting.
     let files = transcripts(projects_dir, DEPTH);
     store.write(|tx| -> rusqlite::Result<()> {
-        if baselined(tx)? {
+        if baselined(tx, &key)? {
             return Ok(());
         }
         let mut save = tx.prepare("INSERT OR IGNORE INTO sources(path, offset) VALUES (?1, ?2)")?;
@@ -36,16 +40,13 @@ pub fn baseline(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()> 
                 save.execute((norm(file), meta.len() as i64))?;
             }
         }
-        tx.execute(
-            "INSERT INTO meta(key, value) VALUES ('baseline', 'done')",
-            [],
-        )?;
+        tx.execute("INSERT INTO meta(key, value) VALUES (?1, 'done')", [&key])?;
         Ok(())
     })
 }
 
-fn baselined(tx: &Transaction) -> rusqlite::Result<bool> {
-    tx.query_row("SELECT 1 FROM meta WHERE key = 'baseline'", [], |_| Ok(()))
+fn baselined(tx: &Transaction, key: &str) -> rusqlite::Result<bool> {
+    tx.query_row("SELECT 1 FROM meta WHERE key = ?1", [key], |_| Ok(()))
         .optional()
         .map(|found| found.is_some())
 }
@@ -67,6 +68,54 @@ fn transcripts(dir: &Path, depth: usize) -> Vec<PathBuf> {
     found
 }
 
+/// Captures every chat with something unread, in files that have not changed for `idle`:
+/// chats whose hooks never ran, or ran before the last of it was written.
+pub fn sweep(store: &mut Store, projects_dir: &Path, idle: Duration) -> Result<(), Box<dyn Error>> {
+    baseline(store, projects_dir)?;
+    let read: HashMap<String, u64> = store
+        .conn()
+        .prepare("SELECT path, offset FROM sources")?
+        .query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut problems = Vec::new();
+    for folder in fs::read_dir(projects_dir).into_iter().flatten().flatten() {
+        let folder = folder.path();
+        for transcript in transcripts(&folder, 0) {
+            let name = transcript.file_stem().unwrap_or_default().to_string_lossy();
+            // Older versions of Claude Code put subagents' files beside the chats'.
+            if name.starts_with("agent-") {
+                continue;
+            }
+            let mut files = vec![transcript.clone()];
+            let subagents = transcript.with_extension("").join("subagents");
+            files.extend(transcripts(&subagents, DEPTH));
+            let mut unread = false;
+            let mut quiet = true;
+            for file in &files {
+                let Ok(meta) = fs::metadata(file) else {
+                    continue;
+                };
+                unread |= meta.len() != read.get(&norm(file)).copied().unwrap_or(0);
+                // A time ahead of ours, from another PC's clock, counts as recent.
+                quiet &= meta
+                    .modified()
+                    .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= idle));
+            }
+            if unread
+                && quiet
+                && let Err(e) = capture_session(store, &name, &transcript, &folder)
+            {
+                problems.push(e.to_string());
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; ").into())
+    }
+}
+
 /// The chat whose files are being read.
 struct Chat<'a> {
     session_id: &'a str,
@@ -79,12 +128,36 @@ impl Chat<'_> {
     /// The chat's row. A chat keeps the project it was first given; a new one belongs to
     /// the folder it started in.
     fn session(&self, tx: &Transaction) -> rusqlite::Result<i64> {
-        if let Some(id) = find_session(tx, self.session_id)? {
-            return Ok(id);
+        let id = match find_session(tx, self.session_id)? {
+            Some(id) => id,
+            None => {
+                let start = first_cwd(self.transcript, BATCH);
+                let start = start.unwrap_or_else(|| self.cwd.to_path_buf());
+                let project = project_id(tx, &identify(self.transcript, &start))?;
+                session_row(tx, self.session_id, project, &start.to_string_lossy())?
+            }
+        };
+        // Which Claude Code profile the chat is in, `<projects>/<project>/<id>.jsonl`, and
+        // its memory folder there. The project's row is shared by every profile.
+        // Set once: a worktree that has since gone would give another answer.
+        if let Some(projects) = self.transcript.parent().and_then(Path::parent) {
+            let projects = folder_key(projects);
+            let moved: Option<String> = tx
+                .query_row(
+                    "SELECT cwd FROM sessions WHERE id = ?1 AND projects IS NOT ?2",
+                    (id, &projects),
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(cwd) = moved {
+                let memory = memory_path(self.transcript, Path::new(&cwd));
+                tx.execute(
+                    "UPDATE sessions SET projects = ?2, memory = ?3 WHERE id = ?1",
+                    (id, projects, memory.to_string_lossy()),
+                )?;
+            }
         }
-        let start = first_cwd(self.transcript, BATCH).unwrap_or_else(|| self.cwd.to_path_buf());
-        let project = project_id(tx, &identify(self.transcript, &start))?;
-        session_row(tx, self.session_id, project, &start.to_string_lossy())
+        Ok(id)
     }
 }
 
