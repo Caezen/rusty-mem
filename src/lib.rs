@@ -2,6 +2,7 @@
 
 pub mod capture;
 pub mod detach;
+pub mod embed;
 pub mod hook;
 pub mod log;
 pub mod paths;
