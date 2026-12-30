@@ -98,35 +98,22 @@ pub fn sweep(store: &mut Store, projects_dir: &Path, idle: Duration) -> Result<(
         .query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?
         .collect::<rusqlite::Result<_>>()?;
     let mut problems = Vec::new();
-    for folder in fs::read_dir(projects_dir).into_iter().flatten().flatten() {
-        let folder = folder.path();
-        for transcript in transcripts(&folder, 0) {
-            let name = transcript.file_stem().unwrap_or_default().to_string_lossy();
-            // Older versions of Claude Code put subagents' files beside the chats'.
-            if name.starts_with("agent-") {
+    for (folder, transcript, files) in chats(projects_dir) {
+        let name = transcript.file_stem().unwrap_or_default().to_string_lossy();
+        let mut unread = false;
+        let mut quiet = true;
+        for file in &files {
+            let Ok(meta) = fs::metadata(file) else {
                 continue;
-            }
-            let mut files = vec![transcript.clone()];
-            let subagents = transcript.with_extension("").join("subagents");
-            files.extend(transcripts(&subagents, DEPTH));
-            let mut unread = false;
-            let mut quiet = true;
-            for file in &files {
-                let Ok(meta) = fs::metadata(file) else {
-                    continue;
-                };
-                unread |= meta.len() != read.get(&norm(file)).copied().unwrap_or(0);
-                // A time ahead of ours, from another PC's clock, counts as recent.
-                quiet &= meta
-                    .modified()
-                    .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= idle));
-            }
-            if unread
-                && quiet
-                && let Err(e) = capture_session(store, &name, &transcript, &folder)
-            {
-                problems.push(e.to_string());
-            }
+            };
+            unread |= meta.len() != read.get(&norm(file)).copied().unwrap_or(0);
+            quiet &= !changed_within(&meta, idle);
+        }
+        if unread
+            && quiet
+            && let Err(e) = capture_session(store, &name, &transcript, &folder)
+        {
+            problems.push(e.to_string());
         }
     }
     if problems.is_empty() {
@@ -134,6 +121,62 @@ pub fn sweep(store: &mut Store, projects_dir: &Path, idle: Duration) -> Result<(
     } else {
         Err(problems.join("; ").into())
     }
+}
+
+/// Each chat under the projects folder: its project's folder, its transcript, and that with
+/// its subagents' files.
+fn chats(projects_dir: &Path) -> impl Iterator<Item = (PathBuf, PathBuf, Vec<PathBuf>)> {
+    let folders = fs::read_dir(projects_dir).into_iter().flatten().flatten();
+    folders.flat_map(|folder| {
+        let folder = folder.path();
+        transcripts(&folder, 0)
+            .into_iter()
+            // Older versions of Claude Code put subagents' files beside the chats'.
+            .filter(|transcript| {
+                let name = transcript.file_name().unwrap_or_default();
+                !name.to_string_lossy().starts_with("agent-")
+            })
+            .map(move |transcript| {
+                let mut files = vec![transcript.clone()];
+                let subagents = transcript.with_extension("").join("subagents");
+                files.extend(transcripts(&subagents, DEPTH));
+                (folder.clone(), transcript, files)
+            })
+    })
+}
+
+/// A time ahead of ours, from another PC's clock, counts as recent.
+fn changed_within(meta: &fs::Metadata, age: Duration) -> bool {
+    !meta
+        .modified()
+        .is_ok_and(|at| at.elapsed().is_ok_and(|since| since >= age))
+}
+
+/// A chat with a file that changed lately.
+pub struct Recent {
+    pub folder: PathBuf,
+    pub transcript: PathBuf,
+    /// The length of the transcript and its subagents' files together.
+    pub bytes: u64,
+}
+
+/// The chats with a file changed within `age`, going by the files alone.
+pub fn recent(projects_dir: &Path, age: Duration) -> Vec<Recent> {
+    chats(projects_dir)
+        .filter_map(|(folder, transcript, files)| {
+            let mut changed = false;
+            let mut bytes = 0;
+            for meta in files.iter().filter_map(|file| fs::metadata(file).ok()) {
+                changed |= changed_within(&meta, age);
+                bytes += meta.len();
+            }
+            changed.then_some(Recent {
+                folder,
+                transcript,
+                bytes,
+            })
+        })
+        .collect()
 }
 
 /// The chat whose files are being read.

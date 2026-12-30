@@ -188,8 +188,9 @@ fn report(places: &Places, command: &str) {
         }
         NO_MODEL => println!("Summaries are off, so no chat is sent to a model."),
         model => println!(
-            "When a chat ends, what was said in it, with secrets removed, is sent to the \
-             {model} model through `claude` to be summarised. `install --model none` stops that."
+            "What is said in a chat, with secrets removed, is sent to the {model} model through \
+             `claude` to be summarised: when the chat ends or compacts, and in parts while a \
+             long one goes on. `install --model none` stops that."
         ),
     }
     if let Some(warning) = billing() {
@@ -260,6 +261,14 @@ pub fn uninstall(delete_data: bool) -> Result<bool, String> {
     if written.changed {
         let file = places.claude.join("settings.json");
         changes.push(format!("Remove the hooks from {}", file.display()));
+    }
+    // Helpers of chats still open run on: they are told to capture no more.
+    if !delete_data
+        && places.data.join("rusty-mem.db").is_file()
+        && let Err(e) = Store::open(&places.data)
+            .and_then(|mut store| summary::turned_off(&mut store, &places.projects))
+    {
+        eprintln!("rusty-mem: chats still open may be captured until they close: {e}");
     }
     let mut done = remove_server(&places.data, &mut changes);
 
