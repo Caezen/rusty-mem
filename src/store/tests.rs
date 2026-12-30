@@ -61,7 +61,7 @@ fn migrates_a_version_1_database() {
     .unwrap();
     drop(old);
     let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 4);
+    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 5);
     assert_eq!(matching(&mut store, "lighthouse"), 1);
     let vectors = "SELECT count(*) FROM doc_vectors WHERE length(vec) = 256";
     assert_eq!(one::<i64>(&mut store, vectors), 1);
@@ -136,7 +136,7 @@ fn newer_schema_is_refused() {
     let file = dir.path().join("rusty-mem.db");
     Connection::open(&file)
         .unwrap()
-        .execute_batch("PRAGMA user_version = 5; CREATE TABLE later(x);")
+        .execute_batch("PRAGMA user_version = 6; CREATE TABLE later(x);")
         .unwrap();
     let before = std::fs::read(&file).unwrap();
     assert!(Store::open(dir.path()).is_err());
@@ -367,7 +367,7 @@ fn migrating_version_3_loses_nothing() {
     let before = contents(&old);
     drop(old);
     let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 4);
+    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 5);
     let conn = store.conn();
     assert_eq!(contents(conn), before);
     for (word, src, id) in [
@@ -415,4 +415,19 @@ fn a_migration_that_fails_leaves_version_3() {
     assert_eq!(version, 3);
     assert_eq!(tables(&after), schema);
     assert_eq!(contents(&after), before);
+}
+
+#[test]
+fn migrating_version_4_adds_the_indexes_and_loses_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = version_3(dir.path());
+    old.execute_batch(IMPORT_SCHEMA).unwrap();
+    let before = contents(&old);
+    drop(old);
+    let mut store = Store::open(dir.path()).unwrap();
+    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 5);
+    assert_eq!(contents(store.conn()), before);
+    let indexes = "SELECT count(*) FROM sqlite_schema WHERE type = 'index'
+        AND name IN ('records_by_path', 'summaries_by_session')";
+    assert_eq!(one::<i64>(&mut store, indexes), 2);
 }

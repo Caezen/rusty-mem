@@ -21,8 +21,12 @@ impl Home {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.command("search", args)
+    }
+
+    fn command(&self, command: &str, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_rusty-mem"))
-            .arg("search")
+            .arg(command)
             .args(args)
             .env("RUSTY_MEM_DATA_DIR", self.dir.path().join("data"))
             .env("CLAUDE_CONFIG_DIR", self.dir.path().join("claude"))
@@ -104,6 +108,11 @@ fn wrong_options_are_refused() {
         &["x", "--since", "yesterday"],
         &["x", "--until", "2026-13-45"],
         &["x", "--limit", "many"],
+        &["x", "--sort", "random"],
+        &["x", "--offset", "200"],
+        &["x", "--offset", "-1"],
+        &["x", "--file", " "],
+        &["x", "--before", "1"],
     ] {
         let out = home.run(args);
         assert_eq!(out.status.code(), Some(1), "{args:?} {out:?}");
@@ -115,4 +124,65 @@ fn wrong_options_are_refused() {
         message.contains("--since needs a real date, YYYY-MM-DD"),
         "{message}"
     );
+}
+
+#[test]
+fn kinds_order_pages_and_files() {
+    let home = Home::new();
+    let memory = home.dir.path().join("claude/projects/-work-demo/memory");
+    fs::write(memory.join("birds.md"), "A pelican too.").unwrap();
+    for kinds in [
+        &["pelican", "--kind", "reply", "--kind", "note"][..],
+        &["pelican", "--kind", "reply,note"],
+    ] {
+        assert!(home.text(kinds).contains("tides"), "{kinds:?}");
+    }
+    let first = home.text(&["pelican", "--sort", "oldest", "--limit", "1"]);
+    assert!(
+        first.ends_with("There may be more: --offset 1.\n"),
+        "{first}"
+    );
+    let rest = home.text(&[
+        "pelican", "--sort", "oldest", "--limit", "1", "--offset", "1",
+    ]);
+    assert!(!rest.contains("may be more"), "{rest}");
+    assert_ne!(first.lines().next(), rest.lines().next());
+    assert_eq!(
+        home.text(&["pelican", "--file", "tides.md"]),
+        "Nothing found.\n"
+    );
+}
+
+#[test]
+fn timeline_from_the_command_line() {
+    let home = Home::new();
+    let memory = home.dir.path().join("claude/projects/-work-demo/memory");
+    fs::write(memory.join("birds.md"), "A cormorant.").unwrap();
+    let run = |args: &[&str]| {
+        let out = home.command("timeline", args);
+        (out.status.success(), String::from_utf8(out.stdout).unwrap())
+    };
+    let (done, text) = run(&["pelican"]);
+    assert!(done && text.contains("cormorant"), "{text}");
+    let anchor = text.lines().find(|line| line.starts_with("> [")).unwrap();
+    let id = &anchor[3..anchor.find(']').unwrap()];
+    let (done, by_id) = run(&[id, "--before", "0", "--after", "0"]);
+    assert!(done && by_id.lines().count() == 2, "{by_id}");
+    let (done, json) = run(&[id, "--json"]);
+    let json: Value = serde_json::from_str(&json).unwrap();
+    let marked = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|hit| hit["anchor"] == true);
+    assert!(done && marked.count() == 1, "{json}");
+    for args in [
+        &[][..],
+        &["x", "--before", "lots"],
+        &["x", "--sort", "newest"],
+        &["x", "--file", "a.rs"],
+        &["9999"],
+    ] {
+        assert!(!run(args).0, "{args:?}");
+    }
 }

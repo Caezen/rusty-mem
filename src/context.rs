@@ -7,6 +7,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
+use crate::note_writer::is_fact_name;
 use crate::notes::parse::parse;
 use crate::project::{ProjectRef, folder_key, is_own_folder, norm};
 use crate::scrub::scrub;
@@ -90,7 +91,7 @@ fn length(text: &str) -> usize {
     text.chars().count()
 }
 
-/// One line for each current decision and lesson in `dir`, newest first. With `projects`,
+/// One line for each current decision, lesson and saved note in `dir`, newest first. With `projects`,
 /// only theirs.
 fn notes(
     store: &Store,
@@ -100,13 +101,17 @@ fn notes(
     let folder = norm(&fs::canonicalize(dir)?);
     let mut statement = store.conn().prepare(
         "SELECT path, project_id, name, description, supersedes FROM notes
-         WHERE kind IN ('decision', 'lesson') ORDER BY modified DESC, name",
+         WHERE kind IN ('decision', 'lesson') OR (kind = 'note' AND source = 'rusty-mem')
+         ORDER BY modified DESC, name",
     )?;
     let mut rows = statement.query([])?;
     let mut found: Vec<(String, String, String)> = Vec::new();
     while let Some(row) = rows.next()? {
         let path: String = row.get(0)?;
-        let here = path.rsplit_once('/').is_some_and(|(at, _)| at == folder);
+        // A note of ours under another name was not saved as one.
+        let here = path
+            .rsplit_once('/')
+            .is_some_and(|(at, file)| at == folder && is_fact_name(file));
         if here && projects.is_none_or(|ids| row.get(1).is_ok_and(|id| ids.contains(&id))) {
             found.push((row.get(2)?, row.get(3)?, row.get(4)?));
         }
@@ -128,7 +133,7 @@ fn note_section(lines: &[String]) -> String {
     if lines.is_empty() {
         return String::new();
     }
-    let mut section = "\nDecisions and lessons, newest first:\n".to_string();
+    let mut section = "\nDecisions, lessons and notes, newest first:\n".to_string();
     let more = |left: usize| format!("- and {left} more, which search can find.\n");
     let room = NOTES - length(&more(lines.len()));
     let mut used = length(&section);
