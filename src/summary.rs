@@ -27,8 +27,15 @@ mod queue;
 mod reply;
 mod tidy;
 pub use part::{checkpoint, unsummarised};
-pub use queue::{MAX_ATTEMPTS, allowed, queue, retry, turned_off, turned_on, uninstalled, wanted};
+pub use queue::{
+    MAX_ATTEMPTS, allowed, excluded, queue, retry, turned_off, turned_on, uninstalled, wanted,
+};
 use reply::Reply;
+
+/// Whether the transcripts have not been looked through lately.
+pub fn unswept(conn: &Connection, projects_dir: &Path) -> rusqlite::Result<bool> {
+    Ok(!queue::swept_lately(conn, &folder_key(projects_dir))?)
+}
 
 /// The most chats one run takes on.
 const MAX_JOBS: usize = 10;
@@ -71,14 +78,22 @@ pub fn run(data_dir: &Path, projects_dir: &Path, full: bool) -> Result<usize, Bo
     store.conn().pragma_update(None, "synchronous", "FULL")?;
     // What a delete could not finish.
     empty_log(store.conn(), Duration::from_secs(1), true)?;
-    if !allowed(&mut store, data_dir, &config)? || uninstalled(store.conn(), projects_dir)? {
+    let summaries = allowed(&mut store, data_dir, &config)?;
+    if uninstalled(store.conn(), projects_dir)? {
         return Ok(0);
     }
     let folder = folder_key(projects_dir);
     let round = full || !queue::swept_lately(store.conn(), &folder)?;
+    if !summaries {
+        // With summaries off, what no hook captured is still not to be lost.
+        if round && !config.exclude.unknown {
+            queue::catch_up(&mut store, data_dir, projects_dir, &config.exclude)?;
+        }
+        return Ok(0);
+    }
     tidy::leftovers(data_dir, projects_dir, round);
     if round {
-        queue::sweep(&mut store, data_dir, projects_dir)?;
+        queue::sweep(&mut store, data_dir, projects_dir, &config.exclude)?;
     }
     let mut run = Run {
         store,
@@ -134,6 +149,12 @@ impl Run<'_> {
         let Some(target) = self.target(session).optional()? else {
             return Ok(false);
         };
+        // Excluded since it was queued: nothing is asked, and no saved reply is written.
+        if queue::excluded(self.store.conn(), session, &self.config.exclude)? {
+            self.store
+                .write(|tx| tx.execute("DELETE FROM jobs WHERE session_id = ?1", [session]))?;
+            return Ok(false);
+        }
         let saved = match self.unwritten(session)? {
             Some(saved) => saved,
             None => match self.ask(session, &target)? {

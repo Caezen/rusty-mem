@@ -7,7 +7,7 @@ fn line(kind: &str, content: Value) -> Value {
 }
 
 fn parse(v: &Value) -> Vec<Record> {
-    parse_line(v.to_string().as_bytes())
+    parse_line(v.to_string().as_bytes(), &Default::default()).0
 }
 
 fn texts(v: &Value) -> Vec<String> {
@@ -215,12 +215,12 @@ fn unknown_type_is_ignored() {
 
 #[test]
 fn bad_json_and_invalid_utf8_give_nothing() {
-    assert!(parse_line(b"{not json").is_empty());
-    assert!(parse_line(b"").is_empty());
+    assert!(parse_line(b"{not json", &Default::default()).0.is_empty());
+    assert!(parse_line(b"", &Default::default()).0.is_empty());
     let mut bytes = line("user", json!("hi there")).to_string().into_bytes();
     let at = bytes.windows(2).position(|w| w == b"hi").unwrap();
     bytes[at] = 0xff;
-    assert!(parse_line(&bytes).is_empty());
+    assert!(parse_line(&bytes, &Default::default()).0.is_empty());
 }
 
 #[test]

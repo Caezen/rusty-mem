@@ -228,6 +228,13 @@ fn a_helper_makes_no_data_folder() {
 }
 
 #[test]
+fn a_helper_passes_over_an_excluded_chat() {
+    let home = started();
+    home.config(json!({ "exclude_projects": [home.work()] }));
+    looks_at_nothing(&home, mcp(&home, "200"));
+}
+
+#[test]
 fn with_hooks_off_the_helper_does_nothing() {
     for settings in [
         r#"{"disableAllHooks": true, "hooks": {"Stop": [{"hooks":
@@ -265,24 +272,22 @@ fn an_idle_chat_is_summarised_without_anything_new() {
 fn a_helper_waits_while_another_has_the_turn() {
     let home = started();
     let key = format!("checked:{}", folder_key(&home.projects()));
+    // Another helper's turn: ours is refused however late either of them runs, as the
+    // database passes over its claim.
     let other = home.database();
-    let take = || {
-        other
-            .execute(
-                "INSERT OR REPLACE INTO meta(key, value)
-                 VALUES (?1, CAST(unixepoch('subsec') * 1000 AS INTEGER))",
-                [&key],
-            )
-            .unwrap();
-    };
-    take();
-    let _helper = Helper::start(&home, "1000");
+    other
+        .execute_batch(&format!(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES ('{key}', 0);
+             CREATE TRIGGER taken BEFORE UPDATE ON meta WHEN new.key = '{key}'
+             BEGIN SELECT RAISE(IGNORE); END;",
+            key = key.replace('\'', "''"),
+        ))
+        .unwrap();
+    let _helper = Helper::start(&home, "200");
     home.say("s1", "-1 minute", &big_lines());
-    for _ in 0..125 {
-        take();
-        thread::sleep(Duration::from_millis(20));
-    }
+    thread::sleep(Duration::from_secs(1));
     assert_eq!(records(&home), 0);
+    other.execute_batch("DROP TRIGGER taken").unwrap();
     // Left to itself, it takes its turn.
     home.wait_for_summary(1);
 }

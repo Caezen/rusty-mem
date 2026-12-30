@@ -10,6 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction};
 
 use super::part::worth_ending;
 use crate::config::{Config, NO_MODEL};
+use crate::exclude::Exclusions;
 use crate::project::folder_key;
 use crate::scrub::scrub;
 use crate::store::Store;
@@ -44,6 +45,16 @@ pub fn queue(tx: &Transaction, session: i64) -> rusqlite::Result<()> {
         [session],
     )?;
     Ok(())
+}
+
+/// Whether a chat already captured is from a folder now excluded.
+pub fn excluded(conn: &Connection, session: i64, exclude: &Exclusions) -> rusqlite::Result<bool> {
+    let cwd: Option<String> = conn
+        .query_row("SELECT cwd FROM sessions WHERE id = ?1", [session], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(cwd.is_some_and(|cwd| exclude.folder(Path::new(&cwd))))
 }
 
 pub(super) fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
@@ -141,11 +152,11 @@ fn pass_over(tx: &Transaction, folder: Option<&str>) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Whether chats are to be summarised. A `config.json` that cannot be read stops it, since
+/// Whether chats are to be summarised. A `config.json` that cannot be understood stops it, since
 /// it may say not to; that is logged once for each change to the file. Turning summaries
 /// off and on again is noted, so that the chats in between are not caught up.
 pub fn allowed(store: &mut Store, data_dir: &Path, config: &Config) -> rusqlite::Result<bool> {
-    if config.config_unread {
+    if config.exclude.unknown {
         let changed = fs::metadata(data_dir.join("config.json"))
             .and_then(|file| Ok((file.len(), file.modified()?)))
             .ok()
@@ -153,7 +164,10 @@ pub fn allowed(store: &mut Store, data_dir: &Path, config: &Config) -> rusqlite:
         let seen = format!("{changed:?}");
         if meta(store.conn(), "config_broken")?.as_ref() != Some(&seen) {
             for problem in &config.problems {
-                log::write(data_dir, &scrub(&format!("no summaries: {problem}")));
+                log::write(
+                    data_dir,
+                    &scrub(&format!("nothing is captured or summarised: {problem}")),
+                );
             }
             store.write(|tx| set_meta(tx, "config_broken", &seen))?;
         }
@@ -331,12 +345,12 @@ pub(super) fn on_since(conn: &Connection, folder: &str) -> rusqlite::Result<i64>
     Ok(on_since)
 }
 
-/// Captures what no hook did and queues every chat that has lately gone quiet with
-/// something new.
-pub(super) fn sweep(
+/// Captures what no hook did, whether or not it is to be summarised.
+pub(super) fn catch_up(
     store: &mut Store,
     data_dir: &Path,
     projects_dir: &Path,
+    exclude: &Exclusions,
 ) -> rusqlite::Result<()> {
     let folder = folder_key(projects_dir);
     store.write(|tx| {
@@ -345,10 +359,23 @@ pub(super) fn sweep(
             [format!("swept:{folder}")],
         )
     })?;
-    // What cannot be read is logged; the rest is still summarised.
-    if let Err(e) = capture::sweep(store, projects_dir, IDLE) {
+    // What cannot be read is logged; the rest is still captured.
+    if let Err(e) = capture::sweep(store, projects_dir, IDLE, exclude) {
         log::write(data_dir, &scrub(&format!("sweep: {e}")));
     }
+    Ok(())
+}
+
+/// Captures what no hook did and queues every chat that has lately gone quiet with
+/// something new.
+pub(super) fn sweep(
+    store: &mut Store,
+    data_dir: &Path,
+    projects_dir: &Path,
+    exclude: &Exclusions,
+) -> rusqlite::Result<()> {
+    let folder = folder_key(projects_dir);
+    catch_up(store, data_dir, projects_dir, exclude)?;
     let on_since = on_since(store.conn(), &folder)?;
     store.write(|tx| {
         let mut statement = tx.prepare(
@@ -365,7 +392,7 @@ pub(super) fn sweep(
             .query_map(values, |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
         for (session, from) in quiet {
-            if worth_ending(tx, session, from)? {
+            if worth_ending(tx, session, from)? && !excluded(tx, session, exclude)? {
                 queue(tx, session)?;
             }
         }

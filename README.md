@@ -30,6 +30,7 @@ of claude-mem.
 
 **Stays in your control**
 - Lists, shows, edits and deletes what is kept. What you delete stays deleted.
+- Leaves out what you mark `<private>`, and the folders, tools and commands you exclude.
 - Imports claude-mem's history, without changing it.
 - Installs and uninstalls with one command, and `status` says whether it is working.
 
@@ -136,6 +137,37 @@ attention.
 
 The output of tools is not stored.
 
+**Private text.** Put `<private>` and `</private>` around anything that is not to be kept. It
+is replaced by `[private]` before anything is stored or sent for summary, in your prompts,
+Claude's replies, commands, what Claude saves with `remember` and imported items. A prompt that
+is wholly between the two is not stored at all. A tag that is never closed hides the rest of
+that message, and leaves `[private]` behind so that you can see it happened. **A tag you only
+mention hides too**: a message that explains `<private>` in backticks is cut off at that point.
+
+What this does not do: **Claude still reads private text**, and it is still in Claude Code's own
+transcripts. If Claude repeats it in a reply, a command or a file name without the tags, that is
+recorded. Only the tags as written count (not `&lt;private&gt;` or lookalike characters), and a
+closing tag written inside private text ends it there. Memory notes, including ones Claude
+writes with its own file tools, are copied as they are. Text stored before the update that added
+these tags stays as it was; `rusty-mem delete` removes it.
+
+**Excluding folders, tools and commands.** In `config.json` (see
+[settings](docs/how-it-works.md#profiles-and-settings)):
+
+```json
+{
+  "exclude_projects": ["~/clients/acme", "~/work/*/secret"],
+  "exclude_tools": ["mcp__mail__*"],
+  "exclude_commands": ["*password*", "vault *"]
+}
+```
+
+A chat in an excluded folder, or below it, is not recorded or summarised, and is told nothing
+when it starts. What was stored before you excluded it stays, and can still be searched, until
+you run `rusty-mem delete --excluded`, which chooses chats by the folder they started in.
+`remember` and `import` refuse where they should not write. `rusty-mem status` lists what is
+excluded. Chats that claude-mem runs for itself are always left out.
+
 **Where**: in a database on your PC, in `%LOCALAPPDATA%\rusty-mem`,
 `~/Library/Application Support/rusty-mem` or `~/.local/share/rusty-mem`; and as notes in the
 project's Claude Code memory folder, under `~/.claude/projects`. Neither is encrypted.
@@ -148,8 +180,8 @@ Anthropic through Claude Code, with your own login:
   the decisions, lessons and notes already saved for the project, goes to the `sonnet` model.
   This happens when a chat ends or is compacted, and **while it is still open**: any chat open
   for over about 15 minutes with work in it is sent, in parts at least 10 minutes apart unless
-  60 KB is waiting. **This uses your Claude usage allowance**, more for long
-  chats than for short ones. If `ANTHROPIC_API_KEY` is set, `claude` may bill that key instead.
+  60 KB is waiting. **This uses your Claude usage allowance**, more for long chats than for
+  short ones. If `ANTHROPIC_API_KEY` is set, `claude` may bill that key instead.
 - A new chat is started with the project's decisions, lessons and saved notes, recent summaries
   and open items from its `todo.md`.
 - What Claude finds by searching becomes part of that chat.

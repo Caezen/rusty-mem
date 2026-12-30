@@ -40,7 +40,14 @@ impl Home {
     fn capture(&mut self, session: &str) -> usize {
         let transcript = self.file(&format!("{session}.jsonl"));
         let cwd = self.dir.path().to_path_buf();
-        capture_session(&mut self.store, session, &transcript, &cwd).unwrap()
+        capture_session(
+            &mut self.store,
+            session,
+            &transcript,
+            &cwd,
+            &Default::default(),
+        )
+        .unwrap()
     }
 
     /// Every stored record as `session agent text`, oldest first.
@@ -92,7 +99,14 @@ impl Home {
             .open(&transcript)
             .unwrap();
         file.write_all(lines).unwrap();
-        capture_session(&mut self.store, session, &transcript, cwd).unwrap();
+        capture_session(
+            &mut self.store,
+            session,
+            &transcript,
+            cwd,
+            &Default::default(),
+        )
+        .unwrap();
     }
 
     fn column(&mut self, sql: &str) -> Vec<String> {
@@ -179,7 +193,16 @@ fn a_failed_batch_stores_nothing() {
     );
     let transcript = home.file("s1.jsonl");
     let cwd = home.dir.path().to_path_buf();
-    assert!(capture_session(&mut home.store, "s1", &transcript, &cwd).is_err());
+    assert!(
+        capture_session(
+            &mut home.store,
+            "s1",
+            &transcript,
+            &cwd,
+            &Default::default()
+        )
+        .is_err()
+    );
     assert!(home.stored().is_empty());
 }
 
@@ -210,7 +233,14 @@ fn an_unreadable_subagent_file_does_not_stop_the_others() {
     }
     let transcript = home.file("s1.jsonl");
     let cwd = home.dir.path().to_path_buf();
-    let error = capture_session(&mut home.store, "s1", &transcript, &cwd).unwrap_err();
+    let error = capture_session(
+        &mut home.store,
+        "s1",
+        &transcript,
+        &cwd,
+        &Default::default(),
+    )
+    .unwrap_err();
     assert!(error.to_string().contains("agent-a1"), "{error}");
     assert_eq!(home.stored(), ["s1 - one", "s1 a1 b.rs"]);
 }

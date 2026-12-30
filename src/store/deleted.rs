@@ -9,6 +9,9 @@ use crate::transcript::{Kind, Record};
 
 /// A whole chat, by its session ID.
 pub const CHAT: &str = "chat";
+/// A chat that `delete --excluded` removed, by its session ID: so that running it again can
+/// finish what it could not.
+pub const EXCLUDED: &str = "excluded_chat";
 /// One record, by its transcript ID.
 pub const RECORD: &str = "record";
 /// One imported item, by `import_key`.
