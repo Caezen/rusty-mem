@@ -15,12 +15,19 @@ macro_rules! path {
     };
 }
 
+/// The records `records_by_path` holds. A query must ask for no more to be able to use it.
+macro_rules! changes {
+    () => {
+        "r.path IS NOT NULL AND r.kind = 'file_change' AND "
+    };
+}
+
 /// The summaries whose records hold a change to the file the condition that follows names.
 macro_rules! covering {
     () => {
         "FROM records r CROSS JOIN summaries m ON m.session_id = r.session_id
              AND m.to_record >= r.id AND m.from_record < r.id
-         WHERE r.path IS NOT NULL AND r.kind = 'file_change' AND "
+         WHERE "
     };
 }
 
@@ -40,10 +47,12 @@ macro_rules! ends {
 /// A condition on `docs d` that keeps what is about one file. Its values are `about_values`.
 pub(super) const ABOUT: &str = concat!(
     " AND (d.src = 'record' AND d.src_id IN
-          (SELECT r.id FROM records r WHERE r.path IS NOT NULL AND ",
+          (SELECT r.id FROM records r WHERE ",
+    changes!(),
     ends!(),
     ") OR d.src = 'summary' AND d.src_id IN (SELECT m.id ",
     covering!(),
+    changes!(),
     ends!(),
     "))"
 );
@@ -51,11 +60,13 @@ pub(super) const ABOUT: &str = concat!(
 /// The newest items about a full path, looked up in `records_by_path`.
 pub(super) const HISTORY: &str = concat!(
     "SELECT d.id, d.at FROM records r CROSS JOIN docs d ON d.src = 'record' AND d.src_id = r.id
-     WHERE r.path IS NOT NULL AND ",
+     WHERE ",
+    changes!(),
     path!(),
     " = ?1
      UNION SELECT d.id, d.at FROM (SELECT m.id ",
     covering!(),
+    changes!(),
     path!(),
     " = ?1) found CROSS JOIN docs d ON d.src = 'summary' AND d.src_id = found.id
      ORDER BY 2 DESC, 1 DESC LIMIT ?2"

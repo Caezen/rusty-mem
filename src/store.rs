@@ -120,8 +120,8 @@ PRAGMA user_version = 4;
 /// Version 5 finds the records of a file, and the summaries that cover them, without reading
 /// every record. The expression is the one `search::files` asks by.
 const FILES_SCHEMA: &str = "
-CREATE INDEX records_by_path ON records(lower(replace(path, '\\', '/')), at)
-    WHERE path IS NOT NULL;
+CREATE INDEX records_by_path ON records(lower(replace(path, '\\', '/')), at, session_id)
+    WHERE path IS NOT NULL AND kind = 'file_change';
 CREATE INDEX summaries_by_session ON summaries(session_id, to_record);
 PRAGMA user_version = 5;
 ";
