@@ -41,19 +41,34 @@ summaries were off, are not caught up.
 
 ## Start of a chat
 
-At most 6,000 characters for the current project: current decisions and lessons, one line
-each; the last five chat summaries; and up to five open `- [ ]` items from the memory folder's
+At most 6,000 characters for the current project: current decisions and lessons, then saved
+notes, one line each; the last five chat summaries; and up to five open `- [ ]` items from the memory folder's
 `todo.md`, if it has one.
 
 ## Search
 
-Claude has three tools: `search`, `get` for the full text of a result, and `remember` to save
-a decision or lesson straight away. You can search too:
+Claude has four tools: `search`, `get` for the full text of a result, `timeline` for what
+happened around it, and `remember` to save something straight away. You can search too:
 
 ```
-rusty-mem search <words> [--also <rewording>]... [--project <name>] [--kind <kind>]
-          [--since <date>] [--until <date>] [--limit <n>] [--json]
+rusty-mem search <words> [--also <rewording>]... [--project <name>] [--kind <kind>]...
+          [--file <path>] [--sort best|newest|oldest] [--since <date>] [--until <date>]
+          [--limit <n>] [--offset <n>] [--json]
+rusty-mem timeline <id>|<words> [--project <name>] [--kind <kind>]... [--before <n>]
+          [--after <n>] [--json]
 ```
+
+- `--kind` may be repeated, or given several kinds with commas.
+- `--sort newest` or `oldest` puts the matches of the question in date order: everything holding
+  one of its words, and the closest by meaning. Items with no date come last.
+- `--offset` pages through the results, up to the 200th. The output says if there may be more.
+- `--file` keeps what is about one file: the changes to it, and the summaries of the chats that
+  changed it. Give its name or the end of its path (`search.rs`, `src/search.rs`), whole folder
+  names only; the case of the letters A to Z and the direction of the slashes do not matter.
+  Notes and imported history are not tied to files, so they are left out.
+- `timeline` shows one item among its project's items before and after it, from every chat, in
+  date order, five each side and at most 20. Give the item's ID, or words whose best match it is.
+  Commands are left out unless asked for with `--kind`.
 
 It searches captured chats, imported history and Claude Code's memory notes, **of every
 project** unless `--project`, or the `project` argument of Claude's tool, names one. What
@@ -67,11 +82,18 @@ over 1 MB. It matches by
 keyword and by meaning, with a small lookup-table [model](../assets/README.md) built into the
 program.
 
+## Saving something to remember
+
+`remember` needs only the text. With no kind it writes `note-<slug>-<id>.md`; a decision or a
+lesson writes `decision-*.md` or `lesson-*.md`, with why and how to apply it if given. The title
+and description are taken from the first sentence when they are not given. Such notes are listed
+at the start of a chat, and are replaced, edited and deleted in the same way.
+
 ## Looking after memories
 
 ```
-rusty-mem list [--project <name>] [--kind <kind>] [--since <date>] [--until <date>]
-          [--limit <n>] [--json]
+rusty-mem list [--project <name>] [--kind <kind>]... [--file <path>] [--since <date>]
+          [--until <date>] [--limit <n>] [--json]
 rusty-mem show <id>... [--around <n>] [--json]
 rusty-mem edit <id>
 rusty-mem delete <id>... | --chat <session or record id> | --project <name>
@@ -82,7 +104,7 @@ The IDs are those `search` and `list` print. These commands are for you; Claude 
 them. They only ever change files Rusty-Mem wrote, in a memory folder. `MEMORY.md`, `todo.md`
 and notes without `source: rusty-mem` are shown but never changed.
 
-`edit` opens a copy of a decision or lesson in `VISUAL`, `EDITOR`, or Notepad (`vi` elsewhere);
+`edit` opens a copy of a decision, lesson or saved note in `VISUAL`, `EDITOR`, or Notepad (`vi` elsewhere);
 put quotes around a path with spaces if arguments follow it. An editor that returns at once
 needs its waiting option, such as `code --wait`: if it is gone within three seconds with nothing
 changed, the copy is kept and you are told where. Secrets are removed from what you save. If the

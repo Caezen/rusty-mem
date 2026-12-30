@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
-use crate::note_writer::{create, new_id, replace};
+use crate::note_writer::{create, is_fact_name, new_id, replace};
 use crate::notes;
 use crate::notes::parse::parse;
 use crate::paths::{create_private_dir, private_file};
@@ -62,6 +62,57 @@ pub fn list(data_dir: &Path, query: &Query, json: bool) -> Outcome {
             Some(unknown) => println!("{unknown}"),
             None => print!("{}", search::list(&hits)),
         }
+    }
+    Ok(true)
+}
+
+/// What happened around an item: the ID in the query's words, or their best match.
+pub fn timeline(
+    data_dir: &Path,
+    query: &Query,
+    (before, after): (usize, usize),
+    json: bool,
+) -> Outcome {
+    let store = open(data_dir)?;
+    if let Some(name) = &query.project
+        && let Some(unknown) = search::unknown_project(&store, name)?
+    {
+        eprintln!("rusty-mem: {unknown}");
+        return Ok(false);
+    }
+    let id = match query.text.parse() {
+        Ok(id) => Some(id),
+        Err(_) => search::anchor_for(&store, query)?,
+    };
+    let found = match id {
+        Some(id) => search::timeline(&store, id, &query.kinds, before, after)?,
+        None => None,
+    };
+    let Some(found) = found else {
+        eprintln!("rusty-mem: Nothing found.");
+        return Ok(false);
+    };
+    if let Some(name) = &query.project
+        && !search::project_holds(&store, name, found.anchor.id)?
+    {
+        let (id, project) = (found.anchor.id, &found.anchor.project);
+        eprintln!("rusty-mem: {id} is in the project {project}, not {name}.");
+        return Ok(false);
+    }
+    if json {
+        let all = found
+            .before
+            .iter()
+            .chain([&found.anchor])
+            .chain(&found.after);
+        let hits = all.map(|hit| {
+            let mut value = search::to_json(std::slice::from_ref(hit))[0].take();
+            value["anchor"] = json!(hit.id == found.anchor.id);
+            value
+        });
+        println!("{:#}", hits.collect::<Value>());
+    } else {
+        print!("{}", search::timeline_text(&found));
     }
     Ok(true)
 }
@@ -119,7 +170,7 @@ fn real_name(stored: &str) -> String {
     }
 }
 
-/// Opens a decision or lesson in an editor and saves what comes back.
+/// Opens a decision, lesson or saved note in an editor and saves what comes back.
 pub fn edit(data_dir: &Path, id: i64) -> Outcome {
     let mut store = open(data_dir)?;
     let kind: Option<String> = store
@@ -127,11 +178,17 @@ pub fn edit(data_dir: &Path, id: i64) -> Outcome {
         .query_row("SELECT kind FROM docs WHERE id = ?1", [id], |r| r.get(0))
         .optional()?;
     let kind = kind.ok_or_else(|| format!("No item has the ID {id}."))?;
-    let only = "Only decision and lesson notes can be edited";
-    if kind != "decision" && kind != "lesson" {
-        return Err(format!("{only}; {id} is a {kind}.").into());
+    let only = "Only decisions, lessons and saved notes can be edited";
+    let refused = || format!("{only}; {id} is a {kind}.");
+    if !["decision", "lesson", "note"].contains(&kind.as_str()) {
+        return Err(refused().into());
     }
-    let path = note_path(store.conn(), id)?.ok_or(only)?;
+    let path = note_path(store.conn(), id)?.ok_or_else(refused)?;
+    // Hand-written notes are of the kind `note` too.
+    let name = Path::new(&path).file_name().unwrap_or_default();
+    if !is_fact_name(&name.to_string_lossy()) {
+        return Err(refused().into());
+    }
     let path = own_note(&memory_folders(store.conn(), data_dir)?, Path::new(&path))?;
     let original = fs::read(&path)?;
     std::str::from_utf8(&original).map_err(|_| "the note is not UTF-8 text")?;

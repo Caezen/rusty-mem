@@ -114,7 +114,7 @@ Claude asks -> MCP helper        -> search database and notes
 
 ### Program
 
-One executable, `rusty-mem`, with these commands: `hook <event>`, `mcp`, `summarise`, `search`, `import claude-mem <file>`, `install`, `uninstall`, `status`. Later: `list`, `show`, `edit`, `delete`.
+One executable, `rusty-mem`, with these commands: `hook <event>`, `mcp`, `summarise`, `search`, `timeline`, `import claude-mem <file>`, `install`, `uninstall`, `status`. Later: `list`, `show`, `edit`, `delete`.
 
 - SQLite is compiled in through `rusqlite` with `bundled`, which includes FTS5.
 - The MCP server is written by hand over stdin/stdout **(call)**. It needs only `initialize`, `ping`, `tools/list` and `tools/call`; the official SDK would bring in an async runtime.
@@ -150,9 +150,10 @@ Chat text is treated as data. The model has no tools, and its reply can only bec
 | File | Contents |
 |---|---|
 | `decision-<slug>-<id>.md`, `lesson-<slug>-<id>.md` | One fact per file, with the reason and how to apply it |
+| `note-<slug>-<id>.md` | One thing Claude was asked to remember that is neither |
 | `chats-<year>-<month>-<machine>.md` | Short chat summaries, newest last; a new part starts at 200 KB |
 
-- Notes use Claude Code's existing header (`name`, `description`, `metadata.type`), plus `source: rusty-mem`. Decisions are `project` and lessons are `feedback`.
+- Notes use Claude Code's existing header (`name`, `description`, `metadata.type`), plus `source: rusty-mem`. Decisions and notes are `project` and lessons are `feedback`.
 - Notes sit directly in the folder, with no subfolders, so other tools that read the folder can find them.
 - Each PC writes its own chat file, which avoids sync conflicts.
 - The short random ID in each decision and lesson name stops two PCs creating the same file.
@@ -173,15 +174,20 @@ Imported claude-mem project names are matched to an alias when exactly one fits.
 
 At most 6,000 characters **(call)**, below Claude Code's 10,000 limit, for the current project:
 
-1. Current decisions and lessons, newest first, one line each with the note's name. They get up to half the space. If some do not fit, a line says how many more can be searched.
+1. Current decisions and lessons, then saved notes, newest first within each, one line each with the note's name. They get up to half the space. If some do not fit, a line says how many more can be searched.
 2. The last five chat summaries, from any PC.
 3. Up to five open to-do items, if the memory folder has a `todo.md`. An open item is a top-level `- [ ]` line. Items with an indented `parked:` line beneath them are skipped. No file means no section.
 
 ### Search tools for Claude
 
-- `search`: a question, up to three rewordings, and optional project, type and dates. Returns short results with IDs, so full text is loaded only when needed. The tool description tells Claude to supply the rewordings.
-- `get`: full text for chosen IDs, with neighbouring activity when asked. This replaces claude-mem's timeline.
-- `remember`: saves a decision or lesson as a note straight away.
+- `search`: a question, up to three rewordings, and optional project, kinds, file and dates. Order is best (default), newest or oldest, and `offset` pages up to the 200th result. Returns short results with IDs, so full text is loaded only when needed. The tool description tells Claude to supply the rewordings.
+- `get`: full text for chosen IDs, with neighbouring activity from the same chat when asked.
+- `timeline`: around one item, given by ID or by a question, the project's items from every chat in date order; five each side, at most 20. Commands are left out unless asked for **(call)**.
+- `remember`: saves a note straight away. Only the text is required. Kind (decision or lesson; otherwise a plain note), title, description, why and how to apply are optional; title and description come from the first sentence **(call)**.
+
+**Files.** A file is matched by the end of its path on whole segments, ignoring ASCII case and slash direction. What is about it is its change records and the summaries whose stretch of chat changed it. Indexes on the records' paths let the newest items for a full path be looked up directly.
+
+**Pages.** The rankings are read 50 deep, and deeper only when a page needs it; what a deeper reading adds goes after what came before, so pages neither repeat nor skip. In date order the matches are every keyword match and the 50 closest by meaning for each wording **(call)**.
 
 **Ranking.** Each wording is searched by keyword (FTS5) and by meaning. The result lists are merged by rank, then superseded notes are moved down. Recent items win only when results are otherwise close.
 

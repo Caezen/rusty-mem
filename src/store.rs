@@ -15,7 +15,7 @@ use crate::paths::private_file;
 use crate::project::{ProjectRef, norm};
 use crate::transcript::{Kind, Record};
 
-const VERSION: i64 = 4;
+const VERSION: i64 = 5;
 const BUSY: Duration = Duration::from_secs(5);
 
 const SCHEMA: &str = "
@@ -117,6 +117,15 @@ ALTER TABLE summaries_4 RENAME TO summaries;
 PRAGMA user_version = 4;
 ";
 
+/// Version 5 finds the records of a file, and the summaries that cover them, without reading
+/// every record. The expression is the one `search::files` asks by.
+const FILES_SCHEMA: &str = "
+CREATE INDEX records_by_path ON records(lower(replace(path, '\\', '/')), at, session_id)
+    WHERE path IS NOT NULL AND kind = 'file_change';
+CREATE INDEX summaries_by_session ON summaries(session_id, to_record);
+PRAGMA user_version = 5;
+";
+
 pub mod deleted;
 
 pub struct Store {
@@ -160,6 +169,9 @@ impl Store {
                 }
                 if found < 4 {
                     tx.execute_batch(IMPORT_SCHEMA)?;
+                }
+                if found < 5 {
+                    tx.execute_batch(FILES_SCHEMA)?;
                 }
                 Ok(())
             })?;
