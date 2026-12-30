@@ -123,22 +123,28 @@ fn restore(data_dir: &Path, chosen: &Path, staging: &Path) -> Outcome {
     let live = data_dir.join("rusty-mem.db");
     let sound = live.is_file() && check(&live).is_ok();
     if sound {
+        // Brought up to this version, so that what it lists can be read.
+        Store::open(data_dir)?;
         let kept = make(data_dir, "-before-restore")?;
         println!("The database as it was is kept as {}", kept.display());
     }
-    // What has been deleted is in the database and in any copy made since.
-    let mut unread = Vec::new();
-    let mut sources = vec![live.clone()];
-    sources.extend(list(data_dir).into_iter().map(|backup| backup.path));
-    for source in sources.iter().filter(|source| source.is_file()) {
-        let applied = open_to_read(source)
+    // What has been deleted is listed in the database and in any copy made since. A sound
+    // database must be read, or nothing is changed.
+    let mut unread = false;
+    if live.is_file() {
+        let applied = open_to_read(&live)
             .map_err(Into::into)
-            .and_then(|conn| apply_deleted(&mut ready, &conn, *source == live));
-        if let Err(e) = applied
-            && *source == live
-        {
-            unread.push(e.to_string());
+            .and_then(|conn| apply_deleted(&mut ready, &conn, true));
+        match applied {
+            Err(e) if sound => return Err(format!("Nothing was changed: {e}").into()),
+            applied => unread = applied.is_err(),
         }
+    }
+    for backup in list(data_dir) {
+        // One that cannot be read has nothing to add.
+        let _ = open_to_read(&backup.path)
+            .map_err(Into::into)
+            .and_then(|conn| apply_deleted(&mut ready, &conn, false));
     }
     // The notes and chat files as they are now, not as they were.
     notes::refresh_configured(&mut ready, data_dir);
@@ -155,7 +161,7 @@ fn restore(data_dir: &Path, chosen: &Path, staging: &Path) -> Outcome {
     copy_over(ready.conn(), conn.conn_mut())?;
     empty_log(conn.conn(), BUSY, false)?;
     println!("Restored {}", chosen.display());
-    if !unread.is_empty() {
+    if unread {
         println!(
             "The list of what you had deleted could not be read from the damaged database, so \
              something deleted since that backup may be back. Check with `rusty-mem list`."

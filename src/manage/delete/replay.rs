@@ -9,8 +9,9 @@ use super::{forget_chat, forget_import, forget_record, forget_row};
 use crate::store::Store;
 use crate::store::deleted::{CHAT, ID, IMPORT, RECORD, hash, mark};
 
-/// Applies the deletions recorded in `from` to `to`. With `current`, `from` is the database
-/// being replaced, whose numbers and written summaries carry over too.
+/// Applies the deletions recorded in `from` to `to`, and takes over how far its numbers had
+/// got. With `current`, `from` is the database being replaced, whose written summaries carry
+/// over too.
 pub fn apply_deleted(
     to: &mut Store,
     from: &Connection,
@@ -24,13 +25,10 @@ pub fn apply_deleted(
         from,
         "SELECT key, value FROM meta WHERE key LIKE 'note_going:%'",
     )?;
-    let numbers = match current {
-        true => from
-            .prepare("SELECT name, seq FROM sqlite_sequence")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<Vec<(String, i64)>>>()?,
-        false => Vec::new(),
-    };
+    let numbers = from
+        .prepare("SELECT name, seq FROM sqlite_sequence")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, i64)>>>()?;
     let unwritten = match current {
         true => Some(
             from.prepare("SELECT id FROM summaries WHERE NOT written")?

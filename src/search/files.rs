@@ -97,7 +97,8 @@ pub fn file_history(conn: &Connection, path: &str, limit: usize) -> rusqlite::Re
 }
 
 /// The summaries of the chats that changed the file at this full path, other than the chat
-/// `session`, newest first. A change record says nothing by itself; these do.
+/// `session`, newest first. A change record says nothing by itself; these do. Only the
+/// file's newest changes are looked at, so that a much-changed file costs no more.
 pub fn file_summaries(
     conn: &Connection,
     path: &str,
@@ -119,12 +120,16 @@ pub fn file_summaries(
     Ok(hits)
 }
 
+/// Looks back over the newest 300 changes.
 const SUMMARIES: &str = concat!(
-    "SELECT d.id FROM (SELECT DISTINCT m.id, m.session_id ",
-    covering!(),
+    "SELECT d.id FROM (SELECT DISTINCT m.id FROM
+         (SELECT r.session_id, r.id FROM records r
+          WHERE r.path IS NOT NULL AND r.kind = 'file_change' AND ",
     path!(),
-    " = ?1) found
-     CROSS JOIN sessions s ON s.id = found.session_id AND s.session_id != ?2
+    " = ?1 AND r.session_id IS NOT (SELECT id FROM sessions WHERE session_id = ?2)
+          ORDER BY r.at DESC LIMIT 300) r
+         CROSS JOIN summaries m ON m.session_id = r.session_id
+             AND m.to_record >= r.id AND m.from_record < r.id) found
      CROSS JOIN docs d ON d.src = 'summary' AND d.src_id = found.id
      ORDER BY d.at DESC, d.id DESC LIMIT ?3"
 );

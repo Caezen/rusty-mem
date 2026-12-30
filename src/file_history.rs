@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{Value, json};
 
@@ -72,6 +73,12 @@ fn text(
     cwd: Option<&str>,
 ) -> rusqlite::Result<Option<String>> {
     conn.busy_timeout(BUSY)?;
+    // Nothing here is worth waiting for the disk: the one row written only saves saying a
+    // thing twice, and folding the log into the database is left to the hooks that capture.
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    // Pages are read where they lie instead of being copied in one by one.
+    conn.pragma_update(None, "mmap_size", 256 * 1024 * 1024)?;
     // An older database waits for another hook to bring it up to date.
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version != VERSION {

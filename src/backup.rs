@@ -3,7 +3,7 @@
 //! consistent copy made while others write, checked before it takes its name.
 
 use std::env;
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -157,9 +157,8 @@ fn if_due(data_dir: &Path, keep: usize) {
     else {
         return;
     };
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock | TryLockError::Error(_)) => return,
+    if lock.try_lock().is_err() {
+        return;
     }
     if keep == 0 || !due(data_dir) {
         return;

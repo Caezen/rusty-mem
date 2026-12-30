@@ -6,7 +6,8 @@ reasons behind the choices are in the [design](superpowers/specs/2026-12-27-rust
 ## Capture
 
 Four hooks (`SessionStart`, `Stop`, `PreCompact`, `SessionEnd`) read what is new in Claude
-Code's transcript. There is no hook on each tool call. Kept are prompts, replies (subagents'
+Code's transcript. Nothing is captured by a hook on each tool call; the one hook that runs
+before a tool is for [file history](#file-history). Kept are prompts, replies (subagents'
 too), shortened commands, the paths of files changed, and the names of other tools with any
 path they were given. The output of tools is not kept. Chats that already exist at install are
 not captured, nor is anything said while Rusty-Mem was uninstalled.
@@ -25,8 +26,8 @@ The process that does this outlives the chat for a short time: it takes up to te
 are waiting, one after another, and exits.
 
 It writes a summary to `chats-<year>-<month>-<PC>.md` and up to three `decision-*.md` or
-`lesson-*.md` notes in the project's memory folder. Notes that Rusty-Mem did not write,
-`MEMORY.md` and `todo.md` are never changed. Claude Code itself may create a `MEMORY.md` in a
+`lesson-*.md` notes in the project's memory folder. Notes that Rusty-Mem did not write and
+`MEMORY.md` are never changed, and `todo.md` only as [asked](#the-to-do-list). Claude Code itself may create a `MEMORY.md` in a
 memory folder that has notes and none.
 
 `claude` is run with your environment as it is. `ANTHROPIC_API_KEY` is left alone because some
@@ -45,10 +46,47 @@ At most 6,000 characters for the current project: current decisions, lessons and
 one line each; the last five chat summaries; and up to five open `- [ ]` items from the memory folder's
 `todo.md`, if it has one.
 
+## File history
+
+A `PreToolUse` hook, matched to `Read` alone, runs before Claude reads a file. If earlier chats
+changed that file and were summarised, it adds at most five lines, newest first: date, kind,
+item number and title, within 800 characters, marked as background, with a pointer to `get`.
+It only adds context: it never allows, denies or asks about the read.
+
+- A file with no summarised change adds nothing; bare "file changed" records say nothing.
+- The present chat's own changes are left out, and a file is told of once in each chat.
+- Only the file's newest 300 changes are looked back over, to stay quick.
+- Passed over: secret files such as `.env`, files outside any known project, reads of part of a
+  file (an `offset`), and subagents' reads.
+- Claude Code waits for the hook, so it never migrates the database and waits at most 50 ms for
+  it. If anything is in the way it says nothing.
+
+`"file_history": false` in `config.json` turns it off: an installed hook then does nothing, and
+`rusty-mem install` takes it out. After updating from 0.1.0, run `install` to add it.
+
+## The to-do list
+
+`todo.md` in the project's memory folder holds one `- [ ]` or `- [x]` line per item, with an
+indented `parked:` line under one that is waiting. Claude's `todo` tool and the command do the
+same:
+
+```
+rusty-mem todo [list] | add <text> | done <item> | reopen <item> | edit <item> --to <text>
+          | park <item> [--reason <why>] | unpark <item> | drop <item>
+```
+
+The list is for the project of the current folder. An item is named by its text, or a part of it
+that only one item has; otherwise nothing changes and the items are listed. Only the lines
+concerned are changed: headings, other lines and line endings stay as they were. `drop` removes
+the item and the indented lines under it, and shows them. A missing file is made with a note
+header. New text is scrubbed of secrets and kept to one line. The file is written through a
+temporary file, and if it changed meanwhile the change is made to the new version.
+
 ## Search
 
-Claude has four tools: `search`, `get` for the full text of a result, `timeline` for what
-happened around it, and `remember` to save something straight away. You can search too:
+Claude has five tools: `search`, `get` for the full text of a result, `timeline` for what
+happened around it, `remember` to save something straight away, and `todo`. You can search
+too:
 
 ```
 rusty-mem search <words> [--also <rewording>]... [--project <name>] [--kind <kind>]...
@@ -84,7 +122,7 @@ program.
 
 ## Saving something to remember
 
-`remember` needs only the text. With no kind it writes `note-<slug>-<id>.md`; a decision or a
+`remember` needs only the text. With no kind, or `note`, it writes `note-<slug>-<id>.md`; a decision or a
 lesson writes `decision-*.md` or `lesson-*.md`, with why and how to apply it if given. The title
 and description are taken from the first sentence when they are not given. Such notes are listed
 at the start of a chat, and are replaced, edited and deleted in the same way.
@@ -97,12 +135,12 @@ rusty-mem list [--project <name>] [--kind <kind>]... [--file <path>] [--since <d
 rusty-mem show <id>... [--around <n>] [--json]
 rusty-mem edit <id>
 rusty-mem delete <id>... | --chat <session or record id> | --project <name>
-          [--yes] [--dry-run]
+          [--yes] [--dry-run] [--backups]
 ```
 
 The IDs are those `search` and `list` print. These commands are for you; Claude is not offered
 them. They only ever change files Rusty-Mem wrote, in a memory folder. `MEMORY.md`, `todo.md`
-and notes without `source: rusty-mem` are shown but never changed.
+(which `todo` changes) and notes without `source: rusty-mem` are shown but never changed.
 
 `edit` opens a copy of a decision, lesson or saved note in `VISUAL`, `EDITOR`, or Notepad (`vi` elsewhere);
 put quotes around a path with spaces if arguments follow it. An editor that returns at once
@@ -131,9 +169,30 @@ named. A summary or note asked for by ID is kept while its file cannot be change
 
 What is deleted stays deleted when transcripts are read again or claude-mem is imported again.
 The list kept for this holds IDs and hashes, not text. The text is overwritten in Rusty-Mem's
-database. It is still in Claude Code's own transcripts, and may be in a summary or note made
+database. Backups made earlier keep it until they age out, unless `--backups` removes them; a
+[restore](#backups) does not bring it back. It is still in Claude Code's own transcripts, and may be in a summary or note made
 from it, in synced copies of a note and in git history. `uninstall --delete-data` removes the
 list with the rest of the data, so a later import would bring imported items back.
+
+## Backups
+
+When a chat starts and the newest backup is over 24 hours old, a process of its own copies the
+database to `backups` in the data folder; no chat waits for it. The copy is consistent while
+others write, is checked (`quick_check`) before it takes its name, and the newest seven are
+kept. None is made when the free space is under twice the database's size.
+
+```
+rusty-mem backup [--list]
+rusty-mem restore <file> [--yes]
+```
+
+`restore` takes a name from the list, or any path. It checks the file, asks, keeps the present
+database as one more backup, and then copies the chosen one into the database, so that open
+chats need not be closed. What you deleted after that backup stays deleted. Capture reads the
+transcripts again from where the backup had got to. A summary deleted since then may be made
+again if its chat goes on. If the database itself is damaged, it is moved into `backups` first;
+if its list of deletions cannot be read, you are told. Notes and chat files are not part of a
+backup and are not changed by a restore.
 
 ## Importing from claude-mem
 
@@ -157,6 +216,8 @@ Settings are in `config.json` in the data folder:
 - `model`: `sonnet` unless set; `none` turns summaries off.
 - `claude_path`: where `claude` is, if it is not on the `PATH`.
 - `machine_name`: what this PC is called in chat file names.
+- `backups`: how many backups to keep, 7 unless set; `0` turns the daily one off.
+- `file_history`: `false` turns [file history](#file-history) off.
 - `extra_note_folders`: other folders of Markdown notes to search, such as
   `["/absolute/path/to/notes"]`. A leading `~` means your home folder; relative paths are
   ignored with a warning.

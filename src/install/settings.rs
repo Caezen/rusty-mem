@@ -1,5 +1,6 @@
 //! Claude Code's `settings.json`: adds and removes our hooks and leaves the rest as it was,
 //! in the same order, with the same numbers and, where it is plain, the same indentation.
+//! long-file: ok, the tests of the careful writing sit beside it.
 
 use std::collections::HashSet;
 use std::fs;

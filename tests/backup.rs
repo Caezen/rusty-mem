@@ -325,11 +325,19 @@ fn a_damaged_database_is_restored_over() {
     home.write("s1", None, &[prompt("first words")]);
     home.hook("Stop", "s1");
     let copy = backup(&home);
+    home.write("s1", None, &[prompt("second words")]);
+    home.hook("Stop", "s1");
+    let used = home.number("SELECT max(id) FROM records");
+    let newer = backup(&home);
     fs::write(home.data().join("rusty-mem.db"), "scribbled over").unwrap();
     let output = run(&home, &["restore", &name(&copy), "--yes"]);
     assert!(output.status.success(), "{output:?}");
     assert!(said(&output).contains("damaged"), "{output:?}");
     assert_eq!(records(&home), 1);
+    // Numbers that a newer copy shows were used are not used again.
+    assert!(newer.exists());
+    read_again(&home, "s1");
+    assert!(home.number("SELECT max(id) FROM records") > used);
 }
 
 #[test]
