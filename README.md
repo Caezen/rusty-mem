@@ -21,11 +21,12 @@ of claude-mem.
 - Removes keys, passwords and tokens that match known patterns before anything is stored.
 
 **Recalls**
-- Starts each new chat with the current decisions and lessons, the last five summaries and open
-  to-do items.
+- Starts each new chat with the current decisions, lessons and saved notes, the last five
+  summaries and open to-do items.
 - Gives Claude tools to search past chats by meaning as well as by exact words, read a result in
-  full, and save a decision or lesson straight away.
-- Searches from the command line too, by project, kind and date.
+  full, see what happened around it, and save something to remember straight away.
+- Searches from the command line too, by project, kind, file and date, best match, newest or
+  oldest first.
 
 **Stays in your control**
 - Lists, shows, edits and deletes what is kept. What you delete stays deleted.
@@ -171,13 +172,13 @@ Anthropic through Claude Code, with your own login:
 
 - To summarise a chat, up to 100 KB of what is new in it (prompts, replies, commands and files
   changed), with what earlier parts of it were summarised as and the names and descriptions of
-  the decisions and lessons already saved for the project, goes to the `sonnet` model. This
-  happens when a chat ends or is compacted, and **while it is still open**: any chat open for
-  over about 15 minutes with work in it is sent, in parts at least 10 minutes apart unless 80 KB
-  is waiting. **This uses your Claude usage allowance**, more for long
-  chats than for short ones. If `ANTHROPIC_API_KEY` is set, `claude` may bill that key instead.
-- A new chat is started with the project's decisions and lessons, recent summaries and open
-  items from its `todo.md`.
+  the decisions, lessons and notes already saved for the project, goes to the `sonnet` model.
+  This happens when a chat ends or is compacted, and **while it is still open**: any chat open
+  for over about 15 minutes with work in it is sent, in parts at least 10 minutes apart unless
+  80 KB is waiting. **This uses your Claude usage allowance**, more for long chats than for
+  short ones. If `ANTHROPIC_API_KEY` is set, `claude` may bill that key instead.
+- A new chat is started with the project's decisions, lessons and saved notes, recent summaries
+  and open items from its `todo.md`.
 - What Claude finds by searching becomes part of that chat.
 
 **Search covers every project** unless it is told to keep to one. A chat in one project can

@@ -229,7 +229,7 @@ fn filters_by_project_kind_and_date() {
     assert_eq!(count(project("DEMO")), 2);
     assert_eq!(count(project("unknown")), 0);
     let q = Query {
-        kind: Some("command".to_string()),
+        kinds: vec!["command".to_string()],
         ..pelican()
     };
     let hits = home.search(q);
@@ -379,3 +379,5 @@ fn only_real_dates_are_dates() {
         assert!(!is_date(bad), "{bad}");
     }
 }
+
+mod options;

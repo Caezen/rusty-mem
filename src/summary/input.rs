@@ -6,6 +6,7 @@ use std::time::SystemTime;
 
 use rusqlite::Connection;
 
+use crate::note_writer::is_fact_name;
 use crate::notes::parse::parse;
 use crate::private::hide;
 use crate::scrub::scrub;
@@ -152,7 +153,7 @@ fn middle_out(text: String, room: usize) -> String {
     )
 }
 
-/// The names and descriptions of the decisions and lessons in a folder, newest first. With
+/// The names and descriptions of the decisions, lessons and notes in a folder, newest first. With
 /// `project`, only those of that project.
 pub(super) fn existing_notes(dir: &Path, project: Option<&str>) -> Vec<(String, String)> {
     let mut found: Vec<(SystemTime, String, String, String)> = Vec::new();
@@ -161,7 +162,7 @@ pub(super) fn existing_notes(dir: &Path, project: Option<&str>) -> Vec<(String, 
         let Some(name) = file.strip_suffix(".md") else {
             continue;
         };
-        if !(name.starts_with("decision-") || name.starts_with("lesson-")) {
+        if !is_fact_name(name) {
             continue;
         }
         let Ok(text) = fs::read_to_string(entry.path()) else {

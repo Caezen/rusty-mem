@@ -1,116 +1,13 @@
 //! Runs `rusty-mem mcp` and talks to it as Claude Code would.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-const BACKGROUND: &str = "These are stored notes";
-
-struct Server {
-    home: tempfile::TempDir,
-    child: Child,
-    input: Option<ChildStdin>,
-    output: BufReader<ChildStdout>,
-    id: u64,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Server {
-    fn start() -> Server {
-        let home = tempfile::tempdir().unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_rusty-mem"))
-            .arg("mcp")
-            .env("RUSTY_MEM_DATA_DIR", home.path().join("data"))
-            .env("CLAUDE_CONFIG_DIR", home.path().join("claude"))
-            .env("CLAUDE_PROJECT_DIR", home.path().join("work"))
-            .env(
-                "RUSTY_MEM_PROJECTS_DIR",
-                home.path().join("claude/projects"),
-            )
-            .env("RUSTY_MEM_BIN_DIR", home.path().join("bin"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        Server {
-            input: child.stdin.take(),
-            output: BufReader::new(child.stdout.take().unwrap()),
-            home,
-            child,
-            id: 0,
-        }
-    }
-
-    fn database(&self) -> PathBuf {
-        self.home.path().join("data/rusty-mem.db")
-    }
-
-    fn note(&self, name: &str, text: &str) {
-        let memory = self.home.path().join("claude/projects/-work-demo/memory");
-        fs::create_dir_all(&memory).unwrap();
-        fs::write(memory.join(format!("{name}.md")), text).unwrap();
-    }
-
-    fn send(&mut self, line: &[u8]) {
-        let input = self.input.as_mut().unwrap();
-        input.write_all(line).unwrap();
-        input.write_all(b"\n").unwrap();
-    }
-
-    fn receive(&mut self) -> Value {
-        let mut line = String::new();
-        assert!(
-            self.output.read_line(&mut line).unwrap() > 0,
-            "server stopped"
-        );
-        let reply: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(reply["jsonrpc"], "2.0");
-        reply
-    }
-
-    fn request(&mut self, method: &str, params: Value) -> Value {
-        self.id += 1;
-        let request = json!({"jsonrpc": "2.0", "id": self.id, "method": method, "params": params});
-        self.send(request.to_string().as_bytes());
-        let reply = self.receive();
-        assert_eq!(reply["id"], self.id);
-        reply
-    }
-
-    /// The text of a tool call, and whether it was an error.
-    fn call(&mut self, tool: &str, arguments: Value) -> (String, bool) {
-        let reply = self.request("tools/call", json!({"name": tool, "arguments": arguments}));
-        let result = &reply["result"];
-        let text = result["content"][0]["text"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{reply}"));
-        (text.to_string(), result["isError"] == true)
-    }
-
-    fn search(&mut self, query: &str) -> String {
-        let (text, error) = self.call("search", json!({"query": query}));
-        assert!(!error, "{text}");
-        text
-    }
-
-    /// The ID of the first hit.
-    fn first_id(text: &str) -> i64 {
-        let start = text.find("\n[").expect("a hit") + 2;
-        let end = start + text[start..].find(']').unwrap();
-        text[start..end].parse().unwrap()
-    }
-}
+mod mcp_server;
+use mcp_server::{BACKGROUND, Server, saved};
 
 #[test]
 fn handshake_and_tool_list() {
@@ -133,7 +30,8 @@ fn handshake_and_tool_list() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["search", "get", "remember"]);
+    assert_eq!(names, ["search", "get", "timeline", "remember"]);
+    assert_eq!(tools[3]["inputSchema"]["required"], json!(["body"]));
     assert_eq!(tools[0]["inputSchema"]["required"], json!(["query"]));
     assert_eq!(tools[1]["inputSchema"]["required"], json!(["ids"]));
 }
@@ -230,6 +128,25 @@ fn bad_input_keeps_the_server_alive() {
         ("get", json!({"ids": ["1"]})),
         ("get", json!({"ids": (1..=21).collect::<Vec<_>>()})),
         ("get", json!({"ids": [1], "around": -1})),
+        ("search", json!({"query": "x", "kinds": "reply"})),
+        ("search", json!({"query": "x", "kinds": [1]})),
+        ("search", json!({"query": "x", "kinds": vec!["a"; 21]})),
+        ("search", json!({"query": "x", "kind": 1})),
+        ("search", json!({"query": "x", "sort": "random"})),
+        ("search", json!({"query": "x", "sort": 1})),
+        ("search", json!({"query": "x", "offset": -1})),
+        ("search", json!({"query": "x", "offset": 200})),
+        ("search", json!({"query": "x", "offset": "10"})),
+        ("search", json!({"query": "x", "file": 1})),
+        ("search", json!({"query": "x", "file": "  "})),
+        ("search", json!({"query": "x", "file": "x".repeat(1001)})),
+        ("timeline", json!({})),
+        ("timeline", json!({"id": 1, "query": "x"})),
+        ("timeline", json!({"id": "1"})),
+        ("timeline", json!({"query": "  "})),
+        ("timeline", json!({"id": 1, "before": -1})),
+        ("timeline", json!({"id": 1, "after": "2"})),
+        ("timeline", json!({"id": 1, "kinds": "reply"})),
     ] {
         let (text, error) = server.call(tool, arguments.clone());
         assert!(error, "{tool} {arguments}: {text}");
@@ -287,36 +204,10 @@ fn stops_when_stdin_closes() {
     assert!(status.success());
 }
 
-impl Server {
-    /// The memory folder of the project the server is run for, once Claude Code has a
-    /// folder for that project.
-    fn open_project(&self) -> PathBuf {
-        let name: String = self
-            .home
-            .path()
-            .join("work")
-            .to_string_lossy()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
-        let folder = self.home.path().join("claude/projects").join(name);
-        fs::create_dir_all(&folder).unwrap();
-        folder.join("memory")
-    }
-}
-
 fn decision(description: &str) -> Value {
     json!({"kind": "decision", "title": "Export format", "description": description,
         "body": "Exports use semicolons.", "why": "The user asked.",
         "how_to_apply": "Every new export."})
-}
-
-/// The name `remember` says it saved.
-fn saved(text: &str) -> String {
-    let name = text
-        .strip_prefix("Saved as ")
-        .unwrap_or_else(|| panic!("{text}"));
-    name.split_once('.').unwrap().0.to_string()
 }
 
 #[test]
@@ -373,7 +264,7 @@ fn remember_refuses_what_it_cannot_keep() {
     let memory = server.open_project();
     for (field, value) in [
         ("kind", json!("note")),
-        ("title", json!("  ")),
+        ("title", json!(7)),
         ("body", Value::Null),
         ("why", json!(3)),
         ("description", json!("x".repeat(301))),
@@ -392,9 +283,9 @@ fn remember_refuses_what_it_cannot_keep() {
 fn any_kind_can_be_asked_for() {
     let mut server = Server::start();
     let tools = server.request("tools/list", json!({}))["result"]["tools"].clone();
-    let kind = &tools[0]["inputSchema"]["properties"]["kind"];
-    assert_eq!(kind["type"], "string");
-    assert!(kind["enum"].is_null(), "{kind}");
+    let kind = &tools[0]["inputSchema"]["properties"]["kinds"];
+    assert_eq!(kind["items"]["type"], "string");
+    assert!(kind["items"]["enum"].is_null(), "{kind}");
     let description = kind["description"].as_str().unwrap();
     for common in [
         "decision",
@@ -406,4 +297,50 @@ fn any_kind_can_be_asked_for() {
     ] {
         assert!(description.contains(common), "{description}");
     }
+}
+
+#[test]
+fn search_pages_and_says_when_there_may_be_more() {
+    let mut server = Server::start();
+    for n in 0..5 {
+        server.note(&format!("tide-{n}"), "The pelican nests here.");
+    }
+    let (first, _) = server.call("search", json!({"query": "pelican", "limit": 3}));
+    assert!(first.contains("search again with offset 3."), "{first}");
+    let (rest, _) = server.call(
+        "search",
+        json!({"query": "pelican", "limit": 3, "offset": 3}),
+    );
+    assert!(!rest.contains("may be more"), "{rest}");
+    assert_eq!(rest.matches("\n[").count(), 2, "{rest}");
+    // The single `kind` is still taken.
+    let (text, _) = server.call("search", json!({"query": "pelican", "kind": "reply"}));
+    assert!(text.contains("Nothing found."), "{text}");
+}
+
+#[test]
+fn timeline_marks_its_anchor() {
+    let mut server = Server::start();
+    server.note("tides", "The pelican nests here.");
+    server.note("birds", "A cormorant too.");
+    let id = Server::first_id(&server.search("pelican"));
+    let (text, error) = server.call("timeline", json!({"id": id}));
+    assert!(!error && text.starts_with(BACKGROUND), "{text}");
+    assert!(text.contains(&format!("\n> [{id}] ")), "{text}");
+    assert!(text.contains("cormorant"), "{text}");
+    let (by_query, _) = server.call(
+        "timeline",
+        json!({"query": "pelican", "before": 0, "after": 0}),
+    );
+    assert!(by_query.contains(&format!("\n> [{id}] ")), "{by_query}");
+    assert!(!by_query.contains("cormorant"), "{by_query}");
+    let (missing, error) = server.call("timeline", json!({"id": 999}));
+    assert!(
+        !error && missing.contains("No item has the ID 999."),
+        "{missing}"
+    );
+    let (nothing, error) = server.call("timeline", json!({"query": "qqvx"}));
+    assert!(!error && nothing.contains("Nothing found."), "{nothing}");
+    let (wrong, error) = server.call("timeline", json!({"id": id, "project": "ferry"}));
+    assert!(!error && wrong.contains("Known projects"), "{wrong}");
 }
