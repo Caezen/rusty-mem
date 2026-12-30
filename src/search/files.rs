@@ -1,0 +1,97 @@
+//! What is about a file: the records with its path, and the summaries of the chats that
+//! changed it.
+
+use rusqlite::Connection;
+
+use super::{Hit, load};
+
+/// Longer than any path.
+const MAX_PATH: usize = 1000;
+
+/// A path as it is compared: `records_by_path` is an index on this expression.
+macro_rules! path {
+    () => {
+        r"lower(replace(r.path, '\', '/'))"
+    };
+}
+
+/// The summaries whose records hold a change to the file the condition that follows names.
+macro_rules! covering {
+    () => {
+        "FROM records r CROSS JOIN summaries m ON m.session_id = r.session_id
+             AND m.to_record >= r.id AND m.from_record < r.id
+         WHERE r.path IS NOT NULL AND r.kind = 'file_change' AND "
+    };
+}
+
+/// The path is the wanted one, or ends with it after a `/`. Takes three values.
+macro_rules! ends {
+    () => {
+        concat!(
+            "(",
+            path!(),
+            " = ? OR substr(",
+            path!(),
+            ", -length(?)) = ?)"
+        )
+    };
+}
+
+/// A condition on `docs d` that keeps what is about one file. Its values are `about_values`.
+pub(super) const ABOUT: &str = concat!(
+    " AND (d.src = 'record' AND d.src_id IN
+          (SELECT r.id FROM records r WHERE r.path IS NOT NULL AND ",
+    ends!(),
+    ") OR d.src = 'summary' AND d.src_id IN (SELECT m.id ",
+    covering!(),
+    ends!(),
+    "))"
+);
+
+/// The newest items about a full path, looked up in `records_by_path`.
+pub(super) const HISTORY: &str = concat!(
+    "SELECT d.id, d.at FROM records r CROSS JOIN docs d ON d.src = 'record' AND d.src_id = r.id
+     WHERE r.path IS NOT NULL AND ",
+    path!(),
+    " = ?1
+     UNION SELECT d.id, d.at FROM (SELECT m.id ",
+    covering!(),
+    path!(),
+    " = ?1) found CROSS JOIN docs d ON d.src = 'summary' AND d.src_id = found.id
+     ORDER BY 2 DESC, 1 DESC LIMIT ?2"
+);
+
+/// A file as it was asked for, in the form stored paths are compared in: forward slashes and
+/// lower-case ASCII. `None` if it names no file.
+pub fn wanted_file(file: &str) -> Option<String> {
+    let mut file = file.trim().replace('\\', "/").to_ascii_lowercase();
+    while let Some(rest) = file.strip_prefix("./") {
+        file = rest.to_string();
+    }
+    let file = file.trim_end_matches('/');
+    (!file.is_empty() && file.chars().count() <= MAX_PATH).then(|| file.to_string())
+}
+
+/// The values of `ABOUT`.
+pub(super) fn about_values(wanted: &str) -> Vec<String> {
+    let end = format!("/{}", wanted.trim_start_matches('/'));
+    let one = [wanted.to_string(), end.clone(), end];
+    one.iter().chain(&one).cloned().collect()
+}
+
+/// The newest items about the file at this full path, newest first.
+pub fn file_history(conn: &Connection, path: &str, limit: usize) -> rusqlite::Result<Vec<Hit>> {
+    let Some(path) = wanted_file(path) else {
+        return Ok(Vec::new());
+    };
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let ids = conn
+        .prepare_cached(HISTORY)?
+        .query_map((path, limit), |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    let mut hits = Vec::new();
+    for id in ids {
+        hits.extend(load(conn, id, &[])?.map(|found| found.hit));
+    }
+    Ok(hits)
+}
