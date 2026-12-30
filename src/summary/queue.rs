@@ -8,6 +8,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
+use super::part::worth_ending;
 use crate::config::{Config, NO_MODEL};
 use crate::project::folder_key;
 use crate::scrub::scrub;
@@ -16,11 +17,6 @@ use crate::{capture, log};
 
 /// How long nothing must have happened for a chat to be taken as over, or left open.
 const IDLE: Duration = Duration::from_secs(30 * 60);
-/// An open chat is summarised in part once this much is new, in bytes of what was said,
-/// changed and run.
-const PART_BYTES: i64 = 40 * 1024;
-/// Or once the oldest of what is new is this old, in seconds.
-const PART_AGE: i64 = 15 * 60;
 /// The longest a chat start goes without having the transcripts looked through, in seconds.
 const SWEEP_EVERY: i64 = 30 * 60;
 /// The sweep leaves older chats alone: a long backlog is not worth the allowance.
@@ -50,60 +46,7 @@ pub fn queue(tx: &Transaction, session: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Queues an open chat for a part summary if one is due, and says whether a summariser
-/// should be started. A chat already queued is left as it is, since queuing it again would
-/// start its attempts again, and nothing is started while it waits out a failure.
-pub fn checkpoint(
-    store: &mut Store,
-    config: &Config,
-    projects_dir: &Path,
-    session_id: &str,
-) -> rusqlite::Result<bool> {
-    if config.as_it_goes_off {
-        return Ok(false);
-    }
-    let folder = folder_key(projects_dir);
-    store.write(|tx| {
-        if paused(tx, &folder)? {
-            return Ok(false);
-        }
-        let found: Option<(i64, i64, Option<bool>)> = tx
-            .query_row(
-                "SELECT s.id, coalesce(s.summarised_to, 0),
-                     j.attempts >= ?2 OR j.not_before > unixepoch()
-                 FROM sessions s LEFT JOIN jobs j ON j.session_id = s.id
-                 WHERE s.session_id = ?1",
-                (session_id, MAX_ATTEMPTS),
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let Some((session, from, waiting)) = found else {
-            return Ok(false);
-        };
-        if waiting == Some(true) || !worth(tx, session, from)? || !enough(tx, session, from)? {
-            return Ok(false);
-        }
-        if waiting.is_none() {
-            queue(tx, session)?;
-        }
-        Ok(true)
-    })
-}
-
-/// Whether what is new in an open chat is large enough, or old enough, to summarise now.
-fn enough(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<bool> {
-    // Read through `records_by_session`, so only what is new is looked at.
-    conn.query_row(
-        "SELECT coalesce(sum(length(CAST(text AS BLOB)))
-                 FILTER (WHERE kind IN ('prompt', 'reply', 'file_change', 'command')), 0) >= ?3
-             OR coalesce((julianday('now') - julianday(min(nullif(at, '')))) * 86400 >= ?4, 0)
-         FROM records WHERE session_id = ?1 AND id > ?2",
-        (session, from, PART_BYTES, PART_AGE),
-        |r| r.get(0),
-    )
-}
-
-fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+pub(super) fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT CAST(value AS TEXT) FROM meta WHERE key = ?1",
         [key],
@@ -174,8 +117,22 @@ pub fn turned_on(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()>
             "DELETE FROM meta WHERE key = ?1",
             [format!("uninstalled:{folder}")],
         )?;
+        pass_over(tx, Some(&folder))?;
         Ok(())
     })
+}
+
+/// Counts what is already stored as summarised, in one projects folder or in all, so that
+/// none of it is sent. A chat whose reply is saved and not yet written is left as it is.
+fn pass_over(tx: &Transaction, folder: Option<&str>) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE sessions SET summarised_to = coalesce(
+             (SELECT max(id) FROM records WHERE session_id = sessions.id), summarised_to)
+         WHERE (?1 IS NULL OR projects = ?1)
+             AND id NOT IN (SELECT session_id FROM summaries WHERE NOT written)",
+        [folder],
+    )?;
+    Ok(())
 }
 
 /// Whether chats are to be summarised. A `config.json` that cannot be read stops it, since
@@ -211,6 +168,7 @@ pub fn allowed(store: &mut Store, data_dir: &Path, config: &Config) -> rusqlite:
                 "INSERT OR REPLACE INTO meta(key, value) VALUES ('on_since', unixepoch())",
                 [],
             )?;
+            pass_over(tx, None)?;
             Ok(())
         })?;
     }
@@ -344,23 +302,27 @@ pub fn wanted(conn: &Connection, projects_dir: &Path) -> rusqlite::Result<bool> 
     if paused(conn, &folder)? {
         return Ok(false);
     }
+    Ok(!swept_lately(conn, &folder)?)
+}
+
+pub(super) fn swept_lately(conn: &Connection, folder: &str) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM meta
+        "SELECT EXISTS(SELECT 1 FROM meta
              WHERE key = ?1 AND unixepoch() - CAST(value AS INTEGER) < ?2)",
         (format!("swept:{folder}"), SWEEP_EVERY),
         |r| r.get(0),
     )
 }
 
-/// Whether part of a chat is worth a summary: it changed a file, or was asked three things.
-pub(super) fn worth(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT coalesce(sum(kind = 'file_change'), 0) > 0
-             OR coalesce(sum(kind = 'prompt' AND agent_id IS NULL), 0) >= 3
-         FROM records WHERE session_id = ?1 AND id > ?2",
-        (session, from),
-        |r| r.get(0),
-    )
+/// Nothing from before this is caught up. It is set when summaries are turned on again, and
+/// when this profile is installed again.
+pub(super) fn on_since(conn: &Connection, folder: &str) -> rusqlite::Result<i64> {
+    let mut on_since = 0;
+    for key in ["on_since".to_string(), format!("on_since:{folder}")] {
+        let at = meta(conn, &key)?.and_then(|at| at.parse::<i64>().ok());
+        on_since = on_since.max(at.unwrap_or(0));
+    }
+    Ok(on_since)
 }
 
 /// Captures what no hook did and queues every chat that has lately gone quiet with
@@ -381,12 +343,7 @@ pub(super) fn sweep(
     if let Err(e) = capture::sweep(store, projects_dir, IDLE) {
         log::write(data_dir, &scrub(&format!("sweep: {e}")));
     }
-    // Set when summaries are turned on again, and when this profile is installed again.
-    let mut on_since = 0;
-    for key in ["on_since".to_string(), format!("on_since:{folder}")] {
-        let at = meta(store.conn(), &key)?.and_then(|at| at.parse::<i64>().ok());
-        on_since = on_since.max(at.unwrap_or(0));
-    }
+    let on_since = on_since(store.conn(), &folder)?;
     store.write(|tx| {
         let mut statement = tx.prepare(
             "SELECT id, coalesce(summarised_to, 0) FROM sessions s
@@ -402,7 +359,7 @@ pub(super) fn sweep(
             .query_map(values, |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
         for (session, from) in quiet {
-            if worth(tx, session, from)? {
+            if worth_ending(tx, session, from)? {
                 queue(tx, session)?;
             }
         }

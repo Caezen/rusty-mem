@@ -311,3 +311,21 @@ impl Home {
         });
     }
 }
+
+impl Home {
+    /// Our hooks in Claude Code's settings, as `install` leaves them.
+    pub fn hooks_on(&self) {
+        let stop = json!({"type": "command", "command": "rusty-mem", "args": ["hook", "Stop"]});
+        let settings = json!({"hooks": {"Stop": [{"hooks": [stop]}]}});
+        let file = self.dir.path().join("claude/settings.json");
+        fs::write(file, settings.to_string()).unwrap();
+    }
+
+    /// The calls that asked for a summary.
+    pub fn asked(&self) -> usize {
+        self.calls()
+            .iter()
+            .filter(|call| call["input"].is_string())
+            .count()
+    }
+}

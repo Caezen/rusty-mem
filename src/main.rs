@@ -179,6 +179,8 @@ fn run_check(args: &[String]) -> ExitCode {
 /// Summarises the chats that are due. Hooks start this on its own, with no window.
 fn run_summarise(args: &[String]) -> ExitCode {
     let retry = args.first().is_some_and(|arg| arg == "--retry");
+    // By hand, everything is looked through; hooks name the folder, and do so often.
+    let full = args[usize::from(retry)..].is_empty();
     let projects = match &args[usize::from(retry)..] {
         [] => paths::projects_dir(),
         [flag, folder] if flag == "--projects" => Some(folder.into()),
@@ -198,7 +200,7 @@ fn run_summarise(args: &[String]) -> ExitCode {
     };
     match retried
         .map_err(Into::into)
-        .and_then(|()| summary::run(&dir, &projects))
+        .and_then(|()| summary::run(&dir, &projects, full))
     {
         Ok(count) => {
             println!("Summarised {count}.");
