@@ -233,10 +233,6 @@ fn a_database_that_cannot_be_used_means_silence() {
     let database = home.data().join("rusty-mem.db");
 
     let other = home.database();
-    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    quietly(&home, &tides);
-    other.execute_batch("ROLLBACK").unwrap();
-
     other.execute_batch("PRAGMA user_version = 4").unwrap();
     quietly(&home, &tides);
     let version: i64 = other
@@ -430,6 +426,28 @@ fn doc(
         .unwrap()
         .execute((id, body))
         .unwrap();
+}
+
+#[test]
+fn a_file_is_told_of_while_the_database_is_being_written() {
+    let home = home();
+    chat(&home, "s1", "Mended the quay", &["quay.rs"]);
+    let path = file(&home, "quay.rs");
+    // As a summariser does. That it was told cannot be noted, so it is told again.
+    let writer = home.database();
+    writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    for _ in 0..2 {
+        let start = Instant::now();
+        assert!(context(&read(&home, "s2", &path)).contains("quay"));
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert!(context(&read(&home, "s2", &path)).contains("quay"));
+    assert_eq!(read(&home, "s2", &path), "");
 }
 
 #[test]

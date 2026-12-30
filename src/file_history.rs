@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension};
 use serde_json::{Value, json};
 
 use crate::capture::chat_folder;
@@ -137,16 +137,26 @@ fn text(
     if found.is_empty() {
         return Ok(None);
     }
+    // Another program may be writing, as after a compaction. Better to say it twice than not.
+    let first = match mark_told(conn, session, &key) {
+        Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => true,
+        marked => marked?,
+    };
+    Ok(first.then(|| lines(&found)))
+}
+
+/// Notes that this chat has been told of the file; false if another hook just did.
+fn mark_told(conn: &Connection, session: &str, key: &str) -> rusqlite::Result<bool> {
+    let marked = conn.execute(
+        "INSERT OR IGNORE INTO history_shown(session_id, path, at)
+         VALUES (?1, ?2, unixepoch())",
+        [session, key],
+    )?;
     conn.execute(
         "DELETE FROM history_shown WHERE at < unixepoch('now', ?1)",
         [REMEMBERED],
     )?;
-    let marked = conn.execute(
-        "INSERT OR IGNORE INTO history_shown(session_id, path, at)
-         VALUES (?1, ?2, unixepoch())",
-        [session, &key],
-    )?;
-    Ok((marked == 1).then(|| lines(&found)))
+    Ok(marked == 1)
 }
 
 /// Whether the file is under the chat's folder or that of a project seen before.

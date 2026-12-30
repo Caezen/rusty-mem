@@ -274,7 +274,7 @@ fn only_one_runs_at_a_time() {
     home.chat("s1", &chat_lines());
     let lock = fs::File::create(home.data().join("summarise.lock")).unwrap();
     lock.lock().unwrap();
-    assert_eq!(home.good(), 0);
+    assert_eq!(home.summarise_now(&[]), 0);
     assert!(home.calls().is_empty());
     drop(lock);
     assert_eq!(home.good(), 1);

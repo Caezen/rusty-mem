@@ -216,7 +216,17 @@ impl Home {
         command
     }
 
+    /// Waits first for a summariser that a hook left running: while it has its turn, another
+    /// does nothing.
     pub fn summarise(&self, envs: &[(&str, &str)]) -> usize {
+        wait_until("a summariser is still running", || {
+            fs::File::create(self.data().join("summarise.lock"))
+                .is_ok_and(|lock| lock.try_lock().is_ok())
+        });
+        self.summarise_now(envs)
+    }
+
+    pub fn summarise_now(&self, envs: &[(&str, &str)]) -> usize {
         let output: Output = self
             .command(&["summarise"])
             .envs(envs.iter().copied())
