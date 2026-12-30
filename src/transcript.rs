@@ -1,11 +1,13 @@
 //! Reads lines of a Claude Code transcript (JSON Lines) into records worth keeping.
 //! Fields are looked up one by one, so new or missing fields never fail a line.
 
+use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::Value;
 
+use crate::exclude::Exclusions;
 use crate::private::{self, Hider};
 use crate::scrub::{is_secret_path, scrub};
 
@@ -60,13 +62,21 @@ pub struct Record {
     pub at: String,
 }
 
-/// The records in one transcript line; none if it is not worth keeping or cannot be read.
-pub fn parse_line(line: &[u8]) -> Vec<Record> {
+/// The records in one transcript line, none if it is not worth keeping or cannot be read,
+/// and whether it was said in an excluded folder.
+pub fn parse_line(line: &[u8], exclude: &Exclusions) -> (Vec<Record>, bool) {
     let Ok(value) = serde_json::from_slice::<Value>(line) else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
+    let records = records(&value, exclude);
+    let folder = value["cwd"].as_str().map(Path::new);
+    let excluded = !records.is_empty() && folder.is_some_and(|cwd| exclude.folder(cwd));
+    (records, excluded)
+}
+
+fn records(value: &Value, exclude: &Exclusions) -> Vec<Record> {
     let user = match value["type"].as_str() {
-        Some("attachment") => return queued_prompt(&value),
+        Some("attachment") => return queued_prompt(value),
         Some("user") => true,
         Some("assistant") => false,
         _ => return Vec::new(),
@@ -74,7 +84,7 @@ pub fn parse_line(line: &[u8]) -> Vec<Record> {
     let Some(uuid) = value["uuid"].as_str() else {
         return Vec::new();
     };
-    if user && !is_typed_by_the_person(&value) {
+    if user && !is_typed_by_the_person(value) {
         return Vec::new();
     }
     let record = |index: usize, kind, text, tool, path| Record {
@@ -114,7 +124,7 @@ pub fn parse_line(line: &[u8]) -> Vec<Record> {
             }
             ("tool_use", false) => {
                 let name = block["name"].as_str()?;
-                let (kind, text, path) = tool_use(name, &block["input"])?;
+                let (kind, text, path) = tool_use(name, &block["input"], exclude)?;
                 Some(record(i, kind, text, Some(name.to_string()), path))
             }
             _ => None,
@@ -176,8 +186,7 @@ fn prompt_text(raw: &str, hider: &mut Hider) -> Option<String> {
     let hidden = hider.hide(&text);
     let typed = !HARNESS_PREFIXES.iter().any(|p| text.trim().starts_with(p));
     // A prompt that is only private is not kept.
-    (typed && !private::nothing_left(&hidden))
-        .then(|| clean(hidden.trim(), MESSAGE_LIMIT))
+    (typed && !private::nothing_left(&hidden)).then(|| clean(hidden.trim(), MESSAGE_LIMIT))
 }
 
 fn reply_text(raw: &str, hider: &mut Hider) -> Option<String> {
@@ -186,7 +195,14 @@ fn reply_text(raw: &str, hider: &mut Hider) -> Option<String> {
     (!text.is_empty()).then(|| clean(text, MESSAGE_LIMIT))
 }
 
-fn tool_use(name: &str, input: &Value) -> Option<(Kind, String, Option<String>)> {
+fn tool_use(
+    name: &str,
+    input: &Value,
+    exclude: &Exclusions,
+) -> Option<(Kind, String, Option<String>)> {
+    if exclude.tool(name) {
+        return None;
+    }
     let path = |key: &str| input[key].as_str().map(clean_path);
     Some(match name {
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
@@ -194,8 +210,12 @@ fn tool_use(name: &str, input: &Value) -> Option<(Kind, String, Option<String>)>
             (Kind::FileChange, path.clone(), Some(path))
         }
         "Bash" | "PowerShell" => {
-            let command = input["command"].as_str()?;
-            (Kind::Command, clean(&private::hide(command), COMMAND_LIMIT), None)
+            let command = input["command"].as_str().filter(|c| !exclude.command(c))?;
+            (
+                Kind::Command,
+                clean(&private::hide(command), COMMAND_LIMIT),
+                None,
+            )
         }
         _ => {
             let path = path("file_path").or_else(|| path("path"));

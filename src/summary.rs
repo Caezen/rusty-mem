@@ -26,7 +26,8 @@ mod queue;
 mod reply;
 mod tidy;
 pub use queue::{
-    MAX_ATTEMPTS, allowed, checkpoint, queue, retry, turned_off, turned_on, uninstalled, wanted,
+    MAX_ATTEMPTS, allowed, checkpoint, excluded, queue, retry, turned_off, turned_on, uninstalled,
+    wanted,
 };
 use reply::Reply;
 
@@ -73,7 +74,7 @@ pub fn run(data_dir: &Path, projects_dir: &Path) -> Result<usize, Box<dyn Error>
         return Ok(0);
     }
     tidy::leftovers(data_dir, projects_dir);
-    queue::sweep(&mut store, data_dir, projects_dir)?;
+    queue::sweep(&mut store, data_dir, projects_dir, &config.exclude)?;
     let folder = folder_key(projects_dir);
     let mut run = Run {
         store,
@@ -128,6 +129,12 @@ impl Run<'_> {
         let Some(target) = self.target(session).optional()? else {
             return Ok(false);
         };
+        // Excluded since it was queued: nothing is asked, and no saved reply is written.
+        if queue::excluded(self.store.conn(), session, &self.config.exclude)? {
+            self.store
+                .write(|tx| tx.execute("DELETE FROM jobs WHERE session_id = ?1", [session]))?;
+            return Ok(false);
+        }
         let saved = match self.unwritten(session)? {
             Some(saved) => saved,
             None => match self.ask(session, &target)? {

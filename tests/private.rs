@@ -53,12 +53,24 @@ fn private_text_is_neither_stored_nor_summarised() {
     home.chat(
         "s1",
         &[
-            prompt(&format!("Use <PRIVATE why=\"x\">\n{WORD}\n</Private > here")),
+            prompt(&format!(
+                "Use <PRIVATE why=\"x\">\n{WORD}\n</Private > here"
+            )),
             queued,
-            reply(&format!("Done, <private>a <private>b</private> {WORD}</private> and on.")),
-            tool("Bash", json!({"command": format!("echo <private>{WORD}</private>")})),
-            tool("Edit", json!({"file_path": format!("/work/<private>{WORD}</private>.rs")})),
-            prompt(&format!("Two: <private>{WORD}</private>, <private>{WORD}</private>.")),
+            reply(&format!(
+                "Done, <private>a <private>b</private> {WORD}</private> and on."
+            )),
+            tool(
+                "Bash",
+                json!({"command": format!("echo <private>{WORD}</private>")}),
+            ),
+            tool(
+                "Edit",
+                json!({"file_path": format!("/work/<private>{WORD}</private>.rs")}),
+            ),
+            prompt(&format!(
+                "Two: <private>{WORD}</private>, <private>{WORD}</private>."
+            )),
             prompt(&format!("Never closed: <private> {WORD}\nand more {WORD}")),
         ],
     );
@@ -87,8 +99,12 @@ fn a_prompt_that_is_only_private_is_not_stored() {
         "s1",
         "-1 minute",
         &[
-            prompt(&format!("  <private>{WORD}</private>\n<private>x</private> ")),
-            prompt(&format!("<system-reminder>r</system-reminder><private>{WORD}")),
+            prompt(&format!(
+                "  <private>{WORD}</private>\n<private>x</private> "
+            )),
+            prompt(&format!(
+                "<system-reminder>r</system-reminder><private>{WORD}"
+            )),
             blocks("user", &["<private>one", &format!("{WORD}</private>")]),
         ],
     );
@@ -132,8 +148,14 @@ fn a_tag_that_spans_a_size_limit_leaks_nothing() {
             prompt(&format!("Start <private>{long}{WORD}</private> end")),
             reply(&format!("{long}<private>{WORD}</private>")),
             prompt(&format!("{}<private>{long}{WORD}", "a ".repeat(3998))),
-            tool("Bash", json!({"command": format!("{padding}<private>{long}{WORD}")})),
-            tool("Bash", json!({"command": format!("a <private>{long}</private> {WORD}ish")})),
+            tool(
+                "Bash",
+                json!({"command": format!("{padding}<private>{long}{WORD}")}),
+            ),
+            tool(
+                "Bash",
+                json!({"command": format!("a <private>{long}</private> {WORD}ish")}),
+            ),
         ],
     );
     home.hook("Stop", "s1");

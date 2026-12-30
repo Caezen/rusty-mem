@@ -97,6 +97,13 @@ pub fn report() -> Report {
     if let (Some(data), Some(projects)) = (&data, &projects) {
         let config = config::load_for(data, Some(projects));
         attention.extend(config.problems.iter().cloned());
+        if config.exclude.unknown {
+            attention.push(
+                "Nothing is captured, summarised or shown at the start of a chat until \
+                 config.json is put right: what it excludes is not known."
+                    .to_string(),
+            );
+        }
         value["model"] = json!(config.model());
         value["log"] = json!(tail(data));
         let file = data.join("rusty-mem.db");

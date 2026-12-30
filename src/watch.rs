@@ -86,7 +86,7 @@ fn changed(data_dir: &Path, projects_dir: &Path, seen: &Seen) -> Vec<Recent> {
 }
 
 fn wanted(config: &Config) -> bool {
-    !config.as_it_goes_off && !config.config_unread && config.model() != NO_MODEL
+    !config.as_it_goes_off && !config.exclude.unknown && config.model() != NO_MODEL
 }
 
 /// Captures `chats` and starts a summariser if any is due a part summary. `turn` is the
@@ -127,7 +127,14 @@ fn look(
         let session = chat.transcript.file_stem().unwrap_or_default();
         let session = session.to_string_lossy();
         let cwd = fs::canonicalize(&chat.folder).unwrap_or(chat.folder);
-        let looked = capture_session(&mut store, &session, &chat.transcript, &cwd).and_then(|_| {
+        let found = capture_session(
+            &mut store,
+            &session,
+            &chat.transcript,
+            &cwd,
+            &config.exclude,
+        );
+        let looked = found.and_then(|_| {
             Ok(summary::checkpoint(
                 &mut store,
                 &config,

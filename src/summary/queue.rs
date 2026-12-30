@@ -9,6 +9,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 use crate::config::{Config, NO_MODEL};
+use crate::exclude::Exclusions;
 use crate::project::folder_key;
 use crate::scrub::scrub;
 use crate::store::Store;
@@ -50,6 +51,16 @@ pub fn queue(tx: &Transaction, session: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Whether a chat already captured is from a folder now excluded.
+pub fn excluded(conn: &Connection, session: i64, exclude: &Exclusions) -> rusqlite::Result<bool> {
+    let cwd: Option<String> = conn
+        .query_row("SELECT cwd FROM sessions WHERE id = ?1", [session], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(cwd.is_some_and(|cwd| exclude.folder(Path::new(&cwd))))
+}
+
 /// Queues an open chat for a part summary if one is due, and says whether a summariser
 /// should be started. A chat already queued is left as it is, since queuing it again would
 /// start its attempts again, and nothing is started while it waits out a failure.
@@ -80,7 +91,11 @@ pub fn checkpoint(
         let Some((session, from, waiting)) = found else {
             return Ok(false);
         };
-        if waiting == Some(true) || !worth(tx, session, from)? || !enough(tx, session, from)? {
+        if waiting == Some(true)
+            || excluded(tx, session, &config.exclude)?
+            || !worth(tx, session, from)?
+            || !enough(tx, session, from)?
+        {
             return Ok(false);
         }
         if waiting.is_none() {
@@ -178,11 +193,11 @@ pub fn turned_on(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()>
     })
 }
 
-/// Whether chats are to be summarised. A `config.json` that cannot be read stops it, since
-/// it may say not to; that is logged once for each change to the file. Turning summaries
+/// Whether chats are to be summarised. A `config.json` that cannot be understood stops it,
+/// since it may say not to; that is logged once for each change to the file. Turning summaries
 /// off and on again is noted, so that the chats in between are not caught up.
 pub fn allowed(store: &mut Store, data_dir: &Path, config: &Config) -> rusqlite::Result<bool> {
-    if config.config_unread {
+    if config.exclude.unknown {
         let changed = fs::metadata(data_dir.join("config.json"))
             .and_then(|file| Ok((file.len(), file.modified()?)))
             .ok()
@@ -190,7 +205,10 @@ pub fn allowed(store: &mut Store, data_dir: &Path, config: &Config) -> rusqlite:
         let seen = format!("{changed:?}");
         if meta(store.conn(), "config_broken")?.as_ref() != Some(&seen) {
             for problem in &config.problems {
-                log::write(data_dir, &scrub(&format!("no summaries: {problem}")));
+                log::write(
+                    data_dir,
+                    &scrub(&format!("nothing is captured or summarised: {problem}")),
+                );
             }
             store.write(|tx| set_meta(tx, "config_broken", &seen))?;
         }
@@ -369,6 +387,7 @@ pub(super) fn sweep(
     store: &mut Store,
     data_dir: &Path,
     projects_dir: &Path,
+    exclude: &Exclusions,
 ) -> rusqlite::Result<()> {
     let folder = folder_key(projects_dir);
     store.write(|tx| {
@@ -378,7 +397,7 @@ pub(super) fn sweep(
         )
     })?;
     // What cannot be read is logged; the rest is still summarised.
-    if let Err(e) = capture::sweep(store, projects_dir, IDLE) {
+    if let Err(e) = capture::sweep(store, projects_dir, IDLE, exclude) {
         log::write(data_dir, &scrub(&format!("sweep: {e}")));
     }
     // Set when summaries are turned on again, and when this profile is installed again.
@@ -402,7 +421,7 @@ pub(super) fn sweep(
             .query_map(values, |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
         for (session, from) in quiet {
-            if worth(tx, session, from)? {
+            if worth(tx, session, from)? && !excluded(tx, session, exclude)? {
                 queue(tx, session)?;
             }
         }

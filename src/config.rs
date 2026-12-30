@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::exclude::Exclusions;
 use crate::paths;
 
 #[derive(Debug, Default)]
@@ -25,6 +26,8 @@ pub struct Config {
     pub machine_name: Option<String>,
     /// `as_it_goes` is `false`: a chat is summarised only when it ends or compacts.
     pub as_it_goes_off: bool,
+    /// What is not to be recorded.
+    pub exclude: Exclusions,
     /// What was wrong, to be shown and logged.
     pub problems: Vec<String>,
     /// A settings file could not be understood, so the folders it names are not known.
@@ -56,7 +59,13 @@ fn load_from(data_dir: &Path, claude_dir: Option<&Path>, home: Option<&Path>) ->
     let file = data_dir.join("config.json");
     let value = config.read(&file);
     config.config_unread = config.unread;
+    config.exclude.unknown = config.unread;
     if let Some(value) = value {
+        for problem in config.exclude.read(&value, home) {
+            config
+                .problems
+                .push(format!("{}: {problem}", file.display()));
+        }
         match &value["extra_note_folders"] {
             Value::Null => {}
             Value::Array(folders) if folders.iter().all(Value::is_string) => {

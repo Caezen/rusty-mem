@@ -222,3 +222,10 @@ fn a_helper_makes_no_data_folder() {
     thread::sleep(Duration::from_secs(1));
     assert!(!home.data().join("rusty-mem.db").exists());
 }
+
+#[test]
+fn a_helper_passes_over_an_excluded_chat() {
+    let home = started();
+    home.config(json!({ "exclude_projects": [home.work()] }));
+    looks_at_nothing(&home, mcp(&home, "200"));
+}

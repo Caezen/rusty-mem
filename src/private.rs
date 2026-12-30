@@ -71,8 +71,14 @@ mod tests {
         for (text, left) in [
             ("a <private>b</private> c", "a [private] c"),
             ("a <Private x='>'>b</PRIVATE\n> c", "a [private] c"),
-            ("a <private>b <private>c</private> d</private> e", "a [private] e"),
-            ("<private>a</private><private>b</private>", "[private][private]"),
+            (
+                "a <private>b <private>c</private> d</private> e",
+                "a [private] e",
+            ),
+            (
+                "<private>a</private><private>b</private>",
+                "[private][private]",
+            ),
             ("a <private>b\nc", "a [private]"),
             ("a <private b", "a [private]"),
             ("a <private/> b", "a [private]"),

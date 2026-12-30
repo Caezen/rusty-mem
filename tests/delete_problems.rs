@@ -230,7 +230,7 @@ fn demo_in(home: &Home, parent: &str, session: &str) -> PathBuf {
         "timestamp": home.time(&["-1 day"]), "message": {"content": "hello"}});
     fs::write(&transcript, format!("{line}\n")).unwrap();
     let mut store = Store::open(&home.data()).unwrap();
-    capture_session(&mut store, session, &transcript, &cwd).unwrap();
+    capture_session(&mut store, session, &transcript, &cwd, &Default::default()).unwrap();
     cwd
 }
 

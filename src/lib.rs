@@ -6,6 +6,7 @@ pub mod config;
 pub mod context;
 pub mod detach;
 pub mod embed;
+pub mod exclude;
 pub mod hook;
 pub mod import;
 pub mod index;
