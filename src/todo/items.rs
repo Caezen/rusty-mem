@@ -22,16 +22,29 @@ pub(super) fn bare(line: &str) -> &str {
 }
 
 /// The ``` and ~~~ code blocks of a file, in which nothing is an item or says anything of one.
+/// As in Markdown, a block indented under a list item ends with the item, closed or not.
 pub(crate) struct Fences {
     /// For each line of a block, the line that opens it.
     pub block: Vec<Option<usize>>,
-    /// The line of a block that is never closed.
+    /// The line of a block that runs to the end of the file, unclosed and under no item.
     pub open: Option<usize>,
 }
 
+/// A block not yet closed.
+#[derive(Clone, Copy)]
+struct Open {
+    from: usize,
+    mark: char,
+    length: usize,
+    /// It is indented under a list item.
+    in_item: bool,
+}
+
 pub(crate) fn fences<'a>(lines: impl Iterator<Item = &'a str>) -> Fences {
-    let mut open: Option<(usize, char, usize)> = None;
-    let mark = |line: &str| {
+    let mut open: Option<Open> = None;
+    // The last line that was not indented was a list item, or under one.
+    let mut list = false;
+    let fence = |line: &str| {
         let line = bare(line).trim();
         let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
         let length = line.chars().take_while(|c| *c == mark).count();
@@ -39,26 +52,61 @@ pub(crate) fn fences<'a>(lines: impl Iterator<Item = &'a str>) -> Fences {
     };
     let block = lines
         .enumerate()
-        .map(|(at, line)| match (open, mark(line)) {
-            (Some((from, of, least)), Some((mark, length, rest)))
-                if of == mark && length >= least && rest.is_empty() =>
-            {
+        .map(|(at, line)| {
+            let indented = line.starts_with([' ', '\t']);
+            let blank = line.trim().is_empty();
+            let found = fence(line);
+            if let Some(o) = open {
+                let closes = found.as_ref().is_some_and(|(mark, length, rest)| {
+                    *mark == o.mark && *length >= o.length && rest.is_empty()
+                });
+                if closes {
+                    open = None;
+                    return Some(o.from);
+                }
+                if !o.in_item || indented || blank {
+                    return Some(o.from);
+                }
+                // The item has ended, and its block with it.
                 open = None;
-                Some(from)
             }
-            (Some((from, ..)), _) => Some(from),
-            // Text in backticks, such as ```a```, opens nothing.
-            (None, Some((mark, length, rest))) if mark == '~' || !rest.contains('`') => {
-                open = Some((at, mark, length));
-                Some(at)
+            if !indented && !blank {
+                list = is_list(bare(line));
             }
-            (None, _) => None,
+            match found {
+                // Text in backticks, such as ```a```, opens nothing.
+                Some((mark, length, rest)) if mark == '~' || !rest.contains('`') => {
+                    open = Some(Open {
+                        from: at,
+                        mark,
+                        length,
+                        in_item: indented && list,
+                    });
+                    Some(at)
+                }
+                _ => None,
+            }
         })
         .collect();
     Fences {
         block,
-        open: open.map(|(from, ..)| from),
+        open: open.filter(|o| !o.in_item).map(|o| o.from),
     }
+}
+
+/// Whether a line that is not indented starts a list item.
+fn is_list(line: &str) -> bool {
+    let after = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    match after.len() == line.len() {
+        true => ["- ", "* ", "+ "].iter().any(|mark| line.starts_with(mark)),
+        false => after.starts_with(". ") || after.starts_with(") "),
+    }
+}
+
+/// Whether a line ends any item before it: a heading, or an item of the list.
+fn starts_anew(line: &str) -> bool {
+    let line = bare(line);
+    line.starts_with('#') || line.starts_with(OPEN) || DONE.iter().any(|d| line.starts_with(d))
 }
 
 /// The reason on a `parked:` line that is the item's own, given the least indented of the
@@ -98,7 +146,8 @@ pub(super) fn items(lines: &[String]) -> Vec<Item> {
             if !ours && line.trim().is_empty() {
                 continue;
             }
-            if !ours && !line.starts_with([' ', '\t']) {
+            // Whatever a block says, it never takes a heading or another item with it.
+            if starts_anew(line) || !ours && !line.starts_with([' ', '\t']) {
                 break;
             }
             item.end = next + 1;

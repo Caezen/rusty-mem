@@ -373,3 +373,49 @@ fn unreadable_settings_are_said_and_not_taken_for_no_list() {
     let said = refused(&mut server, json!({"action": "list"}));
     assert!(said.contains("settings.json"), "{said}");
 }
+
+/// An item whose code block was never closed, as when a log is pasted under it.
+const PASTED: &str =
+    "- [ ] one\n  ```\n  a pasted log\n- [ ] two\n- [ ] three\n## Notes\nkeep me\n";
+
+#[test]
+fn a_block_left_open_under_an_item_ends_with_the_item() {
+    for later in ["", "```\n- [ ] only code\n```\n"] {
+        let list = format!("{PASTED}{later}");
+        let rest = &list[list.find("- [ ] two").unwrap()..];
+
+        let (mut server, file) = project(Some(&list));
+        let listed = todo(&mut server, json!({"action": "list"}));
+        assert!(listed.contains("Open (3):"), "{listed}");
+        assert!(!listed.contains("only code"), "{listed}");
+        todo(&mut server, json!({"action": "drop", "item": "one"}));
+        assert_eq!(read(&file), rest);
+
+        let (mut server, file) = project(Some(&list));
+        todo(&mut server, json!({"action": "done", "item": "two"}));
+        assert_eq!(read(&file), list.replace("- [ ] two", "- [x] two"));
+
+        let (mut server, file) = project(Some(&list));
+        todo(&mut server, json!({"action": "add", "text": "four"}));
+        assert_eq!(
+            read(&file),
+            list.replace("- [ ] three\n", "- [ ] three\n- [ ] four\n")
+        );
+    }
+}
+
+#[test]
+fn the_last_item_keeps_its_open_block_when_another_is_added() {
+    let list = "- [ ] one\n  ```\n  a pasted log\n";
+    let (mut server, file) = project(Some(list));
+    todo(&mut server, json!({"action": "add", "text": "two"}));
+    assert_eq!(read(&file), format!("{list}- [ ] two\n"));
+}
+
+#[test]
+fn nothing_after_a_block_left_open_at_the_margin_is_touched() {
+    let after = "```\n- [ ] in code\n## Notes\nkeep me\n";
+    let (mut server, file) = project(Some(&format!("- [ ] one\n{after}")));
+    todo(&mut server, json!({"action": "drop", "item": "one"}));
+    assert_eq!(read(&file), after);
+}
