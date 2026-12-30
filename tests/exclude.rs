@@ -183,9 +183,9 @@ fn wildcards_home_and_either_slash() {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
-fn folders_are_matched_in_any_case_on_windows() {
+fn folders_are_matched_in_any_case() {
     let home = started();
     exclude(&home, &[work(&home).to_uppercase().replace('\\', "/")]);
     said(&home, "s1");
@@ -287,6 +287,8 @@ fn a_config_that_cannot_be_understood_captures_nothing() {
         json!({"exclude_tools": {}}).to_string(),
         json!({"exclude_commands": [null]}).to_string(),
         json!({"exclude_project": ["/work"]}).to_string(),
+        json!({"exclude_commands": ["x".repeat(5000)]}).to_string(),
+        json!({"Exclude_Everything": true}).to_string(),
     ];
     for text in bad {
         let home = started();
@@ -310,4 +312,102 @@ fn a_config_that_cannot_be_understood_captures_nothing() {
         home.hook("Stop", "s1");
         assert_eq!(records(&home), 8, "{text}");
     }
+}
+
+/// A link to a folder that needs no rights to make.
+fn link(target: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).unwrap();
+    #[cfg(windows)]
+    {
+        // `mklink` reads a `/` as the start of a switch.
+        let native = |path: &Path| path.to_string_lossy().replace('/', "\\");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([native(at), native(target)])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+#[test]
+fn a_path_through_a_link_excludes_what_it_leads_to() {
+    for pattern in ["shortcut", "shortcut/*/app", "shortcut/not-made-yet"] {
+        let home = started();
+        let real = home.dir.path().join("real");
+        fs::create_dir_all(real.join("a")).unwrap();
+        link(&real, &home.dir.path().join("shortcut"));
+        let written = home.dir.path().join(pattern);
+        exclude(&home, &[written.to_string_lossy().into_owned()]);
+        let folder = match pattern {
+            "shortcut" => real.clone(),
+            "shortcut/not-made-yet" => real.join("not-made-yet"),
+            _ => real.join("a/app"),
+        };
+        home.say("s1", "-1 minute", &within(&folder, &[prompt(WORD)]));
+        home.hook("Stop", "s1");
+        assert_eq!(records(&home), 0, "{pattern}");
+    }
+}
+
+#[test]
+fn names_in_any_case_and_folders_with_spaces_around_are_read() {
+    let home = started();
+    home.config(json!({"Exclude_Projects": [format!("  {} ", work(&home))],
+        "EXCLUDE_TOOLS": ["Read "]}));
+    said(&home, "s1");
+    home.hook("Stop", "s1");
+    nothing_kept(&home);
+    assert!(!status(&home).contains("Nothing is captured"));
+}
+
+#[test]
+fn status_lists_what_is_excluded_and_what_is_not_there() {
+    let home = started();
+    fs::create_dir_all(home.work()).unwrap();
+    let gone = home.dir.path().join("no-such-folder");
+    let gone = gone.to_string_lossy().into_owned();
+    home.config(json!({"exclude_projects": [work(&home), gone],
+        "exclude_tools": ["mcp__mail__*"], "exclude_commands": ["vault *"]}));
+    let text = status(&home);
+    for listed in [&work(&home), &gone, "mcp__mail__*", "vault *"] {
+        assert!(text.contains(listed), "{listed}: {text}");
+    }
+    let warning = format!("The excluded folder {gone} does not exist");
+    assert!(text.contains(&warning), "{text}");
+    let there = format!("The excluded folder {} does", work(&home));
+    assert!(!text.contains(&there), "{text}");
+}
+
+#[test]
+fn excluded_subagents_and_queued_prompts_are_left_out() {
+    let home = started();
+    exclude(&home, &[work(&home)]);
+    let queued = json!({"type": "attachment", "attachment": {"type": "queued_command",
+        "commandMode": "prompt", "origin": {"kind": "human"}, "prompt": WORD}});
+    home.say("s1", "-1 minute", &[prompt("hello"), queued]);
+    let agents = home.transcript("s1").with_extension("").join("subagents");
+    fs::create_dir_all(&agents).unwrap();
+    let mut line = reply(WORD);
+    line["uuid"] = json!("agent-line");
+    line["agentId"] = json!("a1");
+    line["cwd"] = json!(home.work());
+    fs::write(agents.join("agent-a1.jsonl"), format!("{line}\n")).unwrap();
+    home.hook("Stop", "s1");
+    nothing_kept(&home);
+}
+
+#[test]
+fn a_chat_that_ended_while_the_config_was_broken_is_caught_up_with_summaries_off() {
+    let home = started();
+    fs::write(home.data().join("config.json"), "{ not json").unwrap();
+    said(&home, "s1");
+    home.leave_alone("s1");
+    home.hook("SessionEnd", "s1");
+    assert_eq!(records(&home), 0);
+    home.config(json!({"model": "none"}));
+    home.hook("SessionStart", "s2");
+    wait_until("not captured", || records(&home) == 7);
+    assert!(home.calls().is_empty());
 }

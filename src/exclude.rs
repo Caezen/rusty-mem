@@ -19,11 +19,20 @@ const COMMANDS: &str = "exclude_commands";
 /// claude-mem has `claude` watch each chat from a folder of this name in its data folder.
 const OBSERVER: &str = "observer-sessions";
 
+/// The most characters in one entry.
+const LONGEST: usize = 1000;
+
 #[derive(Debug)]
 pub struct Exclusions {
     folders: Vec<Regex>,
     tools: Vec<Regex>,
     commands: Vec<Regex>,
+    /// The entries of `config.json` as they are written, to be shown.
+    pub listed_folders: Vec<String>,
+    pub listed_tools: Vec<String>,
+    pub listed_commands: Vec<String>,
+    /// Listed folders that are not there.
+    pub missing: Vec<String>,
     /// What the user meant to exclude is not known, so nothing is to be recorded.
     pub unknown: bool,
     /// The last folder asked about: a transcript names the same one line after line, and
@@ -34,17 +43,26 @@ pub struct Exclusions {
 /// What is left out whatever `config.json` says.
 impl Default for Exclusions {
     fn default() -> Exclusions {
-        let mut folders = vec![folder_pattern(&format!("**/.claude-mem/{OBSERVER}"))];
+        let anywhere = folder_pattern(&fold(Path::new(&format!("**/.claude-mem/{OBSERVER}"))));
+        let mut folders: Vec<Regex> = anywhere.into_iter().collect();
         // Where claude-mem's data has been moved to.
         let moved = env::var_os("CLAUDE_MEM_DATA_DIR").map(PathBuf::from);
         if let Some(moved) = moved.filter(|dir| dir.is_absolute()) {
-            let at = regex::escape(&norm(&moved.join(OBSERVER)));
-            folders.push(pattern(&format!("^{at}(?:/.*)?$")));
+            let at = fold(&moved.join(OBSERVER));
+            let through = through_links(&at);
+            folders.extend([Some(at), through].into_iter().flatten().filter_map(|at| {
+                // Taken as it is: a `*` in it is part of a name.
+                Regex::new(&format!("^{}(?:/.*)?$", regex::escape(&at))).ok()
+            }));
         }
         Exclusions {
             folders,
             tools: Vec::new(),
             commands: Vec::new(),
+            listed_folders: Vec::new(),
+            listed_tools: Vec::new(),
+            listed_commands: Vec::new(),
+            missing: Vec::new(),
             unknown: false,
             last: Mutex::default(),
         }
@@ -55,28 +73,56 @@ impl Exclusions {
     /// Adds what a `config.json` says to leave out, and returns what is wrong with it.
     pub fn read(&mut self, settings: &Value, home: Option<&Path>) -> Vec<String> {
         let mut problems = Vec::new();
-        // A misspelt name would otherwise be passed over without a word.
-        for name in settings.as_object().into_iter().flat_map(|all| all.keys()) {
-            if name.starts_with("exclude") && ![FOLDERS, TOOLS, COMMANDS].contains(&name.as_str()) {
+        for (name, value) in settings.as_object().into_iter().flatten() {
+            let known = name.to_ascii_lowercase();
+            // A misspelt name would otherwise be passed over without a word.
+            if !known.starts_with("exclude") {
+                continue;
+            }
+            if ![FOLDERS, TOOLS, COMMANDS].contains(&known.as_str()) {
                 problems.push(format!("{name} is not a setting"));
+                continue;
             }
-        }
-        for written in list(settings, FOLDERS, &mut problems) {
-            match folder(written, home) {
-                Some(found) => self.folders.push(found),
-                None => problems.push(format!(
-                    "{FOLDERS}: {written:?} is not an absolute path or one under ~"
-                )),
+            for written in list(value, name, &mut problems) {
+                if let Err(why) = self.add(&known, written, home) {
+                    problems.push(format!("{name}: {why}"));
+                }
             }
-        }
-        for written in list(settings, TOOLS, &mut problems) {
-            self.tools.push(whole(written));
-        }
-        for written in list(settings, COMMANDS, &mut problems) {
-            self.commands.push(whole(written.trim()));
         }
         self.unknown |= !problems.is_empty();
         problems
+    }
+
+    fn add(&mut self, list: &str, written: &str, home: Option<&Path>) -> Result<(), String> {
+        if written.chars().count() > LONGEST {
+            return Err(format!("an entry is over {LONGEST} characters"));
+        }
+        let unusable = || format!("{written:?} cannot be used as a pattern");
+        if list == FOLDERS {
+            let path = folder(written, home)
+                .ok_or_else(|| format!("{written:?} is not an absolute path or one under ~"))?;
+            let through = through_links(&path);
+            for path in [Some(&path), through.as_ref()].into_iter().flatten() {
+                self.folders
+                    .push(folder_pattern(path).ok_or_else(unusable)?);
+            }
+            // As far as it names one folder.
+            let named: Vec<&str> = path.split('/').take_while(|p| !p.contains('*')).collect();
+            if !named.is_empty() && !Path::new(&directory(&named)).is_dir() {
+                self.missing.push(written.to_string());
+            }
+            self.listed_folders.push(written.to_string());
+        } else {
+            let found = whole(written).ok_or_else(unusable)?;
+            if list == TOOLS {
+                self.tools.push(found);
+                self.listed_tools.push(written.to_string());
+            } else {
+                self.commands.push(found);
+                self.listed_commands.push(written.to_string());
+            }
+        }
+        Ok(())
     }
 
     /// Whether a chat in this folder is left out: it, or a folder above it, is excluded.
@@ -89,7 +135,7 @@ impl Exclusions {
             return *found;
         }
         let matches = |path: &Path| {
-            let path = norm(path);
+            let path = fold(path);
             self.folders.iter().any(|f| f.is_match(&path))
         };
         // As it was written, and where any links in it lead.
@@ -109,13 +155,19 @@ impl Exclusions {
     }
 }
 
-/// The entries of a list of texts that are not empty; anything else is a problem.
-fn list<'a>(settings: &'a Value, name: &str, problems: &mut Vec<String>) -> Vec<&'a str> {
-    let entries = match &settings[name] {
+/// The entries of a list of texts that are not empty, without the spaces around them;
+/// anything else is a problem.
+fn list<'a>(value: &'a Value, name: &str, problems: &mut Vec<String>) -> Vec<&'a str> {
+    let entries = match value {
         Value::Null => return Vec::new(),
         Value::Array(entries) => entries
             .iter()
-            .map(|entry| entry.as_str().filter(|text| !text.trim().is_empty()))
+            .map(|entry| {
+                entry
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+            })
             .collect::<Option<Vec<_>>>(),
         _ => None,
     };
@@ -125,32 +177,60 @@ fn list<'a>(settings: &'a Value, name: &str, problems: &mut Vec<String>) -> Vec<
     })
 }
 
-fn pattern(regex: &str) -> Regex {
-    Regex::new(regex).expect("escaped pattern")
-}
-
 /// A tool or command, with `*` for anything, in any case.
-fn whole(written: &str) -> Regex {
+fn whole(written: &str) -> Option<Regex> {
     let any = regex::escape(written).replace(r"\*", ".*");
-    pattern(&format!("(?is)^{any}$"))
+    Regex::new(&format!("(?is)^{any}$")).ok()
 }
 
-/// A folder as written in `config.json`; `None` if it could name none.
-fn folder(written: &str, home: Option<&Path>) -> Option<Regex> {
+/// A path as folders are compared: as `norm`, and in one case on macOS too.
+fn fold(path: &Path) -> String {
+    let path = norm(path);
+    match cfg!(target_os = "macos") {
+        true => path.to_lowercase(),
+        false => path,
+    }
+}
+
+/// A folder as written in `config.json`, ready to compare; `None` if it could name none.
+fn folder(written: &str, home: Option<&Path>) -> Option<String> {
     let path = match written.strip_prefix('~') {
         Some("") => home?.to_path_buf(),
         Some(rest) => home?.join(rest.strip_prefix(['/', '\\'])?),
         None => PathBuf::from(written),
     };
-    let normed = norm(&path);
+    let normed = fold(&path);
     let anywhere = normed == "**" || normed.starts_with("**/");
     let dotted = normed.split('/').any(|part| part == "." || part == "..");
-    ((anywhere || path.is_absolute()) && !dotted).then(|| folder_pattern(&normed))
+    ((anywhere || path.is_absolute()) && !dotted).then_some(normed)
+}
+
+/// The folder these names make. A drive or the root needs its `/`.
+fn directory(names: &[&str]) -> String {
+    match names {
+        [root] if root.is_empty() || root.ends_with(':') => format!("{root}/"),
+        _ => names.join("/"),
+    }
+}
+
+/// The same folder with the links followed in as much of it as is named and there, so that
+/// a path through a link excludes what it leads to. `None` if that changes nothing.
+fn through_links(folder: &str) -> Option<String> {
+    let parts: Vec<&str> = folder.trim_end_matches('/').split('/').collect();
+    let named = parts.iter().take_while(|p| !p.contains('*')).count();
+    (1..=named).rev().find_map(|n| {
+        let real = fs::canonicalize(directory(&parts[..n])).ok()?;
+        let real = fold(&real);
+        let mut through = vec![real.trim_end_matches('/')];
+        through.extend(&parts[n..]);
+        let through = through.join("/");
+        (through != parts.join("/")).then_some(through)
+    })
 }
 
 /// Matches the folder and everything below it. `*` stands for part of one name and `**`
 /// for any number of folders.
-fn folder_pattern(folder: &str) -> Regex {
+fn folder_pattern(folder: &str) -> Option<Regex> {
     let mut out = String::from("^");
     for (at, part) in folder.trim_end_matches('/').split('/').enumerate() {
         match (at, part) {
@@ -165,7 +245,7 @@ fn folder_pattern(folder: &str) -> Regex {
         }
     }
     out += "(?:/.*)?$";
-    pattern(&out)
+    Regex::new(&out).ok()
 }
 
 #[cfg(test)]

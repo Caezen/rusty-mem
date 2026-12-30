@@ -105,6 +105,14 @@ pub fn report() -> Report {
             );
         }
         value["model"] = json!(config.model());
+        let exclude = &config.exclude;
+        value["excluded"] = json!({"folders": exclude.listed_folders,
+            "tools": exclude.listed_tools, "commands": exclude.listed_commands});
+        for folder in &exclude.missing {
+            attention.push(format!(
+                "The excluded folder {folder} does not exist, so it leaves nothing out."
+            ));
+        }
         value["log"] = json!(tail(data));
         let file = data.join("rusty-mem.db");
         if file.is_file() {
@@ -301,6 +309,21 @@ impl Report {
         }
         if let Some(model) = value["model"].as_str() {
             out += &format!("Summary model: {model}\n");
+        }
+        for (name, what) in [
+            ("folders", "folders"),
+            ("tools", "tools"),
+            ("commands", "commands"),
+        ] {
+            let listed: Vec<String> = value["excluded"][name]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(text)
+                .collect();
+            if !listed.is_empty() {
+                out += &format!("Excluded {what}: {}\n", listed.join(", "));
+            }
         }
         out += &format!("Chats waiting for a summary: {}\n", value["waiting"]);
         let last = value["last_summary"].as_str().unwrap_or("none yet");
