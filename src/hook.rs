@@ -13,7 +13,7 @@ use crate::config::{self, Config};
 use crate::project::{ProjectRef, identify, is_own_folder, memory_dir, memory_path};
 use crate::store::deleted::empty_log;
 use crate::store::{Store, find_session, project_id, project_ref};
-use crate::{context, detach, log, notes, scrub, summary};
+use crate::{backup, context, detach, log, notes, scrub, summary};
 
 /// All four capture what is new.
 const EVENTS: [&str; 4] = ["SessionStart", "Stop", "PreCompact", "SessionEnd"];
@@ -72,6 +72,7 @@ pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, 
         let problem = format!("SessionStart: the summariser was not started: {e}");
         log::write(data_dir, &scrub::scrub(&problem));
     }
+    backup::start_if_due(data_dir, &config);
     text
 }
 

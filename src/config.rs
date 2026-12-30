@@ -23,6 +23,8 @@ pub struct Config {
     pub claude_path: Option<PathBuf>,
     /// What this PC is called in the names of its chat files.
     pub machine_name: Option<String>,
+    /// How many backups to keep, if not the default; see `backups`.
+    pub backups: Option<usize>,
     /// What was wrong, to be shown and logged.
     pub problems: Vec<String>,
     /// A settings file could not be understood, so the folders it names are not known.
@@ -66,6 +68,13 @@ fn load_from(data_dir: &Path, claude_dir: Option<&Path>, home: Option<&Path>) ->
             }
             _ => config.broken(&file, "extra_note_folders is not a list of folders"),
         }
+        match &value["backups"] {
+            Value::Null => {}
+            number => match number.as_u64() {
+                Some(number) => config.backups = Some(number as usize),
+                None => config.broken(&file, "backups is not a number of backups to keep"),
+            },
+        }
         let text = |name: &str| value[name].as_str().filter(|text| !text.is_empty());
         config.model = text("model").map(str::to_string);
         config.machine_name = text("machine_name").map(str::to_string);
@@ -87,6 +96,11 @@ pub fn claude_only(claude_dir: &Path) -> Config {
 }
 
 impl Config {
+    /// The number of backups kept; 0 turns the daily one off.
+    pub fn backups(&self) -> usize {
+        self.backups.unwrap_or(7)
+    }
+
     pub fn model(&self) -> &str {
         self.model.as_deref().unwrap_or("sonnet")
     }

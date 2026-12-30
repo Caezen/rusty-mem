@@ -4,7 +4,7 @@
 
 use std::env;
 use std::error::Error;
-use std::fs::{self, TryLockError};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, BufRead, ErrorKind, IsTerminal, Write};
 use std::path::Path;
 use std::process;
@@ -15,6 +15,7 @@ use rusqlite::{OptionalExtension, Transaction};
 use super::files::{Folders, chat_files, copies, memory_folders, own_note};
 use super::plan::{Note, Plan, by_chat, by_ids, by_project};
 use super::{Outcome, open};
+use crate::backup;
 use crate::note_writer::replace;
 use crate::paths::private_file;
 use crate::project::norm;
@@ -24,6 +25,9 @@ use crate::store::deleted::{
     mark_record, note_done, note_going,
 };
 use crate::{index, notes, summary};
+
+mod replay;
+pub(crate) use replay::apply_deleted;
 
 /// How long emptying the log waits for another process to finish with it.
 const WAIT: Duration = Duration::from_secs(5);
@@ -36,7 +40,14 @@ pub enum Target {
     Project(String),
 }
 
-pub fn delete(data_dir: &Path, target: &Target, yes: bool, dry_run: bool) -> Outcome {
+/// With `backups`, the backups of the database go too.
+pub fn delete(
+    data_dir: &Path,
+    target: &Target,
+    yes: bool,
+    dry_run: bool,
+    backups: bool,
+) -> Outcome {
     let mut store = open(data_dir)?;
     // What an earlier delete left in the log, whatever becomes of this one.
     empty_log(store.conn(), Duration::ZERO, true)?;
@@ -53,7 +64,11 @@ pub fn delete(data_dir: &Path, target: &Target, yes: bool, dry_run: bool) -> Out
             true => println!("Nothing left to delete."),
             false => println!("{}", log_left(data_dir)),
         }
-        return Ok(emptied);
+        let removed = match backups && !dry_run {
+            true => remove_backups(&backup::guard(data_dir)?, data_dir),
+            false => true,
+        };
+        return Ok(emptied && removed);
     }
     print!("This will be deleted:\n{}", plan.shown);
     if !plan.problems.is_empty() {
@@ -62,7 +77,11 @@ pub fn delete(data_dir: &Path, target: &Target, yes: bool, dry_run: bool) -> Out
             println!("  {problem}");
         }
     }
+    let copies = backup::list(data_dir).len();
     if dry_run {
+        if copies > 0 {
+            println!("{}", copies_left(copies, backups));
+        }
         println!("Dry run: nothing was deleted.");
         return Ok(plan.problems.is_empty());
     }
@@ -70,6 +89,8 @@ pub fn delete(data_dir: &Path, target: &Target, yes: bool, dry_run: bool) -> Out
         println!("Nothing was deleted.");
         return Ok(false);
     }
+    // No copy is made while this is half done, and no restore.
+    let guard = backup::guard(data_dir)?;
     // On record before any note's file is touched, in case this is cut off.
     store.write(|tx| {
         plan.notes
@@ -88,7 +109,36 @@ pub fn delete(data_dir: &Path, target: &Target, yes: bool, dry_run: bool) -> Out
     for problem in &problems {
         eprintln!("rusty-mem: {problem}");
     }
-    Ok(problems.is_empty() && emptied)
+    let mut removed = true;
+    if backups {
+        removed = remove_backups(&guard, data_dir);
+    } else if copies > 0 {
+        println!("{}", copies_left(copies, false));
+    }
+    Ok(problems.is_empty() && emptied && removed)
+}
+
+fn copies_left(copies: usize, going: bool) -> String {
+    let backups = if copies == 1 { "backup" } else { "backups" };
+    match going {
+        true => format!("{copies} {backups} of the database would be removed too."),
+        false => format!(
+            "Copies of it may remain in {copies} {backups} of the database until they age out; \
+             run the command again with `--backups` to remove them now. A restore does not \
+             bring back what was deleted."
+        ),
+    }
+}
+
+/// Removes every backup; false if one is left. The lock is held.
+fn remove_backups(_guard: &File, data_dir: &Path) -> bool {
+    let (removed, failed) = backup::remove_all(data_dir);
+    let backups = if removed == 1 { "backup" } else { "backups" };
+    println!("Removed {removed} {backups}.");
+    for problem in &failed {
+        eprintln!("rusty-mem: {problem}");
+    }
+    failed.is_empty()
 }
 
 /// Asks at a terminal; anything but yes is no.

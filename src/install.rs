@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::capture::{baseline, skip_existing};
 use crate::config::{self, NO_MODEL};
 use crate::store::Store;
-use crate::{paths, summary};
+use crate::{backup, paths, summary};
 
 mod program;
 mod record;
@@ -22,7 +22,7 @@ use settings::Settings;
 
 /// What `uninstall --delete-data` removes from the data folder. Nothing else is touched:
 /// the folder may have been put anywhere.
-const DATA: [&str; 8] = [
+const DATA: [&str; 9] = [
     "rusty-mem.db",
     "rusty-mem.db-wal",
     "rusty-mem.db-shm",
@@ -30,6 +30,7 @@ const DATA: [&str; 8] = [
     "config.json",
     "summarise.lock",
     "todo.lock",
+    backup::LOCK,
     record::FILE,
 ];
 
@@ -353,6 +354,9 @@ fn delete(data: &Path) -> Result<bool, String> {
     {
         failed.push(format!("{}: {e}", run.display()));
     }
+    let (copies, kept) = backup::remove_all(data);
+    any |= copies > 0;
+    failed.extend(kept);
     for name in DATA {
         let file = data.join(name);
         match fs::remove_file(&file) {

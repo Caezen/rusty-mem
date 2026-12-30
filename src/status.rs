@@ -8,6 +8,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
+use crate::backup;
 use crate::config;
 use crate::install::settings::Settings;
 use crate::install::{self, server, settings};
@@ -85,6 +86,7 @@ pub fn report() -> Report {
         "hooks": {"installed": (!unread).then_some(missing.is_empty()), "missing": missing},
         "mcp": mcp,
         "database": Value::Null,
+        "backups": Value::Null,
         "waiting": 0,
         "paused": false,
         "last_summary": Value::Null,
@@ -99,6 +101,9 @@ pub fn report() -> Report {
         attention.extend(config.problems.iter().cloned());
         value["model"] = json!(config.model());
         value["log"] = json!(tail(data));
+        let copies = backup::list(data);
+        value["backups"] = json!({"count": copies.len(),
+            "newest": copies.first().map(|backup| &backup.at), "keep": config.backups()});
         let file = data.join("rusty-mem.db");
         if file.is_file() {
             let read = Store::open(data).and_then(|store| {
@@ -291,6 +296,21 @@ impl Report {
             .map(|name| format!("{} {name}", database[name]))
             .collect();
             out += &format!("Stored: {}\n", counts.join(", "));
+        }
+        let backups = &value["backups"];
+        if !backups.is_null() {
+            let newest = backups["newest"]
+                .as_str()
+                .map(|at| format!(", newest {}", at.replace('T', " ").replace('Z', " UTC")));
+            let off = match backups["keep"] == 0 {
+                true => " (daily backups are off)",
+                false => "",
+            };
+            out += &format!(
+                "Backups: {}{}{off}\n",
+                backups["count"],
+                newest.unwrap_or_default()
+            );
         }
         if let Some(model) = value["model"].as_str() {
             out += &format!("Summary model: {model}\n");

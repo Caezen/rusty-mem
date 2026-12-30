@@ -15,7 +15,7 @@ use crate::paths::private_file;
 use crate::project::{ProjectRef, norm};
 use crate::transcript::{Kind, Record};
 
-const VERSION: i64 = 5;
+pub(crate) const VERSION: i64 = 5;
 const BUSY: Duration = Duration::from_secs(5);
 
 const SCHEMA: &str = "
@@ -202,6 +202,11 @@ impl Store {
     /// For reading outside a transaction.
     pub fn conn(&self) -> &Connection {
         &self.conn
+    }
+
+    /// For copying a whole database in.
+    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
     }
 
     /// Where the database is, for `reader`.
