@@ -13,6 +13,9 @@ pub const CHAT: &str = "chat";
 pub const RECORD: &str = "record";
 /// One imported item, by `import_key`.
 pub const IMPORT: &str = "import";
+/// A finding the user deleted, by `finding_key`, so that a later part of its chat that says
+/// it again does not bring it back.
+pub const FINDING: &str = "finding";
 /// A search result's ID, and the hash of a project as it was asked for: so that asking
 /// again is not an error.
 pub const ID: &str = "id";
@@ -160,6 +163,11 @@ pub(super) fn record_is_deleted(tx: &Transaction, r: &Record) -> rusqlite::Resul
 /// An imported item's key in the list.
 pub fn import_key(origin: &str, source: &str, source_id: &str) -> String {
     format!("{origin}\0{source}\0{source_id}")
+}
+
+/// A finding's key in the list: its chat, and a hash of its title.
+pub fn finding_key(session_id: &str, title: &str) -> String {
+    format!("{session_id}\0{}", hash(&title.to_lowercase()))
 }
 
 pub fn hash(text: &str) -> String {

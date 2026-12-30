@@ -11,8 +11,8 @@ pub(super) fn tools() -> Value {
     let up_to = |limit: usize| json!({"type": "string", "maxLength": limit});
     let kinds = json!({"type": "array", "items": {"type": "string"}, "maxItems": MAX_KINDS,
         "description": "Only these kinds, such as prompt, reply, file_change, command, \
-            decision, lesson, note, chats or summary; imported history also has bugfix, \
-            discovery, feature and change."});
+            decision, lesson, note, chats or summary; findings and imported history have \
+            bugfix, feature, refactor, change, discovery and security."});
     let span = json!({"type": "integer", "minimum": 0, "maximum": MAX_SPAN,
         "description": format!("Items on this side; {SPAN} if left out.")});
     json!([

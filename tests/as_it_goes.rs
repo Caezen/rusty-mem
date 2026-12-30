@@ -149,7 +149,7 @@ fn earlier_parts_stay_within_the_input_limit() {
     let home = Home::new();
     home.chat("s1", &chat_lines());
     let long = "a long line about the export ".repeat(10);
-    let reply = json!({"title": "Long", "summary": vec![long; 6], "notes": []}).to_string();
+    let reply = json!({"title": "Long", "done": vec![long; 6], "notes": []}).to_string();
     for part in 0..12 {
         home.chat("s1", &[edit(&format!("/work/demo/{part}.rs"))]);
         assert_eq!(home.summarise(&[("FAKE_CLAUDE_REPLY", &reply)]), 1);

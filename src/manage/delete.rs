@@ -20,8 +20,8 @@ use crate::paths::private_file;
 use crate::project::norm;
 use crate::store::Store;
 use crate::store::deleted::{
-    CHAT, CHAT_OF, ID, IMPORT, PROJECT, empty_log, hash, import_key, log_pending, mark,
-    mark_record, note_done, note_going,
+    CHAT, CHAT_OF, FINDING, ID, IMPORT, PROJECT, empty_log, finding_key, hash, import_key,
+    log_pending, mark, mark_record, note_done, note_going,
 };
 use crate::{index, notes, summary};
 
@@ -140,6 +140,9 @@ fn remove(
         for &import in &plan.imports {
             forget_import(tx, import)?;
         }
+        for &finding in &plan.findings {
+            forget_finding(tx, finding)?;
+        }
         for &project in &plan.projects {
             forget_project(tx, project)?;
         }
@@ -254,6 +257,23 @@ fn forget_record(tx: &Transaction, record: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Removes one finding, and notes its chat and title so that it is not saved again.
+fn forget_finding(tx: &Transaction, finding: i64) -> rusqlite::Result<()> {
+    let found: Option<(String, String)> = tx
+        .query_row(
+            "SELECT s.session_id, f.title FROM findings f
+             JOIN sessions s ON s.id = f.session_id WHERE f.id = ?1",
+            [finding],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((chat, title)) = found {
+        mark(tx, FINDING, &finding_key(&chat, &title))?;
+        forget_row(tx, "finding", "findings", finding)?;
+    }
+    Ok(())
+}
+
 /// Drops a saved reply that was made from a record and is not yet in any note; the chat is
 /// summarised again without the record.
 fn forget_unwritten(tx: &Transaction, session: i64, record: i64) -> rusqlite::Result<()> {
@@ -265,6 +285,10 @@ fn forget_unwritten(tx: &Transaction, session: i64, record: i64) -> rusqlite::Re
         .query_map([session, record], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
     for (summary, from) in made {
+        // Its findings are made again with it.
+        for finding in ids(tx, "SELECT id FROM findings WHERE summary_id = ?1", summary)? {
+            forget_row(tx, "finding", "findings", finding)?;
+        }
         forget_row(tx, "summary", "summaries", summary)?;
         tx.execute(
             "UPDATE sessions SET summarised_to = min(summarised_to, ?2) WHERE id = ?1",
@@ -304,7 +328,9 @@ fn forget_chat(tx: &Transaction, session_id: &str) -> rusqlite::Result<()> {
         "SELECT id FROM docs WHERE src = 'record'
              AND src_id IN (SELECT id FROM records WHERE session_id = ?1)
          UNION ALL SELECT id FROM docs WHERE src = 'summary'
-             AND src_id IN (SELECT id FROM summaries WHERE session_id = ?1)",
+             AND src_id IN (SELECT id FROM summaries WHERE session_id = ?1)
+         UNION ALL SELECT id FROM docs WHERE src = 'finding'
+             AND src_id IN (SELECT id FROM findings WHERE session_id = ?1)",
         session,
     )? {
         mark(tx, CHAT_OF, &format!("{item}:{session_id}"))?;
@@ -319,6 +345,9 @@ fn forget_chat(tx: &Transaction, session_id: &str) -> rusqlite::Result<()> {
         session,
     )? {
         forget_row(tx, "summary", "summaries", summary)?;
+    }
+    for finding in ids(tx, "SELECT id FROM findings WHERE session_id = ?1", session)? {
+        forget_row(tx, "finding", "findings", finding)?;
     }
     tx.execute("DELETE FROM jobs WHERE session_id = ?1", [session])?;
     tx.execute("DELETE FROM sessions WHERE id = ?1", [session])?;
@@ -429,6 +458,7 @@ fn report(plan: &Plan, all: bool, emptied: bool) {
         && plan.records.is_empty()
         && plan.summaries.is_empty()
         && plan.imports.is_empty()
+        && plan.findings.is_empty()
         && plan.projects.is_empty());
     if stored {
         println!("Claude Code's own transcripts are not changed.");

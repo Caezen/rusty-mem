@@ -23,6 +23,7 @@ const MAX_NOTES: usize = 100;
 const FILES: usize = 4 * 1024;
 /// Room for the headings and the line about what was left out.
 const HEADINGS: usize = 512;
+const FILES_HEADING: &str = "Files changed";
 
 #[derive(Default)]
 struct Chat {
@@ -33,13 +34,13 @@ struct Chat {
 }
 
 /// What earlier parts of the chat said, the records of it after `from` and up to `to`, then
-/// `notes`.
+/// `notes`; and the changed files that are listed in it.
 pub(super) fn build(
     conn: &Connection,
     session: i64,
     (from, to): (i64, i64),
     notes: &[(String, String)],
-) -> rusqlite::Result<String> {
+) -> rusqlite::Result<(String, Vec<String>)> {
     let chat = read(conn, session, (from, to))?;
     let earlier = earlier(conn, session, from)?;
     let mut listed = String::new();
@@ -54,8 +55,9 @@ pub(super) fn build(
     let room = LIMIT - HEADINGS - earlier.len() - listed.len() - files.min(FILES);
     let mut input = format!("{earlier}Conversation:\n{}", middle_out(chat.main, room));
     let end = LIMIT - HEADINGS / 2 - listed.len();
+    let mut shown = Vec::new();
     for (heading, lines) in [
-        ("Files changed", chat.files),
+        (FILES_HEADING, chat.files),
         ("Commands run", chat.commands),
         ("Replies from subagents", chat.subagents),
     ] {
@@ -64,25 +66,30 @@ pub(super) fn build(
         }
         input += &format!("\n{heading}:\n");
         for line in lines {
-            let line = format!("- {line}\n");
-            if input.len() + line.len() > end {
+            let listed = format!("- {line}\n");
+            if input.len() + listed.len() > end {
                 break;
             }
-            input += &line;
+            input += &listed;
+            if heading == FILES_HEADING {
+                shown.push(line);
+            }
         }
     }
     if !listed.is_empty() {
         input += &format!("\nExisting notes:\n{listed}");
     }
-    Ok(input)
+    Ok((input, shown))
 }
 
-/// The titles and lines of the parts already summarised, oldest first, under a heading.
+/// The titles, lines and findings of the parts already summarised, oldest first, under a
+/// heading.
 fn earlier(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<String> {
     let mut statement = conn.prepare(
-        "SELECT title, body FROM summaries WHERE session_id = ?1 AND to_record <= ?2
+        "SELECT title, body, id FROM summaries WHERE session_id = ?1 AND to_record <= ?2
          ORDER BY id DESC",
     )?;
+    let mut found = conn.prepare("SELECT title FROM findings WHERE summary_id = ?1 ORDER BY id")?;
     let mut rows = statement.query([session, from])?;
     let mut parts: Vec<String> = Vec::new();
     let mut used = 0;
@@ -91,6 +98,9 @@ fn earlier(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<Strin
         let mut part = format!("- {title}\n");
         for line in body.lines() {
             part += &format!("  - {line}\n");
+        }
+        for title in found.query_map([row.get::<_, i64>(2)?], |r| r.get::<_, String>(0))? {
+            part += &format!("  - Found: {}\n", title?);
         }
         let part = scrub(&part);
         used += part.len();

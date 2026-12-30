@@ -21,6 +21,7 @@ use crate::store::deleted::{CHAT, empty_log, is_deleted};
 use crate::store::{Store, chat_ref};
 use crate::{claude, index, log};
 
+mod finding;
 mod input;
 mod part;
 mod queue;
@@ -262,7 +263,7 @@ impl Run<'_> {
             to,
             records: count(conn, session, (from, to))?,
         };
-        let text = input::build(conn, session, (from, to), &notes.unwrap_or_default())?;
+        let (text, files) = input::build(conn, session, (from, to), &notes.unwrap_or_default())?;
         let answer = claude::ask(
             &self.config,
             &self.data_dir.join("claude-run"),
@@ -282,7 +283,8 @@ impl Run<'_> {
             [],
             |r| r.get(0),
         )?;
-        let reply = reply::check(&value, at).map_err(|why| Trouble::Claude(Failure::Chat(why)))?;
+        let reply =
+            reply::check(&value, at, &files).map_err(|why| Trouble::Claude(Failure::Chat(why)))?;
         let id = self.store.write(|tx| save(tx, session, &part, &reply))?;
         Ok(id.map(|id| Saved { id, to }))
     }
@@ -320,7 +322,7 @@ fn write_notes(
         &machine(config),
         &reply.at,
         &reply.title,
-        &reply.summary,
+        &reply.lines(),
         &key,
     )?;
     Ok(())
@@ -398,7 +400,7 @@ fn save(
         )?;
         return Ok(None);
     }
-    let body = reply.summary.join("\n");
+    let body = reply.lines().join("\n");
     tx.execute(
         "INSERT INTO summaries(session_id, from_record, to_record, title, body, at, reply)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -428,6 +430,17 @@ fn save(
         &reply.title,
         &body,
         Some(&index::with_title(&reply.title, &body)),
+    )?;
+    let chat: String = tx.query_row(
+        "SELECT session_id FROM sessions WHERE id = ?1",
+        [session],
+        |r| r.get(0),
+    )?;
+    finding::save(
+        tx,
+        (session, &chat),
+        (id, project, &reply.at),
+        &reply.findings,
     )?;
     Ok(Some(id))
 }

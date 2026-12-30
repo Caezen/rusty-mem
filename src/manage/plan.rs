@@ -34,6 +34,7 @@ pub(super) struct Plan {
     pub(super) records: Vec<i64>,
     pub(super) summaries: Vec<i64>,
     pub(super) imports: Vec<i64>,
+    pub(super) findings: Vec<i64>,
     pub(super) projects: Vec<i64>,
     pub(super) notes: Vec<Note>,
     /// Keys of the entries to take out of chat files; one ending in `:` means every entry
@@ -54,6 +55,7 @@ impl Plan {
             && self.records.is_empty()
             && self.summaries.is_empty()
             && self.imports.is_empty()
+            && self.findings.is_empty()
             && self.projects.is_empty()
             && self.notes.is_empty()
     }
@@ -131,6 +133,7 @@ pub(super) fn by_ids(
                 plan.entries.extend(summary_key(conn, row)?);
             }
             "import" => plan.imports.push(row),
+            "finding" => plan.findings.push(row),
             _ => {
                 let stored = note_path(conn, id)?.ok_or("the note has gone")?;
                 let file = own_note(folders, Path::new(&stored))?;
@@ -187,6 +190,7 @@ fn chat_holding(conn: &Connection, id: i64) -> Result<String, Box<dyn Error>> {
     let table = match src.as_str() {
         "record" => "records",
         "summary" => "summaries",
+        "finding" => "findings",
         _ => return Err(format!("{id} is a {kind}, not part of a captured chat.").into()),
     };
     Ok(conn.query_row(
@@ -224,6 +228,10 @@ pub(super) fn by_chat(
         )
     };
     let (records, summaries) = (count("records")?, count("summaries")?);
+    let findings = match count("findings")? {
+        0 => String::new(),
+        found => format!(" {},", counted(found, "finding", "findings")),
+    };
     let known = conn
         .query_row(
             "SELECT p.name FROM sessions s JOIN projects p ON p.id = s.project_id
@@ -256,7 +264,7 @@ pub(super) fn by_chat(
     };
     plan.problems = problems;
     plan.shown = format!(
-        "  chat {session} ({}): {}, {}, and whatever is said in it later\n",
+        "  chat {session} ({}): {}, {},{findings} and whatever is said in it later\n",
         known.unwrap_or_else(|| unknown.to_string()),
         counted(records, "record", "records"),
         counted(summaries, "summary", "summaries")
@@ -359,7 +367,7 @@ pub(super) fn by_project(store: &Store, name: &str) -> Result<Plan, Box<dyn Erro
         plan.shown += &described(conn, project)?;
         plan.shown += &format!(
             "    chats: {}, records: {}, summaries: {}, \
-             imported items: {}\n",
+             imported items: {}, findings: {}\n",
             number("SELECT count(*) FROM sessions WHERE project_id = ?1")?,
             number(
                 "SELECT count(*) FROM records r JOIN sessions s ON s.id = r.session_id
@@ -370,6 +378,7 @@ pub(super) fn by_project(store: &Store, name: &str) -> Result<Plan, Box<dyn Erro
                  WHERE s.project_id = ?1"
             )?,
             number("SELECT count(*) FROM imports WHERE project_id = ?1")?,
+            number("SELECT count(*) FROM findings WHERE project_id = ?1")?,
         );
         let mut statement =
             conn.prepare("SELECT path FROM notes WHERE project_id = ?1 ORDER BY path")?;

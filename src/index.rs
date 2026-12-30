@@ -148,6 +148,37 @@ pub(crate) fn record(tx: &Transaction, id: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Indexes one stored finding.
+pub(crate) fn finding(tx: &Transaction, id: i64) -> rusqlite::Result<()> {
+    let mut statement = tx.prepare_cached(
+        "SELECT project_id, kind, at, title, body, text || char(10) || facts
+         FROM findings WHERE id = ?1",
+    )?;
+    let (project, kind, at, title, body, told) = statement.query_row([id], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, String>(5)?,
+        ))
+    })?;
+    add(
+        tx,
+        "finding",
+        id,
+        project,
+        None,
+        &kind,
+        &at,
+        &title,
+        &body,
+        Some(&with_title(&title, &told)),
+    )?;
+    Ok(())
+}
+
 /// Notes which model the stored vectors were made with.
 pub(crate) fn save_model(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute(
@@ -179,12 +210,14 @@ pub(crate) fn update_model(store: &mut Store) -> rusqlite::Result<()> {
 fn rebuild(tx: &Transaction, after: i64) -> rusqlite::Result<Option<i64>> {
     let mut statement = tx.prepare(
         "SELECT d.id, d.src, d.kind, r.text, n.name, n.description, n.body,
-             m.title, m.body, coalesce(i.meaning, i.body)
+             m.title, m.body, coalesce(i.meaning, i.body),
+             f.title, f.text || char(10) || f.facts
          FROM docs d
          LEFT JOIN imports i ON d.src = 'import' AND i.id = d.src_id
          LEFT JOIN records r ON d.src = 'record' AND r.id = d.src_id
          LEFT JOIN notes n ON d.src = 'note' AND n.id = d.src_id
          LEFT JOIN summaries m ON d.src = 'summary' AND m.id = d.src_id
+         LEFT JOIN findings f ON d.src = 'finding' AND f.id = d.src_id
          WHERE d.id > ?1 ORDER BY d.id LIMIT ?2",
     )?;
     let mut rows = statement.query((after, REBUILD as i64))?;
@@ -198,6 +231,8 @@ fn rebuild(tx: &Transaction, after: i64) -> rusqlite::Result<Option<i64>> {
             vector(&with_title(&title, &text(row.get(6)?)))
         } else if src == "summary" {
             vector(&with_title(&text(row.get(7)?), &text(row.get(8)?)))
+        } else if src == "finding" {
+            vector(&with_title(&text(row.get(10)?), &text(row.get(11)?)))
         } else if src == "import" {
             vector(&text(row.get(9)?))
         } else if has_meaning(&row.get::<_, String>(2)?) {

@@ -57,6 +57,23 @@ impl Home {
             .unwrap();
     }
 
+    /// Stores a finding about a file, as a summary does.
+    fn finding(&mut self, at: &str, title: &str, path: &str) {
+        self.store
+            .write(|tx| -> rusqlite::Result<()> {
+                tx.execute(
+                    "INSERT INTO findings(session_id, summary_id, project_id, kind, title, text,
+                         facts, tags, files, at)
+                     SELECT id, 0, project_id, 'bugfix', ?2, ?2, '', '', ?3, ?1 FROM sessions",
+                    (at, title, path),
+                )?;
+                let id = tx.last_insert_rowid();
+                tx.execute("INSERT INTO finding_files VALUES (?1, ?2)", (id, path))?;
+                index::finding(tx, id)
+            })
+            .unwrap();
+    }
+
     fn page(&self, q: Query) -> Page {
         search_page(&self.store, &q).unwrap()
     }
@@ -301,8 +318,9 @@ fn file_history_is_of_one_full_path_newest_first() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    let uses = plan.iter().filter(|step| step.contains("records_by_path"));
-    assert_eq!(uses.count(), 2, "{plan:#?}");
+    let uses = |index: &str| plan.iter().filter(|step| step.contains(index)).count();
+    assert_eq!(uses("records_by_path"), 2, "{plan:#?}");
+    assert_eq!(uses("finding_files_by_path"), 1, "{plan:#?}");
 }
 
 /// Two chats of one project whose times interleave, and another project.
@@ -416,4 +434,24 @@ fn a_project_holds_its_items_by_any_of_its_names() {
     let holds = |name: &str| project_holds(&home.store, name, id).unwrap();
     assert!(holds("DEMO"));
     assert!(!holds("other") && !holds("unknown"));
+}
+
+#[test]
+fn a_findings_file_is_matched_and_comes_before_bare_changes() {
+    let mut home = Home::new();
+    home.change(&day(1), PATH);
+    home.finding(&day(2), "Ranking was lopsided", PATH);
+    home.change(&day(3), PATH);
+    let titles = |hits: &[Hit]| -> Vec<String> { hits.iter().map(|h| h.title.clone()).collect() };
+    let about = Query {
+        file: Some("search.rs".to_string()),
+        ..query("ranking")
+    };
+    assert_eq!(titles(&home.search(about)), ["Ranking was lopsided"]);
+    let history =
+        |limit| file_history(home.store.conn(), "c:/work/demo/src/search.rs", limit).unwrap();
+    let kinds: Vec<String> = history(10).into_iter().map(|hit| hit.kind).collect();
+    assert_eq!(kinds, ["bugfix", "file_change", "file_change"]);
+    // It is kept when only a few are asked for.
+    assert_eq!(titles(&history(1)), ["Ranking was lopsided"]);
 }

@@ -428,6 +428,24 @@ fn migrating_version_4_adds_the_indexes_and_loses_nothing() {
     assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 5);
     assert_eq!(contents(store.conn()), before);
     let indexes = "SELECT count(*) FROM sqlite_schema WHERE type = 'index'
-        AND name IN ('records_by_path', 'summaries_by_session')";
-    assert_eq!(one::<i64>(&mut store, indexes), 2);
+        AND name IN ('records_by_path', 'summaries_by_session', 'findings_by_session',
+            'findings_by_project', 'finding_files_by_path', 'finding_files_by_finding')";
+    assert_eq!(one::<i64>(&mut store, indexes), 6);
+    // A finding reads as one text, and its files go with it.
+    store
+        .conn()
+        .execute_batch(
+            "INSERT INTO findings(session_id, summary_id, project_id, kind, title, text, facts,
+                 tags, files, at)
+             VALUES (1, 2, 1, 'bugfix', 't', 'Text.', 'One', 'gotcha', 'a.rs\nb.rs', '');
+             INSERT INTO finding_files VALUES (1, 'a.rs');",
+        )
+        .unwrap();
+    assert_eq!(
+        one::<String>(&mut store, "SELECT body FROM findings"),
+        "Text.\n\nOne\n\nTags: gotcha\n\nModified: a.rs, b.rs"
+    );
+    store.conn().execute_batch("DELETE FROM findings").unwrap();
+    let files = "SELECT count(*) FROM finding_files";
+    assert_eq!(one::<i64>(&mut store, files), 0);
 }

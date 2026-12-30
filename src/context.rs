@@ -1,5 +1,5 @@
 //! What a new chat is told about earlier work on its project: decisions and lessons, the
-//! last chats and open to-do items.
+//! last chats, the newest findings and open to-do items.
 
 use std::collections::HashSet;
 use std::error::Error;
@@ -19,6 +19,9 @@ const LIMIT: usize = 6000;
 const NOTES: usize = LIMIT / 2;
 const CHATS: usize = 5;
 const TODOS: usize = 5;
+const FINDINGS: usize = 5;
+/// How a summary's line starts that is left out first when room is short.
+const LEARNED: &str = "Learned: ";
 /// Longer to-do items are shortened.
 const TODO: usize = 300;
 /// Larger files are not read.
@@ -67,7 +70,8 @@ pub fn build(
         None => chats_stored(store, project, &folder_key(projects_dir))?,
     };
     let todos = notes_dir.map(todos).unwrap_or_default();
-    if notes.is_empty() && chats.is_empty() && todos.is_empty() {
+    let findings = findings(store, project, &folder_key(projects_dir))?;
+    if notes.is_empty() && chats.is_empty() && todos.is_empty() && findings.is_empty() {
         return Ok(String::new());
     }
 
@@ -82,7 +86,15 @@ pub fn build(
     }
     end += SEARCH;
     let room = LIMIT - length(&text) - length(&end);
-    text += &chat_section(&chats, room);
+    // Their few lines are kept for them; the chats take what is left.
+    let findings = finding_section(&findings, room);
+    let room = room - length(&findings);
+    let (mut recent, all) = chat_section(&chats, room, true);
+    if !all {
+        recent = chat_section(&chats, room, false).0;
+    }
+    text += &recent;
+    text += &findings;
     text += &end;
     Ok(text)
 }
@@ -152,13 +164,48 @@ fn note_section(lines: &[String]) -> String {
     section
 }
 
-/// The chats, newest first. The newest part of each is put in first, cut at the end of the
-/// last line that fits in `room`; earlier parts are added to what room is then left.
-fn chat_section(chats: &[Chat], room: usize) -> String {
+/// One line for each of the newest findings of a project in this profile, with the ID that
+/// `get` takes.
+fn findings(store: &Store, project: i64, projects: &str) -> rusqlite::Result<Vec<String>> {
+    let mut statement = store.conn().prepare(
+        "SELECT d.id, f.kind, f.title FROM findings f
+         JOIN sessions s ON s.id = f.session_id
+         JOIN docs d ON d.src = 'finding' AND d.src_id = f.id
+         WHERE f.project_id = ?1 AND s.projects = ?2
+         ORDER BY f.at DESC, f.id DESC LIMIT ?3",
+    )?;
+    let found = statement.query_map((project, projects, FINDINGS as i64), |r| {
+        let (id, kind, title): (i64, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        Ok(format!("- [{id}] {kind}: {}\n", scrub(&title)))
+    })?;
+    found.collect()
+}
+
+/// As many of the lines as fit.
+fn finding_section(lines: &[String], room: usize) -> String {
+    let mut section = "\nRecent findings, newest first:\n".to_string();
+    let empty = section.len();
+    for line in lines {
+        if length(&section) + length(line) > room {
+            break;
+        }
+        section += line;
+    }
+    if section.len() == empty {
+        section.clear();
+    }
+    section
+}
+
+/// The chats, newest first, and whether all of them fitted. The newest part of each is put
+/// in first, cut at the end of the last line that fits in `room`; earlier parts are added to
+/// what room is then left.
+fn chat_section(chats: &[Chat], room: usize, learned: bool) -> (String, bool) {
     const HEADING: &str = "\nRecent chats:\n";
     let lines = |part: &Part| -> Vec<String> {
         let lines = part.lines.iter();
-        lines.map(|line| format!("  - {}\n", scrub(line))).collect()
+        let kept = lines.filter(|line| learned || !line.starts_with(LEARNED));
+        kept.map(|line| format!("  - {}\n", scrub(line))).collect()
     };
     let mut used = length(HEADING);
     let mut shown: Vec<String> = Vec::new();
@@ -191,6 +238,7 @@ fn chat_section(chats: &[Chat], room: usize) -> String {
                 text.extend(lines(part));
                 used += length(&text);
                 if used > room {
+                    cut = true;
                     break 'parts;
                 }
                 *entry += &text;
@@ -202,9 +250,9 @@ fn chat_section(chats: &[Chat], room: usize) -> String {
     }
     let entries = shown.concat();
     if entries.is_empty() {
-        entries
+        (entries, !cut)
     } else {
-        format!("{HEADING}{entries}")
+        (format!("{HEADING}{entries}"), !cut)
     }
 }
 
