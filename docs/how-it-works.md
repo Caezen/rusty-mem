@@ -162,7 +162,8 @@ asks about the read.
 - Passed over: secret files such as `.env`, files outside any known project, reads of part of a
   file (an `offset`), and subagents' reads.
 - Claude Code waits for the hook, so it never migrates the database and waits at most 50 ms for
-  it. If anything is in the way it says nothing.
+  it. While another program is writing to it, the chat may be told of the same file twice. If
+  anything else is in the way it says nothing.
 
 `"file_history": false` in `config.json` (or anything that is not `true`) turns it off: an installed hook then does nothing, and
 `rusty-mem install` takes it out. After updating from 0.1.0, run `install` to add it.
