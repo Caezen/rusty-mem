@@ -134,6 +134,9 @@ fn remove(
         }
         if entries_gone {
             for &summary in &plan.summaries {
+                for finding in ids(tx, "SELECT id FROM findings WHERE summary_id = ?1", summary)? {
+                    forget_finding(tx, finding)?;
+                }
                 forget_row(tx, "summary", "summaries", summary)?;
             }
         }
@@ -453,7 +456,7 @@ fn report(plan: &Plan, all: bool, emptied: bool) {
              command again."
         ),
     }
-    println!("A summary or note made from it may still mention it.");
+    println!("A summary, finding or note made from it may still mention it.");
     let stored = !(plan.chats.is_empty()
         && plan.records.is_empty()
         && plan.summaries.is_empty()

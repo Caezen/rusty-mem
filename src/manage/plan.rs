@@ -156,6 +156,17 @@ pub(super) fn by_ids(
         for Item { hit, .. } in search::get(store, &[id], 0)? {
             plan.shown += &format!("  {}\n      {}\n", search::label(&hit), hit.snippet);
         }
+        if src == "summary" {
+            let made: i64 = conn.query_row(
+                "SELECT count(*) FROM findings WHERE summary_id = ?1",
+                [row],
+                |r| r.get(0),
+            )?;
+            if made > 0 {
+                let made = counted(made, "finding", "findings");
+                plan.shown += &format!("      and {made} made with it\n");
+            }
+        }
         if let Some(note) = note {
             plan.shown += &format!("      the file {}\n", shown(&note.file));
             for copy in copies(data_dir, &note.file)? {

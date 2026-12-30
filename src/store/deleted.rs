@@ -165,9 +165,16 @@ pub fn import_key(origin: &str, source: &str, source_id: &str) -> String {
     format!("{origin}\0{source}\0{source_id}")
 }
 
+/// A finding's title as it is compared: two that differ only in case, surrounding space or
+/// final punctuation are one.
+pub fn plain_title(title: &str) -> String {
+    let end = |c: char| c.is_whitespace() || ".!?,;:…".contains(c);
+    title.trim_start().trim_end_matches(end).to_lowercase()
+}
+
 /// A finding's key in the list: its chat, and a hash of its title.
 pub fn finding_key(session_id: &str, title: &str) -> String {
-    format!("{session_id}\0{}", hash(&title.to_lowercase()))
+    format!("{session_id}\0{}", hash(&plain_title(title)))
 }
 
 pub fn hash(text: &str) -> String {

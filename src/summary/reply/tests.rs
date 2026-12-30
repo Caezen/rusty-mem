@@ -63,7 +63,6 @@ fn what_breaks_a_limit_is_cut_or_left_out_by_itself() {
 fn findings_are_checked_one_by_one() {
     let long = "x".repeat(500);
     let mut all = vec![
-        json!({"kind": "gossip", "title": "a", "text": "b"}),
         json!({"kind": "change", "title": " ", "text": "b"}),
         json!({"kind": "change", "title": "a"}),
         json!("not a finding"),
@@ -79,18 +78,14 @@ fn findings_are_checked_one_by_one() {
     let found = checked(&reply).unwrap().findings;
     assert_eq!(found.len(), 8);
     let first = format!("{:?}", found[0]);
-    assert_eq!(found[0].title.len(), 80, "{first}");
+    assert_eq!(found[0].title.chars().count(), 80, "{first}");
+    let cut = |length: usize| format!("{}…", "x".repeat(length - 1));
     assert!(
-        first.contains(&format!("text: \"{}\"", "x".repeat(400))),
+        first.contains(&format!("text: \"{}\"", cut(400))),
         "{first}"
     );
-    assert!(
-        first.contains(&format!(
-            "facts: [\"{}\", \"2\", \"3\", \"4\"]",
-            "x".repeat(200)
-        )),
-        "{first}"
-    );
+    let facts = format!("facts: [\"{}\", \"2\", \"3\", \"4\"]", cut(200));
+    assert!(first.contains(&facts), "{first}");
     assert!(
         first.contains(r#"tags: ["gotcha", "pattern", "trade-off", "how-it-works"]"#),
         "{first}"
@@ -124,4 +119,88 @@ fn a_reply_saved_by_an_older_version_is_read() {
     let old = json!({"at": "a", "title": "t", "summary": ["one", "two"], "notes": []});
     assert_eq!(read(&old).unwrap().lines(), ["one", "two"]);
     assert!(read(&json!({"title": "t"})).is_none());
+}
+
+#[test]
+fn an_unknown_or_missing_kind_is_a_discovery() {
+    let mut reply = good();
+    reply["findings"] = json!([
+        {"kind": "gossip", "title": "a", "text": "b"},
+        {"title": "c", "text": "d"},
+        {"kind": 3, "title": "e", "text": "f"},
+    ]);
+    let found = checked(&reply).unwrap().findings;
+    assert_eq!(found.len(), 3);
+    for finding in &found {
+        assert!(
+            format!("{finding:?}").contains("kind: \"discovery\""),
+            "{finding:?}"
+        );
+    }
+    // So that one bad finding does not get the whole reply refused.
+    let schema: Value = serde_json::from_str(&schema()).unwrap();
+    let item = &schema["properties"]["findings"]["items"];
+    assert!(item["required"].is_null() && item["properties"]["kind"]["enum"].is_null());
+    // The model learns the kinds from the prompt.
+    assert!(
+        super::super::finding::KINDS
+            .iter()
+            .all(|kind| SYSTEM.contains(kind))
+    );
+}
+
+#[test]
+fn control_characters_and_overrides_become_spaces() {
+    let bad = "a\u{0}b\u{1b}c\u{202e}d\u{2066}e\u{200f}f";
+    let mut reply = good();
+    for field in ["title", "asked"] {
+        reply[field] = json!(bad);
+    }
+    for field in ["done", "learned", "next"] {
+        reply[field] = json!([bad]);
+    }
+    reply["findings"] = json!([{"title": bad, "text": bad, "facts": [bad]}]);
+    for field in ["title", "description", "why"] {
+        reply["notes"][0][field] = json!(bad);
+    }
+    reply["notes"][0]["body"] = json!(format!("{bad}\nsecond"));
+    let found = checked(&reply).unwrap();
+    let mut all = found.lines();
+    all.push(found.title.clone());
+    let note = &found.notes[0].0;
+    all.extend([
+        note.title.clone(),
+        note.description.clone(),
+        note.why.clone(),
+    ]);
+    assert!(
+        all.iter().all(|line| line.ends_with("a b c d e f")),
+        "{all:?}"
+    );
+    assert_eq!(note.body, "a b c d e f\nsecond");
+    let finding = format!("{:?}", found.findings[0]);
+    assert_eq!(finding.matches("a b c d e f").count(), 3, "{finding}");
+}
+
+#[test]
+fn a_long_line_is_cut_at_a_word() {
+    let mut reply = good();
+    let words = "lighthouse ".repeat(40);
+    reply["title"] = json!(words);
+    reply["done"] = json!([words]);
+    let found = checked(&reply).unwrap();
+    assert_eq!(
+        found.title,
+        format!("{}lighthouse…", "lighthouse ".repeat(6))
+    );
+    assert_eq!(
+        found.done[0],
+        format!("{}lighthouse…", "lighthouse ".repeat(26))
+    );
+    // With no space near the end, it is cut where the room ends.
+    reply["title"] = json!(format!("a {}", "x".repeat(200)));
+    assert_eq!(
+        checked(&reply).unwrap().title,
+        format!("a {}…", "x".repeat(77))
+    );
 }

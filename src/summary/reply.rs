@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::finding::{self, Finding, KINDS};
+use super::finding::{self, Finding};
 use crate::note_writer::{NewNote, NoteKind, new_id};
 use crate::scrub::scrub;
 
@@ -14,6 +14,8 @@ const LEARNED: usize = 4;
 const NEXT: usize = 4;
 const LINE: usize = 300;
 const NOTES: usize = 3;
+/// How far back a space is looked for, so that a cut does not split a word.
+const WORD: usize = 20;
 
 /// One line, so that a batch file can be given it.
 pub(super) const SYSTEM: &str = "You write the memory of a coding chat. The input is a record \
@@ -22,12 +24,12 @@ pub(super) const SYSTEM: &str = "You write the memory of a coding chat. The inpu
     already recorded: do not repeat it, and tell only what is new since. Reply only in the \
     required format, in short lines of plain facts. title: what the chat was about, at most \
     80 characters. asked: one line, what the user wanted. done: 1 to 6 lines, what was done \
-    and the outcome. learned: at most 4 lines, how something works or why something happened. \
-    next: at most 4 lines, what is unfinished or agreed as the next step. Lines are at most \
+    and the outcome. learned: at most 4 lines, how something works or why something happened, \
+    and only what no finding covers: a finding wins over learned. next: at most 4 lines, what is unfinished or agreed as the next step. Lines are at most \
     300 characters. findings: at most 8, and none is normal. Each is one specific thing worth \
     looking up later, such as a bug and its cause, how part of the code works or a security \
-    matter. Skip routine work, and do not repeat a finding, note or earlier part. Its title \
-    is at most 80 characters, text at most 400, facts at most 4 short lines, tags at most 4 \
+    matter. Skip routine work, and do not repeat a finding, note or earlier part. Its kind \
+    is bugfix, feature, refactor, change, discovery or security, its title at most 80 characters, text at most 400, facts at most 4 short lines, tags at most 4 \
     of how-it-works, why-it-exists, what-changed, problem-solution, gotcha, pattern and \
     trade-off, files at most 6 paths copied from Files changed. notes: at most 3, and none \
     is normal. A decision must be one the user made or agreed to. A lesson must be a \
@@ -47,10 +49,11 @@ pub(super) fn schema() -> String {
             "done": {"type": "array", "minItems": 1, "items": text},
             "learned": list, "next": list,
             "findings": {"type": "array", "items": {
-                "type": "object", "required": ["kind", "title", "text"],
+                // Nothing is required or listed, so that one poor finding does not get
+                // the whole reply refused.
+                "type": "object",
                 "properties": {
-                    "kind": {"type": "string", "enum": KINDS},
-                    "title": text, "text": text, "facts": list, "tags": list, "files": list,
+                    "kind": text, "title": text, "text": text, "facts": list, "tags": list, "files": list,
                 },
             }},
             "notes": {"type": "array", "items": {
@@ -83,14 +86,49 @@ pub(super) struct Reply {
     pub findings: Vec<Finding>,
 }
 
+/// `text` with a space for each control character but a line's end, and for each mark that
+/// changes the direction text is shown in.
+fn clean(text: &str) -> String {
+    let hidden = |c: char| {
+        c != '\n'
+            && (c.is_control()
+                || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}'
+                    | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    };
+    text.replace("\r\n", "\n").replace(hidden, " ")
+}
+
+/// `text` in at most `limit` characters: cut after a word where one ends near, with an
+/// ellipsis.
+fn cut(mut text: String, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text;
+    }
+    let room = limit.saturating_sub(1);
+    let mut end = text
+        .char_indices()
+        .nth(room)
+        .map_or(text.len(), |(at, _)| at);
+    if !text[end..].starts_with(' ')
+        && let Some(space) = text[..end].rfind(' ')
+        && text[space..end].chars().count() <= WORD
+    {
+        end = space;
+    }
+    end = text[..end]
+        .trim_end_matches([' ', ',', ';', ':', '-'])
+        .len();
+    text.truncate(end);
+    text.push('…');
+    text
+}
+
 /// Scrubbed, on one line and cut to `limit` characters; `None` if it says nothing. Scrubbed
 /// first, so that no part of a secret is left by the cut.
 pub(super) fn line(value: &Value, limit: usize) -> Option<String> {
-    let words: Vec<&str> = value.as_str()?.split_whitespace().collect();
-    let mut text = scrub(&words.join(" "));
-    if let Some((end, _)) = text.char_indices().nth(limit) {
-        text.truncate(end);
-    }
+    let text = clean(value.as_str()?);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let text = cut(scrub(&words.join(" ")), limit);
     (!text.is_empty()).then_some(text)
 }
 
@@ -131,7 +169,7 @@ pub(super) fn check(value: &Value, at: String, files: &[String]) -> Result<Reply
             &mut note.why,
             &mut note.how_to_apply,
         ] {
-            *field = scrub(field);
+            *field = scrub(&clean(field));
         }
         *id = new_id();
     }

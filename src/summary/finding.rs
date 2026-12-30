@@ -1,13 +1,15 @@
 //! A finding: one thing worth finding again, kept in the database only. The notes in the
 //! memory folder are synced between PCs, which findings would flood.
 
+use std::collections::HashSet;
+
 use rusqlite::{Transaction, params};
 use serde_json::Value;
 
 use super::reply::{line, lines};
 use crate::index;
 use crate::search::wanted_file;
-use crate::store::deleted::{FINDING, finding_key, is_deleted};
+use crate::store::deleted::{FINDING, finding_key, is_deleted, plain_title};
 
 /// The most findings of one reply that are kept, and the most of each one's parts.
 const FINDINGS: usize = 8;
@@ -46,12 +48,15 @@ pub(super) struct Finding {
     files: Vec<String>,
 }
 
-/// The findings of a reply, scrubbed and cut to the limits. One with no title, text or known
-/// kind is dropped by itself, as are unknown tags and files the input did not list.
+/// The findings of a reply, scrubbed and cut to the limits. One with no title or text is
+/// dropped by itself, as are unknown tags and files the input did not list. One of no known
+/// kind is a discovery.
 pub(super) fn check(value: &Value, listed: &[String]) -> Vec<Finding> {
     let all = value.as_array().into_iter().flatten();
     let found = all.filter_map(|value| {
-        let kind = value["kind"].as_str()?;
+        let kind = KINDS
+            .iter()
+            .find(|known| Some(**known) == value["kind"].as_str());
         let mut tags = Vec::new();
         for tag in value["tags"].as_array().into_iter().flatten() {
             let known = TAGS.iter().find(|known| Some(**known) == tag.as_str());
@@ -72,7 +77,7 @@ pub(super) fn check(value: &Value, listed: &[String]) -> Vec<Finding> {
             }
         }
         Some(Finding {
-            kind: KINDS.iter().find(|known| **known == kind)?,
+            kind: kind.copied().unwrap_or("discovery"),
             title: line(&value["title"], TITLE)?,
             text: line(&value["text"], TEXT)?,
             facts: lines(&value["facts"], FACTS, FACT),
@@ -101,15 +106,21 @@ fn among<'a>(listed: &'a [String], written: &str) -> Option<&'a String> {
 }
 
 /// Stores and indexes the findings of one summary, leaving out any the user deleted from
-/// this chat.
+/// this chat and any it already has under the same title.
 pub(super) fn save(
     tx: &Transaction,
     (session, session_id): (i64, &str),
     (summary, project, at): (i64, i64, &str),
     findings: &[Finding],
 ) -> rusqlite::Result<()> {
+    let mut known: HashSet<String> = tx
+        .prepare("SELECT title FROM findings WHERE session_id = ?1")?
+        .query_map([session], |r| Ok(plain_title(&r.get::<_, String>(0)?)))?
+        .collect::<rusqlite::Result<_>>()?;
     for finding in findings {
-        if is_deleted(tx, FINDING, &finding_key(session_id, &finding.title))? {
+        if !known.insert(plain_title(&finding.title))
+            || is_deleted(tx, FINDING, &finding_key(session_id, &finding.title))?
+        {
             continue;
         }
         tx.execute(
