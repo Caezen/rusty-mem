@@ -363,3 +363,21 @@ fn a_findings_vector_is_rebuilt_for_another_model() {
     run(&home, &["list"]);
     assert_eq!(stored(), before);
 }
+
+#[test]
+fn deleting_a_record_drops_the_findings_of_a_reply_still_to_be_written() {
+    let home = summarised(&rich_reply());
+    home.database()
+        .execute("UPDATE summaries SET written = 0", [])
+        .unwrap();
+    let prompt = listed(&home, &["--kind", "prompt"])[0]["id"].to_string();
+    run(&home, &["delete", &prompt, "--yes"]);
+    // The chat is asked about again, without it, so nothing is kept twice.
+    for table in ["summaries", "findings", "finding_files"] {
+        assert_eq!(
+            home.number(&format!("SELECT count(*) FROM {table}")),
+            0,
+            "{table}"
+        );
+    }
+}
