@@ -5,7 +5,7 @@
 
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Captures, Regex};
 
 /// What stands where private text was.
 const MARK: &str = "[private]";
@@ -25,6 +25,11 @@ pub struct Hider {
 }
 
 impl Hider {
+    /// Whether a tag is still open: what was last hidden was never closed.
+    pub fn is_open(&self) -> bool {
+        self.open > 0
+    }
+
     pub fn hide(&mut self, text: &str) -> String {
         let mut out = String::new();
         // Where the text being kept starts; only looked at while no tag is open.
@@ -55,6 +60,36 @@ impl Hider {
 /// `text` with what is private in it hidden.
 pub fn hide(text: &str) -> String {
     Hider::default().hide(text)
+}
+
+/// Takes out the blocks that match, which others than the person write, before anything is
+/// hidden: one that only mentions the tags must hide nothing. If such a block held an
+/// opening tag and its closing one is left behind, everything up to that is hidden too.
+pub fn strip(text: &str, blocks: &Regex) -> String {
+    let mut opened = false;
+    let out = blocks.replace_all(text, |block: &Captures| {
+        opened |= TAG
+            .captures_iter(&block[0])
+            .any(|tag| tag.name("close").is_none());
+        ""
+    });
+    match opened && closes_nothing(&out) {
+        true => format!("<private>{out}"),
+        false => out.into_owned(),
+    }
+}
+
+/// Whether there is a closing tag with no opening one before it.
+fn closes_nothing(text: &str) -> bool {
+    let mut open = 0;
+    for tag in TAG.captures_iter(text) {
+        match tag.name("close") {
+            None => open += 1,
+            Some(_) if open == 0 => return true,
+            Some(_) => open -= 1,
+        }
+    }
+    false
 }
 
 /// Whether nothing is left to keep of text that has been through `hide`.

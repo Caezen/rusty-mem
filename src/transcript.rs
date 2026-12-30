@@ -25,8 +25,13 @@ const HARNESS_PREFIXES: [&str; 5] = [
     "<bash-",
 ];
 
-static REMINDER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"<system-reminder>(?s:.)*?</system-reminder>").expect("built-in pattern")
+/// Blocks Claude Code and editors put in a prompt.
+pub(crate) static BLOCKS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"<system-reminder>(?s:.)*?</system-reminder>",
+        r"|<ide_[a-z_]+>(?s:.)*?</ide_[a-z_]+>",
+    ))
+    .expect("built-in pattern")
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,13 +109,15 @@ fn records(value: &Value, exclude: &Exclusions) -> Vec<Record> {
         } else {
             (Kind::Reply, reply_text(text, &mut hider))
         };
-        return text
+        let mut records = text
             .map(|t| record(0, kind, t, None, None))
             .into_iter()
             .collect();
+        keep_prompts(&mut records, &hider);
+        return records;
     }
     let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default();
-    blocks
+    let mut records = blocks
         .iter()
         .enumerate()
         .filter_map(|(i, block)| match (block["type"].as_str()?, user) {
@@ -129,7 +136,9 @@ fn records(value: &Value, exclude: &Exclusions) -> Vec<Record> {
             }
             _ => None,
         })
-        .collect()
+        .collect();
+    keep_prompts(&mut records, &hider);
+    records
 }
 
 /// A prompt typed while Claude was working is an attachment, not a user line. Its `uid`
@@ -155,7 +164,7 @@ fn queued_prompt(value: &Value) -> Vec<Record> {
         None => prompt.as_str().map(|text| (0, text)).into_iter().collect(),
     };
     let mut hider = Hider::default();
-    texts
+    let mut records = texts
         .into_iter()
         .filter_map(|(i, text)| {
             Some(Record {
@@ -168,7 +177,9 @@ fn queued_prompt(value: &Value) -> Vec<Record> {
                 at: value["timestamp"].as_str().unwrap_or_default().to_string(),
             })
         })
-        .collect()
+        .collect();
+    keep_prompts(&mut records, &hider);
+    records
 }
 
 fn is_typed_by_the_person(value: &Value) -> bool {
@@ -179,14 +190,22 @@ fn is_typed_by_the_person(value: &Value) -> bool {
     !flagged && origin.is_none_or(|kind| kind == "human")
 }
 
-/// A reminder is taken out first: one that only mentions the private tags would otherwise
-/// hide the prompt after it.
+/// What a prompt has to say, with what is private hidden. See `keep_prompts`.
 fn prompt_text(raw: &str, hider: &mut Hider) -> Option<String> {
-    let text = REMINDER.replace_all(raw, "");
-    let hidden = hider.hide(&text);
-    let typed = !HARNESS_PREFIXES.iter().any(|p| text.trim().starts_with(p));
-    // A prompt that is only private is not kept.
-    (typed && !private::nothing_left(&hidden)).then(|| clean(hidden.trim(), MESSAGE_LIMIT))
+    let text = private::strip(raw, &BLOCKS);
+    // Looked at before hiding, so that a tag in a harness line opens nothing.
+    if HARNESS_PREFIXES.iter().any(|p| text.trim().starts_with(p)) {
+        return None;
+    }
+    reply_text(&text, hider)
+}
+
+/// Drops the prompts that are only private, once all of a message has been read. Where a
+/// tag was never closed they stay, so that what went missing can be noticed.
+fn keep_prompts(records: &mut Vec<Record>, hider: &Hider) {
+    if !hider.is_open() {
+        records.retain(|r| r.kind != Kind::Prompt || !private::nothing_left(&r.text));
+    }
 }
 
 fn reply_text(raw: &str, hider: &mut Hider) -> Option<String> {

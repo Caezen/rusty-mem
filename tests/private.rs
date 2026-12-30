@@ -1,5 +1,6 @@
 //! Text between `<private>` and `</private>` is never stored or sent for summary.
 
+use std::fs;
 use std::path::PathBuf;
 
 use rusqlite::Connection;
@@ -103,7 +104,7 @@ fn a_prompt_that_is_only_private_is_not_stored() {
                 "  <private>{WORD}</private>\n<private>x</private> "
             )),
             prompt(&format!(
-                "<system-reminder>r</system-reminder><private>{WORD}"
+                "<system-reminder>r</system-reminder><private>{WORD}</private>"
             )),
             blocks("user", &["<private>one", &format!("{WORD}</private>")]),
         ],
@@ -229,4 +230,90 @@ fn imported_items_hide_private_text() {
         assert!(said.contains(&line), "{said}");
     }
     nowhere(&home);
+}
+
+#[test]
+fn an_unclosed_tag_leaves_a_marker_to_be_noticed() {
+    let home = started();
+    home.say(
+        "s1",
+        "-1 minute",
+        &[
+            prompt(&format!("<private> {WORD}")),
+            prompt(&format!("<private>{WORD}</private>")),
+        ],
+    );
+    home.hook("Stop", "s1");
+    assert_eq!(texts(&home), ["[private]"]);
+    nowhere(&home);
+}
+
+#[test]
+fn a_tag_in_an_editor_block_hides_nothing_that_was_typed() {
+    let home = started();
+    let opened = "<ide_opened_file>The user opened notes about <private> tags.</ide_opened_file>";
+    let selected = format!("<ide_selection>x = \"<private>\"\n{WORD}</ide_selection>");
+    home.say(
+        "s1",
+        "-1 minute",
+        &[
+            blocks("user", &[opened, "Fix the tide table"]),
+            prompt(&format!("{selected}\nPaint the buoys")),
+            blocks(
+                "user",
+                &["<bash-stdout><private></bash-stdout>", "Ring the bell"],
+            ),
+        ],
+    );
+    home.hook("Stop", "s1");
+    assert_eq!(
+        texts(&home),
+        ["Fix the tide table", "Paint the buoys", "Ring the bell"]
+    );
+    nowhere(&home);
+}
+
+#[test]
+fn a_reminder_cannot_free_what_is_private() {
+    let home = started();
+    let lines = [
+        format!("<system-reminder> <private> </system-reminder> {WORD} </private> after"),
+        format!("<private> <system-reminder> </private> {WORD} </system-reminder> </private> end"),
+        format!("<ide_selection><private></ide_selection> {WORD}</private> more"),
+    ];
+    let lines: Vec<Value> = lines.iter().map(|line| prompt(line)).collect();
+    home.say("s1", "-1 minute", &lines);
+    home.hook("Stop", "s1");
+    assert_eq!(texts(&home).len(), 3);
+    nowhere(&home);
+}
+
+#[test]
+fn notes_and_earlier_summaries_are_hidden_from_the_summary() {
+    let home = started();
+    fs::create_dir_all(home.memory()).unwrap();
+    let note = format!(
+        "---\nname: decision-tides-1\ndescription: Tides <private>{WORD}</private>\n\
+         metadata:\n  type: project\n  project: work\n  source: rusty-mem\n---\nBody.\n"
+    );
+    fs::write(home.memory().join("decision-tides-1.md"), note).unwrap();
+    home.chat("s1", &chat_lines());
+    home.good();
+    home.database()
+        .execute(
+            "UPDATE summaries SET title = 'Seen <private>' || ?1 || '</private>',
+                 body = 'and <private>' || ?1",
+            [WORD],
+        )
+        .unwrap();
+    home.chat("s1", &chat_lines());
+    home.good();
+    assert_eq!(home.calls().len(), 2);
+    let input = home.input(1);
+    assert!(input.contains("Earlier in this chat"), "{input}");
+    assert!(
+        input.contains("decision-tides-1: Tides [private]"),
+        "{input}"
+    );
+    assert!(!input.contains(WORD), "{input}");
 }

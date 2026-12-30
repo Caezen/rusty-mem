@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use super::open;
+use crate::config;
 use crate::note_writer::{self, NewNote, NoteKind, new_id, write_note};
 use crate::paths;
+use crate::private::{Hider, nothing_left};
 use crate::project::{identify_in, notes_dir};
 use crate::scrub::scrub;
 
@@ -49,16 +51,31 @@ fn new_note(arguments: &Map<String, Value>) -> Result<NewNote, String> {
             Some(name.to_string()).filter(|name| !name.is_empty())
         }
     };
-    let body = part("body", MAX_PART)?;
+    // Hidden before a title is made of the body. A tag left open in one part is still open
+    // in the next.
+    let mut hider = Hider::default();
+    let mut shown = |name: &str, limit: usize| {
+        let text = hider.hide(&part(name, limit)?);
+        Ok::<_, String>(match nothing_left(&text) {
+            true => String::new(),
+            false => text,
+        })
+    };
+    let title = shown("title", MAX_TITLE)?;
+    let description = shown("description", MAX_DESCRIPTION)?;
+    let body = shown("body", MAX_PART)?;
     if body.is_empty() {
-        return Err("body is required, as text".to_string());
+        return Err(match part("body", MAX_PART)?.is_empty() {
+            true => "body is required, as text".to_string(),
+            false => "Not saved: nothing is left of the body once private text is out.".into(),
+        });
     }
     let mut note = NewNote {
         kind,
-        title: part("title", MAX_TITLE)?,
-        description: part("description", MAX_DESCRIPTION)?,
-        why: part("why", MAX_PART)?,
-        how_to_apply: part("how_to_apply", MAX_PART)?,
+        title,
+        description,
+        why: shown("why", MAX_PART)?,
+        how_to_apply: shown("how_to_apply", MAX_PART)?,
         body,
         supersedes,
     };
@@ -149,6 +166,16 @@ pub(super) fn run_remember(
         .filter(|dir| dir.is_absolute())
         .map_or_else(env::current_dir, Ok)
         .map_err(|e| format!("the project folder is not known: {e}"))?;
+    let config = config::load_for(data_dir, Some(&projects));
+    if config.exclude.unknown {
+        return Err(format!(
+            "Not saved: what config.json excludes is not known, so nothing is written. {}",
+            config.problems.join("; ")
+        ));
+    }
+    if config.exclude.folder(&cwd) {
+        return Err("Not saved: this project's folder is excluded in config.json.".to_string());
+    }
     let project = identify_in(&projects, &cwd);
     let dir = notes_dir(&projects, &project)
         .map_err(|e| format!("not saved: {e}"))?

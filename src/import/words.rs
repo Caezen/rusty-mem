@@ -1,8 +1,9 @@
 //! What is kept of a row of claude-mem's: its kind, title, body and the text its meaning is
 //! taken from, all scrubbed.
 
-use crate::private::{hide, nothing_left};
+use crate::private::{self, Hider, hide, nothing_left};
 use crate::scrub::scrub;
+use crate::transcript::BLOCKS;
 
 /// The most characters of a body, of a title and of a kind that are kept.
 const BODY: usize = 20_000;
@@ -23,6 +24,8 @@ pub(super) struct Words {
 /// The meaning comes from the fields that tell what happened: with every field in it, search
 /// finds the right item less often. All of them are still found by word.
 pub(super) fn words(fields: &[String]) -> Option<Words> {
+    // A prompt with a tag that was never closed is kept, to be noticed.
+    let mut open = false;
     // A list is read before what is private in it is hidden, which could break it.
     let fields: Vec<String> = fields
         .iter()
@@ -30,14 +33,20 @@ pub(super) fn words(fields: &[String]) -> Option<Words> {
         .map(|(at, field)| match (fields.len(), at) {
             (7, 4) => hide(&list(field.trim(), "\n")),
             (7, 5) => hide(&list(field.trim(), ", ")),
-            (1, _) => hide(&without_reminders(field)),
+            (1, _) => {
+                let mut hider = Hider::default();
+                let text = private::strip(field, &BLOCKS);
+                let hidden = hider.hide(&without_reminders(&text));
+                open = hider.is_open();
+                hidden
+            }
             _ => hide(field),
         })
         .collect();
     let fields: Vec<&str> = fields.iter().map(|field| field.trim()).collect();
     // An observation's first field is its type, which says nothing by itself.
     let said = &fields[usize::from(fields.len() == 7)..];
-    if said.iter().all(|field| nothing_left(field)) {
+    if !open && said.iter().all(|field| nothing_left(field)) {
         return None;
     }
     let (kind, title, body, meaning) = match fields[..] {
