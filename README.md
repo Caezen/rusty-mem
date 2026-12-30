@@ -145,8 +145,9 @@ Anthropic through Claude Code, with your own login:
 - To summarise a chat, up to 100 KB of what is new in it (prompts, replies, commands and files
   changed), with what earlier parts of it were summarised as and the names and descriptions of
   the decisions and lessons already saved for the project, goes to the `sonnet` model. This
-  happens when a chat ends or is compacted, and **while it is still open** once 40 KB is new or
-  something new is 15 minutes old. **This uses your Claude usage allowance**, more for long
+  happens when a chat ends or is compacted, and **while it is still open**: any chat open for
+  over about 15 minutes with work in it is sent, in parts at least 10 minutes apart unless 80 KB
+  is waiting. **This uses your Claude usage allowance**, more for long
   chats than for short ones. If `ANTHROPIC_API_KEY` is set, `claude` may bill that key instead.
 - A new chat is started with the project's decisions and lessons, recent summaries and open
   items from its `todo.md`.
