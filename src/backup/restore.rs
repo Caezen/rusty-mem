@@ -138,8 +138,7 @@ fn restore(data_dir: &Path, chosen: &Path, staging: &Path) -> Outcome {
         println!("The database as it was is kept as {}", kept.display());
     }
     // What has been deleted is listed in the database and in any copy made since, and the
-    // database says what has been read and summarised. A sound one must be read, or nothing
-    // is changed.
+    // database says what has been read. A sound one must be read, or nothing is changed.
     let mut carried = false;
     if live.is_file() {
         let read = open_to_read(&live).map_err(Into::into).and_then(|conn| {
@@ -158,8 +157,9 @@ fn restore(data_dir: &Path, chosen: &Path, staging: &Path) -> Outcome {
             .map_err(Into::into)
             .and_then(|conn| apply_deleted(&mut ready, &conn));
     }
+    carry::settle(&mut ready)?;
     if !carried {
-        carry::nothing_again(&mut ready)?;
+        carry::skip_all(&mut ready)?;
     }
     // The notes and chat files as they are now, not as they were.
     notes::refresh_configured(&mut ready, data_dir);

@@ -10,7 +10,7 @@ use crate::store::Store;
 use crate::store::deleted::{CHAT, CHAT_OF, ID, IMPORT, RECORD, hash, mark};
 
 /// Whether two are copies of one database, so that a number means the same thing in both.
-pub fn same_database(one: &Connection, other: &Connection) -> rusqlite::Result<bool> {
+fn same_database(one: &Connection, other: &Connection) -> rusqlite::Result<bool> {
     let id = |conn: &Connection| {
         conn.query_row(
             "SELECT value FROM meta WHERE key = 'database_id'",

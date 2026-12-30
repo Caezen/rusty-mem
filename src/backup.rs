@@ -286,7 +286,7 @@ fn remove_matching(folder: &Path, wanted: impl Fn(&str) -> bool) -> (usize, Vec<
     let (mut removed, mut failed) = (0, Vec::new());
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !(name.starts_with(PREFIX) || name.starts_with(DAMAGED)) || !wanted(&name) {
+        if !ours(&name) || !wanted(&name) {
             continue;
         }
         match fs::remove_file(entry.path()) {
@@ -298,17 +298,34 @@ fn remove_matching(folder: &Path, wanted: impl Fn(&str) -> bool) -> (usize, Vec<
     (removed, failed)
 }
 
-/// How many databases `remove_all` would remove: the copies and any damaged one moved aside.
-pub fn count(data_dir: &Path) -> usize {
-    fs::read_dir(folder(data_dir))
+fn ours(name: &str) -> bool {
+    name.starts_with(PREFIX) || name.starts_with(DAMAGED)
+}
+
+/// The names of the files `remove_all` would remove.
+fn removable(data_dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = fs::read_dir(folder(data_dir))
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            (name.starts_with(PREFIX) || name.starts_with(DAMAGED)) && name.ends_with(".db")
-        })
-        .count()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| ours(name))
+        .collect();
+    found.sort();
+    found
+}
+
+/// How many files `remove_all` would remove.
+pub fn count(data_dir: &Path) -> usize {
+    removable(data_dir).len()
+}
+
+/// Those of them that `backup --list` does not show.
+pub fn unlisted(data_dir: &Path) -> Vec<String> {
+    let listed = list(data_dir);
+    let mut found = removable(data_dir);
+    found.retain(|name| listed.iter().all(|backup| backup.name != *name));
+    found
 }
 
 /// Removes every copy, finished or not, and the folder if that empties it. Returns how many

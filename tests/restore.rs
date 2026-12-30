@@ -51,16 +51,32 @@ fn said_while_off(home: &Home) {
     home.write("s2", None, &[prompt("A whole walrus chat while off")]);
 }
 
+/// Waits for any summariser a hook left running, which would make another do nothing.
+fn no_summariser(home: &Home) {
+    wait_until("a summariser is still running", || {
+        fs::File::create(home.data().join("summarise.lock"))
+            .is_ok_and(|lock| lock.try_lock().is_ok())
+    });
+}
+
+/// Runs the summariser with the transcripts to look through, and makes sure that it did.
+fn summariser_looks(home: &Home) {
+    no_summariser(home);
+    home.database()
+        .execute("DELETE FROM meta WHERE key LIKE 'swept:%'", [])
+        .unwrap();
+    home.good();
+    no_summariser(home);
+    assert_eq!(mark(home, "swept:"), 1, "{}", home.log());
+}
+
 /// Has every hook and the summariser look at both chats.
 fn look_again(home: &Home) {
     for session in ["s1", "s2"] {
         home.leave_alone(session);
         home.hook("Stop", session);
     }
-    home.database()
-        .execute("DELETE FROM meta WHERE key LIKE 'swept:%'", [])
-        .unwrap();
-    home.good();
+    summariser_looks(home);
 }
 
 #[test]
@@ -129,10 +145,7 @@ fn summarised_since(home: &Home) -> PathBuf {
 fn nothing_is_asked_or_written(home: &Home, asked: usize) {
     home.leave_alone("s1");
     home.hook("Stop", "s1");
-    home.database()
-        .execute("DELETE FROM meta WHERE key LIKE 'swept:%'", [])
-        .unwrap();
-    home.good();
+    summariser_looks(home);
     assert_eq!(home.asked(), asked);
     assert_eq!(decision(home), None);
 }
@@ -148,7 +161,7 @@ fn a_chat_summarised_since_the_backup_is_not_summarised_again() {
 }
 
 #[test]
-fn a_saved_reply_is_taken_as_the_database_now_has_it() {
+fn a_saved_reply_in_a_backup_brings_no_deleted_note_back() {
     let home = Home::new();
     fs::create_dir_all(home.memory()).unwrap();
     home.hook("Stop", "none");
@@ -231,4 +244,58 @@ fn a_database_that_is_not_ours_is_refused_before_anything_is_done() {
         "{output:?}"
     );
     assert!(!home.data().join("backups").exists(), "{output:?}");
+}
+
+/// A chat captured and waiting for its summary.
+fn waiting(home: &Home, session: &str) {
+    home.chat(session, &chat_lines());
+}
+
+fn nothing_waits(home: &Home) {
+    assert_eq!(home.number("SELECT count(*) FROM jobs"), 0);
+    if home.transcript("s1").exists() {
+        home.leave_alone("s1");
+    }
+    summariser_looks(home);
+    assert_eq!(home.number("SELECT count(*) FROM jobs"), 0);
+}
+
+#[test]
+fn another_pcs_backup_has_nothing_sent() {
+    let other = Home::new();
+    other.hook("Stop", "none");
+    waiting(&other, "s1");
+    let copy = backup(&other);
+    // This database has another ID and knows nothing of that chat.
+    let home = Home::new();
+    fs::create_dir_all(home.memory()).unwrap();
+    home.hook("Stop", "none");
+    restore(&home, &copy);
+    nothing_waits(&home);
+    assert_eq!(home.asked(), 0);
+    assert_eq!(decision(&home), None);
+    assert!(found(&home, "semicolons"));
+}
+
+#[test]
+fn an_older_and_then_a_newer_backup_have_nothing_sent_again() {
+    let home = Home::new();
+    fs::create_dir_all(home.memory()).unwrap();
+    home.hook("Stop", "none");
+    let older = backup(&home);
+    waiting(&home, "s1");
+    let newer = backup(&home);
+    assert_eq!(home.good(), 1);
+    let asked = home.asked();
+    restore(&home, &older);
+    restore(&home, &newer);
+    nothing_waits(&home);
+    assert_eq!(home.asked(), asked);
+    // What is said from now on is still summarised.
+    home.say("s1", "-1 hour", &chat_lines());
+    home.hook("SessionEnd", "s1");
+    no_summariser(&home);
+    home.good();
+    no_summariser(&home);
+    assert_eq!(home.asked(), asked + 1);
 }

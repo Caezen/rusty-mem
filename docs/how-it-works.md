@@ -91,7 +91,9 @@ It only adds context: it never allows, denies or asks about the read.
 
 `todo.md` in the project's memory folder holds one `- [ ]` or `- [x]` line per item, with an
 indented `parked:` line under one that is waiting. Lines in ``` and ~~~ code blocks are never
-items, and a `parked:` line further in than the item's other lines belongs to a child. Claude's `todo` tool and the command do the
+items, and a `parked:` line further in than the item's other lines belongs to a child. A block
+indented under an item ends with the item, closed or not; one left open at the margin runs to the
+end of the file, and nothing in it is changed. Claude's `todo` tool and the command do the
 same:
 
 ```
@@ -224,11 +226,13 @@ A restore brings back what was stored, and nothing is read or sent again because
 - What was stored or summarised after it is not in the result, and is not read from the
   transcripts again or sent to the model again. It is still in the copy made of the database
   as it was.
-- How far each transcript has been read, how far each chat is summarised, and what is switched
-  off are taken from the database being replaced.
-- If that database is damaged or missing, everything stored counts as summarised, nothing
-  waits for a summary, and only what is said from now on is captured. A damaged one is moved
-  into `backups` first; if its list of deletions cannot be read, you are told.
+- Every chat restored counts as summarised, so a restore never calls the model or writes a
+  note. A chat that was still waiting for its summary when the backup was made will not get
+  one, though its text can be searched. What is said afterwards is summarised as usual.
+- How far each transcript has been read and what is switched off are taken from the database
+  being replaced.
+- If that database is damaged or missing, only what is said from now on is captured. A damaged
+  one is moved into `backups` first; if its list of deletions cannot be read, you are told.
 - A search result's number, by which a summary or note was deleted, means nothing in a backup
   of another database (another PC's, or one made afresh), so such a deletion is not applied
   there.

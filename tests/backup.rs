@@ -508,3 +508,20 @@ fn delete_data_waits_for_a_copy_being_made() {
     assert!(uninstall.wait().unwrap().success());
     assert!(!home.data().exists());
 }
+
+#[test]
+fn the_question_names_what_the_list_does_not_show() {
+    let home = installed();
+    home.write("s1", None, &[prompt(&format!("{WORD} one"))]);
+    home.hook("Stop", "s1");
+    let item = id(&home, "prompt", WORD);
+    ok(&home, &["delete", &item, "--yes"]);
+    fs::create_dir_all(folder(&home)).unwrap();
+    let odd = folder(&home).join("rusty-mem-mine.db.old");
+    fs::write(&odd, "kept by hand").unwrap();
+    let listed = ok(&home, &["backup", "--list"]);
+    assert!(!listed.contains("rusty-mem-mine"), "{listed}");
+    let no = answer(&home, &["delete", &item, "--backups"], "n\n");
+    assert!(said(&no).contains("rusty-mem-mine.db.old"), "{no:?}");
+    assert!(odd.exists());
+}

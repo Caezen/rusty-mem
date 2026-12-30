@@ -29,7 +29,7 @@ use crate::{index, notes, summary};
 mod asking;
 mod replay;
 use asking::{confirmed, copies_left, remove_backups};
-pub(crate) use replay::{apply_deleted, same_database};
+pub(crate) use replay::apply_deleted;
 
 /// How long emptying the log waits for another process to finish with it.
 const WAIT: Duration = Duration::from_secs(5);
@@ -69,7 +69,7 @@ pub fn delete(
         let mut removed = true;
         let copies = backup::count(data_dir);
         if backups && copies > 0 {
-            println!("{}", copies_left(copies, true));
+            println!("{}", copies_left(data_dir, true));
         }
         if backups && !dry_run {
             if copies > 0 && !yes && !confirmed()? {
@@ -90,13 +90,13 @@ pub fn delete(
     let copies = backup::count(data_dir);
     if dry_run {
         if copies > 0 {
-            println!("{}", copies_left(copies, backups));
+            println!("{}", copies_left(data_dir, backups));
         }
         println!("Dry run: nothing was deleted.");
         return Ok(plan.problems.is_empty());
     }
     if backups && copies > 0 {
-        println!("{}", copies_left(copies, true));
+        println!("{}", copies_left(data_dir, true));
     }
     if !yes && !confirmed()? {
         println!("Nothing was deleted.");
@@ -126,7 +126,7 @@ pub fn delete(
     if backups {
         removed = remove_backups(&guard, data_dir);
     } else if copies > 0 {
-        println!("{}", copies_left(copies, false));
+        println!("{}", copies_left(data_dir, false));
     }
     Ok(problems.is_empty() && emptied && removed)
 }

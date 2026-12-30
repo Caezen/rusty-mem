@@ -8,10 +8,19 @@ use std::path::Path;
 
 use crate::backup;
 
-pub(super) fn copies_left(copies: usize, going: bool) -> String {
+pub(super) fn copies_left(data_dir: &Path, going: bool) -> String {
+    let copies = backup::count(data_dir);
     let backups = if copies == 1 { "backup" } else { "backups" };
     match going {
-        true => format!("{copies} {backups} of the database would be removed too."),
+        true => {
+            let mut said = format!("{copies} {backups} of the database would be removed too.");
+            let unlisted = backup::unlisted(data_dir);
+            if !unlisted.is_empty() {
+                let names = unlisted.join(", ");
+                said += &format!(" Among them, not shown by `backup --list`: {names}.");
+            }
+            said
+        }
         false => format!(
             "Copies of it may remain in {copies} {backups} of the database until they age out; \
              run the command again with `--backups` to remove them now. A restore does not \

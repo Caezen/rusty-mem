@@ -147,8 +147,8 @@ project's Claude Code memory folder, under `~/.claude/projects`. Neither is encr
 **Backups**: a copy of the database is made once a day, when a chat starts, in `backups` inside
 that folder. The newest seven are kept. **Something you delete stays in the backups made before
 until they age out**; `delete` says so, and `delete --backups` removes them at once. A restore
-brings back what was stored in the backup: what was said or summarised since is not read or
-summarised again. See
+brings back what was stored in the backup: what was said or summarised since is not read
+again, and nothing restored is sent to be summarised. See
 [backups](docs/how-it-works.md#backups).
 
 **What is sent to Anthropic.** Rusty-Mem itself makes no network connections. Text reaches
