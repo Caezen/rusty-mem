@@ -204,3 +204,80 @@ fn a_hand_written_note_of_that_name_is_not_ours() {
     );
     assert!(!chat_start(&server).contains("note-mine"));
 }
+
+#[test]
+fn list_markers_and_abbreviations_do_not_name_a_note() {
+    let (mut server, memory) = project();
+    for (body, description) in [
+        (
+            "1. Always run the pelican tests first.",
+            "Always run the pelican tests first.",
+        ),
+        (
+            "2) Check the tide tables. Then sail.",
+            "Check the tide tables.",
+        ),
+        ("- [ ] Book the ferry. Then pay.", "Book the ferry."),
+        ("* [x] 3. Paint the buoys red", "Paint the buoys red"),
+        (
+            "## e.g. use the blue folder for exports.",
+            "e.g. use the blue folder for exports.",
+        ),
+        (
+            "Always ring Dr. Smith about the survey.",
+            "Always ring Dr. Smith about the survey.",
+        ),
+        (
+            "ring Dr. Smith about the survey. He knows.",
+            "ring Dr. Smith about the survey.",
+        ),
+        (
+            "The totals, i.e. the sums, are rounded down.",
+            "The totals, i.e. the sums, are rounded down.",
+        ),
+        (
+            "Use version 1.5 of the chart. it is newer",
+            "Use version 1.5 of the chart. it is newer",
+        ),
+        (
+            "Note. Exports use semicolons",
+            "Note. Exports use semicolons",
+        ),
+        ("1.5 metres is the limit", "1.5 metres is the limit"),
+    ] {
+        let name = remember(&mut server, json!({"body": body}));
+        let note = read(&memory, &name);
+        let line = format!("description: \"{description}\"");
+        assert!(note.lines().any(|l| l == line), "{body}: {note}");
+    }
+}
+
+#[test]
+fn many_quick_notes_do_not_push_out_decisions() {
+    let (mut server, memory) = project();
+    let decision = remember(
+        &mut server,
+        json!({"kind": "decision", "body": "Exports use semicolons."}),
+    );
+    for n in 0..60 {
+        let text = format!(
+            "---\ndescription: {} {n}\nmetadata:\n  source: rusty-mem\n---\nx\n",
+            "a long quick note about pelicans ".repeat(3)
+        );
+        let file = memory.join(format!("note-pelicans-{n:02}-abcd.md"));
+        fs::write(&file, text).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+    }
+    let told = chat_start(&server);
+    let decided = told.find(&decision).expect(&told);
+    assert!(
+        decided < told.find("note-pelicans-").expect(&told),
+        "{told}"
+    );
+}

@@ -3,6 +3,9 @@
 use std::fs;
 use std::process::{Command, Output};
 
+use rusty_mem::project::ProjectRef;
+use rusty_mem::store::{Store, insert, project_id, session_row};
+use rusty_mem::transcript::{Kind, Record};
 use serde_json::Value;
 
 struct Home {
@@ -181,8 +184,97 @@ fn timeline_from_the_command_line() {
         &["x", "--before", "lots"],
         &["x", "--sort", "newest"],
         &["x", "--file", "a.rs"],
+        &["x", "--limit", "5"],
+        &["x", "--limit", "10"],
         &["9999"],
     ] {
         assert!(!run(args).0, "{args:?}");
+    }
+}
+
+#[test]
+fn a_deleted_item_is_gone_from_file_and_timeline() {
+    let home = Home::new();
+    let data = home.dir.path().join("data");
+    let mut store = Store::open(&data).unwrap();
+    let project = ProjectRef {
+        key: "/k/demo/memory".to_string(),
+        name: "demo".to_string(),
+        root: "/work/demo".into(),
+        own_root: true,
+    };
+    store
+        .write(|tx| -> rusqlite::Result<()> {
+            let id = project_id(tx, &project)?;
+            let session = session_row(tx, "s1", id, "/work/demo")?;
+            for (n, file) in ["gone.rs", "kept.rs"].iter().enumerate() {
+                let path = format!("/work/demo/src/{file}");
+                let record = Record {
+                    uid: format!("u{n}:0"),
+                    agent_id: None,
+                    kind: Kind::FileChange,
+                    text: path.clone(),
+                    tool: Some("Edit".to_string()),
+                    path: Some(path),
+                    at: format!("2026-01-0{}T10:00:00Z", n + 1),
+                };
+                insert(tx, session, &record)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    let run = |command: &str, args: &[&str]| {
+        String::from_utf8(home.command(command, args).stdout).unwrap()
+    };
+    let listed = run("list", &["--file", "gone.rs"]);
+    let id = listed[1..listed.find(']').expect(&listed)].to_string();
+    let other = run("list", &["--file", "kept.rs"]);
+    let kept = &other[1..other.find(']').expect(&other)];
+    assert!(run("timeline", &[kept]).contains("gone.rs"));
+    assert!(home.command("delete", &[&id, "--yes"]).status.success());
+    assert_eq!(run("list", &["--file", "gone.rs"]), "Nothing found.\n");
+    assert_eq!(
+        run("search", &["src", "--file", "gone.rs"]),
+        "Nothing found.\n"
+    );
+    let line = run("timeline", &[kept]);
+    assert!(
+        line.contains("kept.rs") && !line.contains("gone.rs"),
+        "{line}"
+    );
+    assert!(!home.command("timeline", &[&id]).status.success());
+}
+
+#[test]
+fn several_processes_can_upgrade_a_version_4_database_at_once() {
+    for _ in 0..5 {
+        let home = Home::new();
+        home.text(&["pelican"]);
+        let file = home.dir.path().join("data/rusty-mem.db");
+        // Versions 5 and 6 only added these.
+        rusqlite::Connection::open(&file)
+            .unwrap()
+            .execute_batch(
+                "DROP INDEX records_by_path; DROP INDEX summaries_by_session;
+                 DROP TABLE findings; DROP TABLE finding_files;
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        std::thread::scope(|scope| {
+            let running: Vec<_> = (0..6)
+                .map(|_| scope.spawn(|| home.run(&["pelican"])))
+                .collect();
+            for process in running {
+                let out = process.join().unwrap();
+                assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+                assert!(String::from_utf8_lossy(&out.stdout).contains("tides"));
+            }
+        });
+        let version: i64 = rusqlite::Connection::open(&file)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 6);
     }
 }

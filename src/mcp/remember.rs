@@ -15,6 +15,13 @@ use crate::scrub::scrub;
 pub(super) const MAX_TITLE: usize = 80;
 pub(super) const MAX_DESCRIPTION: usize = 300;
 pub(super) const MAX_PART: usize = 4000;
+/// Short forms whose full stop does not end a sentence.
+const SHORT: [&str; 17] = [
+    "e.g", "i.e", "etc", "vs", "cf", "approx", "fig", "dr", "mr", "mrs", "ms", "prof", "st", "jr",
+    "sr", "inc", "ltd",
+];
+/// The fewest characters before a full stop that ends a sentence.
+const LEAST: usize = 8;
 
 /// The arguments of `remember`, checked. Only `body` must be there.
 fn new_note(arguments: &Map<String, Value>) -> Result<NewNote, String> {
@@ -76,13 +83,48 @@ fn first_sentence(body: &str) -> String {
         .find(|line| line.chars().any(char::is_alphanumeric))
         .unwrap_or(&body)
         .trim();
-    let text = line.trim_start_matches(['#', '>', '-', '*', ' ', '\t']);
+    let text = unmarked(line);
     let text = if text.is_empty() { line } else { text };
-    let end = [". ", "! ", "? "]
-        .iter()
-        .filter_map(|end| text.find(end))
-        .min();
-    end.map_or(text, |at| &text[..=at]).to_string()
+    let end = text
+        .match_indices(['.', '!', '?'])
+        .find(|&(at, mark)| ends_sentence(text, at, mark));
+    end.map_or(text, |(at, _)| &text[..=at]).to_string()
+}
+
+/// A line without the heading, quote, list and task marks before its words.
+fn unmarked(mut line: &str) -> &str {
+    loop {
+        let mut rest = line.trim_start_matches(['#', '>', '-', '*', ' ', '\t']);
+        for task in ["[ ]", "[x]", "[X]"] {
+            rest = rest.strip_prefix(task).unwrap_or(rest);
+        }
+        // `1.` or `1)`, but not the start of `1.5`.
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        if (1..=3).contains(&digits) {
+            let after = rest[digits..].strip_prefix(['.', ')']);
+            rest = after
+                .filter(|after| after.starts_with(char::is_whitespace))
+                .unwrap_or(rest);
+        }
+        if rest == line {
+            return line;
+        }
+        line = rest;
+    }
+}
+
+/// Whether the mark at `at` ends a sentence. A full stop may only be part of a short form.
+fn ends_sentence(text: &str, at: usize, mark: &str) -> bool {
+    let (before, after) = (&text[..at], &text[at + 1..]);
+    if !after.starts_with(' ') {
+        return false;
+    }
+    if mark != "." {
+        return true;
+    }
+    let word = before.rsplit([' ', '(']).next().unwrap_or_default();
+    let short = word.chars().count() == 1 || SHORT.contains(&word.to_lowercase().as_str());
+    !short && before.chars().count() >= LEAST && !after.trim_start().starts_with(char::is_lowercase)
 }
 
 /// At most `limit` characters, ending at a word where one is near.

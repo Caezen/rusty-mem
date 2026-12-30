@@ -24,7 +24,7 @@ summarised and have been idle for 30 minutes. `rusty-mem summarise` runs whateve
 
 A long chat is also summarised in parts while it is open, so that little is lost if it is never
 closed properly. A part is due once what is new is worth a summary and either comes to 40 KB or
-its oldest item is 15 minutes old. Parts of one chat are at least 10 minutes apart, unless 80 KB
+its oldest item is 15 minutes old. Parts of one chat are at least 10 minutes apart, unless 60 KB
 is waiting. Two things look:
 
 - `Stop`, after each reply.
@@ -33,7 +33,8 @@ is waiting. Two things look:
   and applies the same rule to them and to any chat active in the last day that has something
   unsummarised. When the chat closes it has one last look taken by a short process of its own,
   if the system lets it get that far. It does nothing while Claude Code's `settings.json`
-  turns hooks off or no longer has Rusty-Mem's, or after `uninstall`.
+  turns hooks off or no longer has Rusty-Mem's, or after `uninstall`. It reads only your user
+  `settings.json`, not project or managed settings, so hooks turned off there do not stop it.
 
 A chat waiting after a failure, and any chat during a pause, is left to wait. Later parts are
 told what earlier ones said, so as not to repeat it. Each part has its own entry in the chat
@@ -55,7 +56,8 @@ The one call returns:
 It writes the summary to `chats-<year>-<month>-<PC>.md` and the `decision-*.md` or
 `lesson-*.md` notes in the project's memory folder. Findings are kept only in the database, as
 the memory folder is one you may sync; so they stay on the PC that made them. A reply over a
-limit is cut to it, and a finding that cannot be used is left out by itself. Notes that Rusty-Mem did not write,
+limit is cut to it, and a finding that cannot be used is left out by itself. One with a title
+the chat already has is not stored again. Notes that Rusty-Mem did not write,
 `MEMORY.md` and `todo.md` are never changed. Claude Code itself may create a `MEMORY.md` in a
 memory folder that has notes and none.
 
@@ -71,11 +73,12 @@ summaries were off, are not caught up.
 
 ## Start of a chat
 
-At most 6,000 characters for the current project: current decisions, lessons and saved notes,
-one line each; the summaries of the last five chats, the parts of one chat counting once; up to
+At most 6,000 characters for the current project: current decisions and lessons, then saved
+notes, one line each; the summaries of the last five chats, the parts of one chat counting once; up to
 five of the newest findings, one line each with the ID `get` takes; and up to five open `- [ ]`
 items from the memory folder's `todo.md`, if it has one. When the summaries do not all fit, what
-was learned is left out of them first.
+was learned is left out of them first, then things done, so that what is next is still said. The
+findings give way to what the newest chat was asked and has next.
 
 ## Search
 
@@ -100,7 +103,7 @@ rusty-mem timeline <id>|<words> [--project <name>] [--kind <kind>]... [--before 
   Notes and imported history are not tied to files, so they are left out.
 - `timeline` shows one item among its project's items before and after it, from every chat, in
   date order, five each side and at most 20. Give the item's ID, or words whose best match it is.
-  Commands and tool use are left out unless asked for with `--kind`.
+  Commands are left out unless asked for with `--kind`.
 
 It searches captured chats, imported history and Claude Code's memory notes, **of every
 project** unless `--project`, or the `project` argument of Claude's tool, names one. What
@@ -146,7 +149,7 @@ header, the note as it was is kept beside it as `<name>.md.original`.
 `delete` shows what will go and asks first; `--yes` skips the question and is needed where
 there is no terminal, and `--dry-run` only shows.
 
-- An ID is a record, a summary (with its entry in the chat file), a finding, an imported item
+- An ID is a record, a summary (with its entry in the chat file and its findings), a finding, an imported item
   or a Rusty-Mem note (the file and the `.original` copies of it are removed). A chat file holds
   every chat of a month, so it is not deleted by ID.
 - `--chat` is everything from one chat, its findings and what is said in it later included.
@@ -164,7 +167,7 @@ named. A summary or note asked for by ID is kept while its file cannot be change
 
 What is deleted stays deleted when transcripts are read again or claude-mem is imported again.
 The list kept for this holds IDs and hashes, not text. The text is overwritten in Rusty-Mem's
-database. It is still in Claude Code's own transcripts, and may be in a summary or note made
+database. It is still in Claude Code's own transcripts, and may be in a summary, finding or note made
 from it, in synced copies of a note and in git history. `uninstall --delete-data` removes the
 list with the rest of the data, so a later import would bring imported items back.
 
@@ -174,8 +177,9 @@ list with the rest of the data, so a later import would bring imported items bac
 rusty-mem import claude-mem [<file>]
 ```
 
-claude-mem may stay running. Running the import again adds only what is new, and another PC's
-database can be copied across and imported too. Imported items are not turned into notes.
+claude-mem may stay running. Running the import again adds only what is new, so it does not add
+concept tags or files to items already imported without them. Another PC's database can be
+copied across and imported too. Imported items are not turned into notes.
 
 ## Profiles and settings
 

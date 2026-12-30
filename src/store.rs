@@ -15,7 +15,7 @@ use crate::paths::private_file;
 use crate::project::{ProjectRef, norm};
 use crate::transcript::{Kind, Record};
 
-const VERSION: i64 = 5;
+const VERSION: i64 = 6;
 const BUSY: Duration = Duration::from_secs(5);
 
 const SCHEMA: &str = "
@@ -118,11 +118,16 @@ PRAGMA user_version = 4;
 ";
 
 /// Version 5 finds the records of a file, and the summaries that cover them, without reading
-/// every record, and adds findings. The expression is the one `search::files` asks by.
+/// every record. The expression is the one `search::files` asks by.
 const FILES_SCHEMA: &str = "
-CREATE INDEX records_by_path ON records(lower(replace(path, '\\', '/')), at)
-    WHERE path IS NOT NULL;
+CREATE INDEX records_by_path ON records(lower(replace(path, '\\', '/')), at, session_id)
+    WHERE path IS NOT NULL AND kind = 'file_change';
 CREATE INDEX summaries_by_session ON summaries(session_id, to_record);
+PRAGMA user_version = 5;
+";
+
+/// Version 6 adds findings.
+const FINDINGS_SCHEMA: &str = "
 -- `facts` and `files` hold a line each. `body` is the finding as it is shown.
 CREATE TABLE findings(
     id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL,
@@ -141,7 +146,7 @@ CREATE INDEX finding_files_by_path ON finding_files(lower(replace(path, '\\', '/
 CREATE INDEX finding_files_by_finding ON finding_files(finding_id);
 CREATE TRIGGER finding_gone AFTER DELETE ON findings
     BEGIN DELETE FROM finding_files WHERE finding_id = old.id; END;
-PRAGMA user_version = 5;
+PRAGMA user_version = 6;
 ";
 
 pub mod deleted;
@@ -190,6 +195,9 @@ impl Store {
                 }
                 if found < 5 {
                     tx.execute_batch(FILES_SCHEMA)?;
+                }
+                if found < 6 {
+                    tx.execute_batch(FINDINGS_SCHEMA)?;
                 }
                 Ok(())
             })?;

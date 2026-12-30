@@ -61,7 +61,7 @@ fn migrates_a_version_1_database() {
     .unwrap();
     drop(old);
     let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 5);
+    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 6);
     assert_eq!(matching(&mut store, "lighthouse"), 1);
     let vectors = "SELECT count(*) FROM doc_vectors WHERE length(vec) = 256";
     assert_eq!(one::<i64>(&mut store, vectors), 1);
@@ -136,7 +136,7 @@ fn newer_schema_is_refused() {
     let file = dir.path().join("rusty-mem.db");
     Connection::open(&file)
         .unwrap()
-        .execute_batch("PRAGMA user_version = 6; CREATE TABLE later(x);")
+        .execute_batch("PRAGMA user_version = 7; CREATE TABLE later(x);")
         .unwrap();
     let before = std::fs::read(&file).unwrap();
     assert!(Store::open(dir.path()).is_err());
@@ -367,7 +367,7 @@ fn migrating_version_3_loses_nothing() {
     let before = contents(&old);
     drop(old);
     let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 5);
+    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 6);
     let conn = store.conn();
     assert_eq!(contents(conn), before);
     for (word, src, id) in [
@@ -417,20 +417,34 @@ fn a_migration_that_fails_leaves_version_3() {
     assert_eq!(contents(&after), before);
 }
 
+/// From 0.1.0's version 4, and from version 5, which had the file indexes and no findings.
 #[test]
-fn migrating_version_4_adds_the_indexes_and_loses_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let old = version_3(dir.path());
-    old.execute_batch(IMPORT_SCHEMA).unwrap();
-    let before = contents(&old);
-    drop(old);
-    let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 5);
-    assert_eq!(contents(store.conn()), before);
+fn migrating_versions_4_and_5_adds_findings_and_loses_nothing() {
+    for version in [4, 5] {
+        let dir = tempfile::tempdir().unwrap();
+        let old = version_3(dir.path());
+        old.execute_batch(IMPORT_SCHEMA).unwrap();
+        if version == 5 {
+            old.execute_batch(FILES_SCHEMA).unwrap();
+        }
+        let before = contents(&old);
+        drop(old);
+        let mut store = Store::open(dir.path()).unwrap();
+        assert_eq!(
+            one::<i64>(&mut store, "PRAGMA user_version"),
+            6,
+            "{version}"
+        );
+        assert_eq!(contents(store.conn()), before, "{version}");
+        check_findings_tables(&mut store);
+    }
+}
+
+fn check_findings_tables(store: &mut Store) {
     let indexes = "SELECT count(*) FROM sqlite_schema WHERE type = 'index'
         AND name IN ('records_by_path', 'summaries_by_session', 'findings_by_session',
             'findings_by_project', 'finding_files_by_path', 'finding_files_by_finding')";
-    assert_eq!(one::<i64>(&mut store, indexes), 6);
+    assert_eq!(one::<i64>(store, indexes), 6);
     // A finding reads as one text, and its files go with it.
     store
         .conn()
@@ -442,10 +456,10 @@ fn migrating_version_4_adds_the_indexes_and_loses_nothing() {
         )
         .unwrap();
     assert_eq!(
-        one::<String>(&mut store, "SELECT body FROM findings"),
+        one::<String>(store, "SELECT body FROM findings"),
         "Text.\n\nOne\n\nTags: gotcha\n\nModified: a.rs, b.rs"
     );
     store.conn().execute_batch("DELETE FROM findings").unwrap();
     let files = "SELECT count(*) FROM finding_files";
-    assert_eq!(one::<i64>(&mut store, files), 0);
+    assert_eq!(one::<i64>(store, files), 0);
 }

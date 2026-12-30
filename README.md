@@ -149,8 +149,8 @@ Anthropic through Claude Code, with your own login:
   the names and descriptions of
   the decisions, lessons and notes already saved for the project, goes to the `sonnet` model. This
   happens when a chat ends or is compacted, and **while it is still open**: any chat open for
-  over about 15 minutes with work in it is sent, in parts at least 10 minutes apart unless 80 KB
-  is waiting. **This uses your Claude usage allowance**, more for long
+  over about 15 minutes with work in it is sent, in parts at least 10 minutes apart unless
+  60 KB is waiting. **This uses your Claude usage allowance**, more for long
   chats than for short ones. If `ANTHROPIC_API_KEY` is set, `claude` may bill that key instead.
 - A new chat is started with the project's decisions, lessons and saved notes, recent summaries,
   the titles of its newest findings and open items from its `todo.md`.
@@ -193,6 +193,7 @@ rusty-mem import claude-mem
 It copies observations (with their concept tags and the files read and changed), session
 summaries and prompts from `~/.claude-mem/claude-mem.db` (or a
 file you name) so that they can be searched, with secrets removed. That database is only read.
+Importing again adds only what is new: it does not add tags or files to items already imported.
 It is best done once, when you switch over: a chat that both tools recorded appears twice.
 
 ## What it costs your PC

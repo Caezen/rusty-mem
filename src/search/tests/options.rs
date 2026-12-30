@@ -308,19 +308,155 @@ fn file_history_is_of_one_full_path_newest_first() {
         .collect();
     assert_eq!(dates, [day(5), day(4), day(3)]);
     assert!(history("src/search.rs", 3).is_empty());
-    // It is looked up, not searched for among all the records.
-    let plan: Vec<String> = home
-        .store
+    // It is looked up in the index alone, not by reading the records.
+    let plan = plan(&home, files::HISTORY, &["/x".to_string(), "1".to_string()]);
+    let uses = |what: &str| plan.iter().filter(|step| step.contains(what)).count();
+    assert_eq!(uses("records_by_path"), 2, "{plan:#?}");
+    assert_eq!(uses("COVERING INDEX records_by_path"), 2, "{plan:#?}");
+    assert_eq!(uses("finding_files_by_path"), 1, "{plan:#?}");
+}
+
+fn plan(home: &Home, sql: &str, values: &[String]) -> Vec<String> {
+    home.store
         .conn()
-        .prepare(&format!("EXPLAIN QUERY PLAN {}", files::HISTORY))
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
         .unwrap()
-        .query_map(("/x", 1), |r| r.get(3))
+        .query_map(rusqlite::params_from_iter(values), |r| r.get(3))
         .unwrap()
         .collect::<rusqlite::Result<_>>()
-        .unwrap();
-    let uses = |index: &str| plan.iter().filter(|step| step.contains(index)).count();
+        .unwrap()
+}
+
+#[test]
+fn the_file_filter_is_answered_by_the_index() {
+    let home = Home::new();
+    let sql = format!("SELECT d.id FROM docs d WHERE 1{}", files::ABOUT);
+    let plan = plan(&home, &sql, &files::about_values("search.rs"));
+    let uses = |what: &str| plan.iter().filter(|step| step.contains(what)).count();
     assert_eq!(uses("records_by_path"), 2, "{plan:#?}");
-    assert_eq!(uses("finding_files_by_path"), 1, "{plan:#?}");
+    assert_eq!(uses("COVERING INDEX records_by_path"), 2, "{plan:#?}");
+    // Only changes are in it, so no record has to be read to learn that it is one. A partial
+    // index is used only where the query asks for no more than it holds.
+    let sql = "SELECT sql FROM sqlite_schema WHERE name = 'records_by_path'";
+    let index: String = home.store.conn().query_row(sql, [], |r| r.get(0)).unwrap();
+    assert!(index.contains("kind = 'file_change'"), "{index}");
+}
+
+#[test]
+fn stored_paths_may_hold_any_character() {
+    let mut home = Home::new();
+    let paths = [
+        "/work/demo/100%/a_b.rs",
+        "/work/demo/100x/axb.rs",
+        "/work/demo/Été/café.rs",
+    ];
+    for (n, path) in paths.iter().enumerate() {
+        home.change(&day(n), path);
+    }
+    for (file, found) in [
+        ("a_b.rs", &paths[..1]),
+        ("100%/a_b.rs", &paths[..1]),
+        ("axb.rs", &paths[1..2]),
+        ("café.rs", &paths[2..]),
+        ("Été/café.rs", &paths[2..]),
+        ("%/a_b.rs", &paths[..0]),
+        ("a%.rs", &paths[..0]),
+    ] {
+        assert_eq!(about(&home, file, "work demo"), found, "{file}");
+    }
+    for path in paths {
+        let history = file_history(home.store.conn(), path, 5).unwrap();
+        assert_eq!(snippets(&history), [path]);
+    }
+}
+
+#[test]
+fn a_date_range_holds_with_date_order_and_a_file() {
+    let mut home = Home::new();
+    for n in 1..=5 {
+        home.change(&format!("2026-02-0{n}T10:00:00Z"), PATH);
+        home.change(&format!("2026-02-0{n}T11:00:00Z"), "/work/demo/other.rs");
+    }
+    for (sort, days) in [
+        (Sort::Newest, ["04", "03", "02"]),
+        (Sort::Oldest, ["02", "03", "04"]),
+    ] {
+        let q = Query {
+            sort,
+            file: Some("search.rs".to_string()),
+            since: Some("2026-02-02".to_string()),
+            until: Some("2026-02-04".to_string()),
+            ..query("work demo")
+        };
+        let hits = home.search(q);
+        let found: Vec<&str> = hits.iter().map(|hit| &hit.at[8..10]).collect();
+        assert_eq!(found, days);
+        assert!(hits.iter().all(|hit| hit.snippet == PATH));
+    }
+}
+
+#[test]
+fn a_timeline_around_an_undated_or_superseded_item() {
+    let mut home = two_chats();
+    home.record("demo", Kind::Reply, "", "undated lighthouse");
+    let undated = home.id_of("undated lighthouse");
+    let line = timeline(&home.store, undated, &[], 5, 5).unwrap().unwrap();
+    assert!(line.before.is_empty() && line.after.is_empty());
+    assert!(timeline_text(&line).contains("undated lighthouse"));
+    // Undated items have no place beside the others either.
+    let line = timeline(&home.store, home.id_of("ferry back"), &[], 20, 20)
+        .unwrap()
+        .unwrap();
+    assert!(
+        line.before
+            .iter()
+            .chain(&line.after)
+            .all(|hit| hit.id != undated)
+    );
+    home.note("old-way", "Paint in spring.");
+    home.note("new-way", "---\nsupersedes: old-way\n---\nPaint in autumn.");
+    let old = home.search(query("spring")).remove(0);
+    let line = timeline(&home.store, old.id, &[], 5, 5).unwrap().unwrap();
+    assert!(line.anchor.superseded);
+    let text = timeline_text(&line);
+    assert!(
+        text.contains("old-way (superseded): Paint in spring."),
+        "{text}"
+    );
+    assert!(text.contains("new-way: Paint in autumn."), "{text}");
+}
+
+#[test]
+fn many_commands_do_not_become_the_anchor() {
+    let mut home = Home::new();
+    for n in 0..60 {
+        home.record("demo", Kind::Command, &day(n), &format!("lighthouse {n}"));
+    }
+    let long = format!(
+        "{} and only once the word lighthouse {}",
+        "Invoices, payroll and the quarterly tax return. ".repeat(20),
+        "Budgets and receipts. ".repeat(20),
+    );
+    home.record("demo", Kind::Reply, &day(70), &long);
+    let hits = home.search(Query {
+        limit: 50,
+        ..query("lighthouse")
+    });
+    assert!(hits.iter().all(|hit| hit.kind == "command"), "the setup");
+    let id = anchor_for(&home.store, &query("lighthouse"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        timeline(&home.store, id, &[], 0, 0)
+            .unwrap()
+            .unwrap()
+            .anchor
+            .kind,
+        "reply"
+    );
+    // With nothing but commands, a command will do.
+    let only = anchor_for(&home.store, &query("lighthouse 7")).unwrap();
+    assert!(only.is_some());
 }
 
 /// Two chats of one project whose times interleave, and another project.

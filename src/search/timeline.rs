@@ -18,17 +18,39 @@ pub struct Timeline {
 /// The best match for a question, to put a timeline around. Unless kinds are asked for, a
 /// noisy item is taken only if nothing else matches.
 pub fn anchor_for(store: &Store, q: &Query) -> rusqlite::Result<Option<i64>> {
-    let all = Query {
+    let mut asked = Query {
         text: q.text.clone(),
         project: q.project.clone(),
         kinds: q.kinds.clone(),
         limit: 50,
         ..Query::default()
     };
-    let hits = search(store, &all)?;
-    let quiet = hits.iter().find(|hit| !NOISY.contains(&hit.kind.as_str()));
-    let found = quiet.filter(|_| q.kinds.is_empty()).or(hits.first());
-    Ok(found.map(|hit| hit.id))
+    let hits = search(store, &asked)?;
+    let noisy = |hit: &&Hit| NOISY.contains(&hit.kind.as_str());
+    let quiet = hits.iter().find(|hit| !q.kinds.is_empty() || !noisy(hit));
+    if let Some(found) = quiet {
+        return Ok(Some(found.id));
+    }
+    // Noisy matches can fill the first results, so ask again for the other kinds alone.
+    if !hits.is_empty() {
+        asked.kinds = quiet_kinds(store.conn())?;
+        if !asked.kinds.is_empty()
+            && let Some(found) = search(store, &asked)?.first()
+        {
+            return Ok(Some(found.id));
+        }
+    }
+    Ok(hits.first().map(|hit| hit.id))
+}
+
+/// The kinds there are, without the noisy ones.
+fn quiet_kinds(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut kinds = conn
+        .prepare("SELECT DISTINCT kind FROM docs")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    kinds.retain(|kind| !NOISY.contains(&kind.as_str()));
+    Ok(kinds)
 }
 
 /// Whether the item with this ID belongs to a project of this name.
