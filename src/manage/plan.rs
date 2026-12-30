@@ -355,6 +355,8 @@ pub(super) fn by_excluded(
     if plan.is_empty() {
         plan.shown = "No chat from an excluded folder is stored.\n".to_string();
     }
+    plan.shown += "  Only chats that started in an excluded folder are chosen. For one that \
+                   went into such a folder later, use `delete --chat`.\n";
     Ok(plan)
 }
 

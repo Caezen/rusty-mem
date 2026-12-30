@@ -72,6 +72,7 @@ fn a_dry_run_shows_and_deletes_nothing() {
     );
     assert!(text.contains("2 entries in "), "{text}");
     assert!(text.contains("Dry run: nothing was deleted."), "{text}");
+    assert!(text.contains("delete --chat"), "{text}");
     assert_eq!(records(&home), before);
     assert_eq!(entries(&chats_file(&home)), 3);
     // Without a terminal to ask at, nothing goes.
