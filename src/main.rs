@@ -1,3 +1,5 @@
+// long-file: ok: the usage text and argument reading of every command, kept together.
+
 use std::env;
 use std::io::{self, Read, Write};
 use std::panic;

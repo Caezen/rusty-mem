@@ -139,13 +139,16 @@ The output of tools is not stored.
 
 **Private text.** Put `<private>` and `</private>` around anything that is not to be kept. It
 is replaced by `[private]` before anything is stored or sent for summary, in your prompts,
-Claude's replies, commands and imported items. A prompt that is only private is not stored at
-all. A tag that is never closed hides the rest of that message. **A tag you only mention hides
-too**: a message that explains `<private>` in backticks is cut off at that point.
+Claude's replies, commands, what Claude saves with `remember` and imported items. A prompt that
+is wholly between the two is not stored at all. A tag that is never closed hides the rest of
+that message, and leaves `[private]` behind so that you can see it happened. **A tag you only
+mention hides too**: a message that explains `<private>` in backticks is cut off at that point.
 
 What this does not do: **Claude still reads private text**, and it is still in Claude Code's own
 transcripts. If Claude repeats it in a reply, a command or a file name without the tags, that is
-recorded. Notes in memory folders, including ones Claude writes itself, are copied as they are.
+recorded. Only the tags as written count (not `&lt;private&gt;` or lookalike characters), and a
+closing tag written inside private text ends it there. Memory notes, including ones Claude
+writes with its own file tools, are copied as they are.
 
 **Excluding folders, tools and commands.** In `config.json` (see
 [settings](docs/how-it-works.md#profiles-and-settings)):
@@ -160,8 +163,9 @@ recorded. Notes in memory folders, including ones Claude writes itself, are copi
 
 A chat in an excluded folder, or below it, is not recorded or summarised, and is told nothing
 when it starts. What was stored before you excluded it stays, and can still be searched, until
-you run `rusty-mem delete --excluded`. Chats that claude-mem runs for itself are always left
-out.
+you run `rusty-mem delete --excluded`, which chooses chats by the folder they started in.
+`remember` and `import` refuse where they should not write. `rusty-mem status` lists what is
+excluded. Chats that claude-mem runs for itself are always left out.
 
 **Where**: in a database on your PC, in `%LOCALAPPDATA%\rusty-mem`,
 `~/Library/Application Support/rusty-mem` or `~/.local/share/rusty-mem`; and as notes in the

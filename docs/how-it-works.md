@@ -19,11 +19,16 @@ repo count as one project.
 **Private text.** What is between `<private>` and `</private>`, in any case and with any
 attributes or line breaks, becomes `[private]` before secrets are removed, text is cut to size,
 or anything is stored. It applies to prompts (queued ones too), replies, commands, file paths,
-what is given to the summary and what is imported. Tags may be nested. A tag that is not closed
-hides to the end of that message, and so does a doubtful closing tag such as `</private x>`.
+what is given to the summary, what `remember` saves and what is imported. Tags may be nested. A
+tag that is not closed hides to the end of that message, and so does a doubtful closing tag such
+as `</private x>`; the prompt is then kept as `[private]` even if nothing else is left of it.
+Escaped forms (`&lt;private&gt;`) and tags with zero-width or lookalike characters are not
+recognised, and a literal `</private>` inside private text ends the hiding there. Text stored by
+an earlier version with these tags is hidden when this version first opens the database.
 Tags are not told apart from text that only mentions them, in prose or code: too much is hidden
-rather than too little. Blocks that Claude Code adds to a prompt (`system-reminder`) are removed
-first, so that a project file naming the tag does not hide your prompts. Claude reads private
+rather than too little. Blocks that Claude Code and editors add to a prompt (`system-reminder`,
+`ide_opened_file`, `ide_selection` and other `ide_` blocks) are removed first and not stored, so
+that a file naming the tag does not hide what you typed. Claude reads private
 text as usual, and if it repeats it without the tags, that is recorded. Memory notes are not
 changed or filtered.
 
@@ -31,7 +36,10 @@ changed or filtered.
 started in one, or below it, is not captured, summarised or told anything at its start, and
 whatever a chat says while it is in one is left out. `*` stands for part of one name and `**`
 for any number of folders (`~/clients/*`, `**/scratch`). On Windows case and the direction of
-slashes do not matter. It is the folder the chat is in that counts, so a git worktree of an
+slashes do not matter, nor does case on macOS. A path through a link or junction also excludes
+the folder it leads to. The names of these three settings may be in any case, spaces around an
+entry are ignored, and an entry may be at most 1,000 characters. `status` lists them, and says if
+a listed folder is not there. It is the folder the chat is in that counts, so a git worktree of an
 excluded repo that lies elsewhere needs its own entry.
 
 What is left out is counted as read and noted as deleted, by its transcript ID and without its
@@ -50,13 +58,15 @@ always left out.
 
 **Exclusions cannot take back** what was stored before them: it stays searchable until
 `rusty-mem delete --excluded`. They do not apply to items imported from claude-mem, which do not
-say which folder they came from, nor to memory notes.
+say which folder they came from, nor to memory notes already there. Claude's `remember` tool
+refuses to write one for an excluded project; searching still works there.
 
 **If `config.json` cannot be understood**, or one of these three is not a list of texts, has a
 folder that is not absolute, or is misspelt (any other name starting `exclude`), what you meant
 to exclude is not known. Then nothing is captured, summarised or shown at the start of a chat,
-and `status` and the log say why. Once it is put right, what was not excluded is captured from
-the transcripts; summaries still only catch up on chats of the last 7 days.
+`remember` and `import` refuse, and `status` and the log say why. Once it is put right, what was
+not excluded is captured from the transcripts, with summaries off too; summaries still only
+catch up on chats of the last 7 days.
 
 ## Summaries
 
@@ -188,8 +198,9 @@ there is no terminal, and `--dry-run` only shows.
   not deleted. If several projects have the name, they are listed with their folders; give the
   key or a folder instead.
 
-- `--excluded` is every stored chat from a folder that is now excluded, claude-mem's own
-  included, as `--chat` would delete each. Decisions and lessons noted in them are kept. Records
+- `--excluded` is every stored chat that **started** in a folder that is now excluded,
+  claude-mem's own included, as `--chat` would delete each. A chat that only went into such a
+  folder later is not chosen: name it with `--chat`. Decisions and lessons noted in them are kept. Records
   of tools and commands excluded since are not picked out.
 
 "Deleted." means everything listed has gone. If a file cannot be read or changed, a note
