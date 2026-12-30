@@ -41,11 +41,7 @@ pub fn identify(transcript: &Path, cwd: &Path) -> ProjectRef {
     let chat_folder = parent.file_name().unwrap_or_default().to_string_lossy();
     let own_root =
         by_root || is_named_for(&chat_folder, &root) || is_named_for(&chat_folder, &start);
-    let memory = folder.join("memory");
-    // Made with the first note: until then, as it will be then.
-    let memory = fs::canonicalize(&memory)
-        .or_else(|_| fs::canonicalize(&folder).map(|real| real.join("memory")))
-        .unwrap_or(memory);
+    let memory = resolved(&folder.join("memory"));
     let name = if own_root {
         let name = root.file_name().unwrap_or(root.as_os_str());
         name.to_string_lossy().into_owned()
@@ -58,6 +54,17 @@ pub fn identify(transcript: &Path, cwd: &Path) -> ProjectRef {
         root,
         own_root,
     }
+}
+
+/// A memory folder with links resolved. It is made with the first note: until then, as it
+/// will be then.
+pub(crate) fn resolved(memory: &Path) -> PathBuf {
+    fs::canonicalize(memory)
+        .or_else(|e| match memory.parent().zip(memory.file_name()) {
+            Some((folder, name)) => fs::canonicalize(folder).map(|real| real.join(name)),
+            None => Err(e),
+        })
+        .unwrap_or_else(|_| memory.to_path_buf())
 }
 
 /// The project folder Claude Code uses for a chat in `root`, and whether it is the one

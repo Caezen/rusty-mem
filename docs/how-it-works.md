@@ -103,7 +103,8 @@ is waiting. Two things look:
 
 A chat waiting after a failure, and any chat during a pause, is left to wait. Later parts are
 told what earlier ones said, so as not to repeat it. Each part has its own entry in the chat
-file. Turning summaries back on does not send what was stored while they were off.
+file. Turning summaries back on does not send what was stored while they were off. A chat still
+waiting for a summary that has had more added since may be skipped altogether.
 `"as_it_goes": false` in `config.json` leaves summaries to the end of a chat; any value but
 `true` or `false` is reported and taken as `false`.
 
@@ -148,14 +149,16 @@ findings give way to what the newest chat was asked and has next.
 ## File history
 
 A `PreToolUse` hook, matched to `Read` alone, runs before Claude reads a file. If earlier chats
-changed that file and were summarised, it adds at most five lines, newest first: date, kind,
-item number and title, within 800 characters, marked as background, with a pointer to `get`.
-It only adds context: it never allows, denies or asks about the read.
+changed that file and were summarised, it adds at most five lines: the findings that name the
+file and then the summaries of those chats, each newest first, with date, kind, item number and
+title, within 800 characters, marked as background, with a pointer to `get`. A summary is left
+out where a finding made with it is listed. It only adds context: it never allows, denies or
+asks about the read.
 
-- A file with no summarised change adds nothing; bare "file changed" records say nothing.
+- A file with no finding or summarised change adds nothing; bare "file changed" records say nothing.
 - The present chat's own changes are left out, and a file is told of once in each chat, and
   again after the chat is compacted.
-- Only the file's newest 300 changes are looked back over, to stay quick.
+- For summaries only the file's newest 300 changes are looked back over, to stay quick.
 - Passed over: secret files such as `.env`, files outside any known project, reads of part of a
   file (an `offset`), and subagents' reads.
 - Claude Code waits for the hook, so it never migrates the database and waits at most 50 ms for
@@ -316,8 +319,9 @@ A restore brings back what was stored, and nothing is read or sent again because
 - A restore does not undo exclusions made since the backup: nothing from those folders is sent
   to the model or told as a file is read, and a chat in one is told nothing at its start. Their
   chats from the backup do come back into the database, where, like anything stored before an
-  exclusion, they can be searched until `rusty-mem delete --excluded` clears them again. A chat that was still waiting for its summary when the backup was made will not get
-  one, though its text can be searched. What is said afterwards is summarised as usual.
+  exclusion, they can be searched until `rusty-mem delete --excluded` clears them again.
+- A chat that was still waiting for its summary when the backup was made will not get one,
+  though its text can be searched. What is said afterwards is summarised as usual.
 - How far each transcript has been read and what is switched off are taken from the database
   being replaced.
 - If that database is damaged or missing, only what is said from now on is captured. A damaged

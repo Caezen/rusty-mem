@@ -321,7 +321,8 @@ fn exclude_most(home: &Home, count: i64) {
     home.config(json!({ "exclude_projects": folders }));
 }
 
-/// 100,000 records over 1,000 chats, each with a summary; one file is changed 2,000 times.
+/// 100,000 records over 1,000 chats, each with a summary and five findings; one file is
+/// changed 2,000 times and named by 1,000 findings.
 fn fill(database: &std::path::Path, busy: &std::path::Path) {
     let mut db = Connection::open(database).unwrap();
     let tx = db.transaction().unwrap();
@@ -365,6 +366,29 @@ fn fill(database: &std::path::Path, busy: &std::path::Path) {
             );
         }
         let at = format!("2026-02-01T{:02}:00:00Z", chat % 24);
+        for n in 0..5i64 {
+            let path = match n {
+                0 => busy.clone(),
+                _ => format!("{folder}/src/file{}.rs", (chat * 5 + n) % 3000),
+            };
+            // The summary is made next, and takes the chat's number.
+            tx.execute(
+                "INSERT INTO findings(session_id, summary_id, project_id, kind, title, text,
+                     facts, tags, files, at)
+                 VALUES (?1, ?2, ?3, 'bugfix', 'Found in the harbour', ?4, '', '', ?5, ?6)",
+                (session, chat + 2, project, &words, &path, &at),
+            )
+            .unwrap();
+            let finding = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO finding_files(finding_id, path) VALUES (?1, ?2)",
+                (finding, &path),
+            )
+            .unwrap();
+            doc(
+                &tx, "finding", finding, project, session, "bugfix", &at, &words,
+            );
+        }
         tx.execute(
             "INSERT INTO summaries(session_id, from_record, to_record, title, body, at, reply,
                  written) VALUES (?1, ?2, ?3, 'Worked on the harbour', ?4, ?5, '{}', 1)",

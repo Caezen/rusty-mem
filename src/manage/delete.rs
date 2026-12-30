@@ -1,6 +1,7 @@
 //! `delete`: shows what will go, asks, and removes it from the database and from the files
 //! Rusty-Mem wrote. What is deleted is listed, without its text, so that it stays deleted.
 //! Where a file cannot be changed or checked, the same command finishes later.
+// long-file: ok: one transaction removes each kind of thing, in an order that matters.
 
 use std::env;
 use std::error::Error;

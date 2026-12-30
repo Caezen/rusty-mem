@@ -18,6 +18,23 @@
 - `status` lists what is excluded.
 - `delete --excluded` removes what is already stored from excluded folders.
 - While `config.json` cannot be understood, nothing is captured, not only unsummarised.
+- Search can be narrowed to a file or to several kinds and to a time, take rewordings of the
+  question, be put in date order and be paged through.
+- `timeline`, a command and a tool for Claude, shows what happened around one item.
+- `remember` needs only the text, and can save a plain note as well as a decision or lesson.
+- A summary now says what was asked, done and learned and what comes next.
+- The same call also notes findings (bug fixes, discoveries and the like), which can be searched
+  and are listed by title at the start of a chat. They are kept in the database only.
+- Importing claude-mem's history keeps its concept tags and the files each item read. Running
+  the import again does not fill these in for items already imported.
+- When Claude reads a file that earlier chats changed, it is told of their findings and
+  summaries. Run `rusty-mem install` to add the hook; `"file_history": false` turns it off.
+- A to-do list for each project: the `todo` tool and command add, finish, park and drop items.
+- The database is backed up once a day, keeping seven. `backup` makes and lists copies,
+  `restore` puts one back without bringing back what was deleted since, and `delete --backups`
+  removes them.
+- The database is upgraded on first use, and 0.1.0 cannot open it afterwards. Restart open
+  chats after updating.
 
 ## 0.1.0
 

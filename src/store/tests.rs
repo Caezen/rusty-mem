@@ -230,6 +230,31 @@ fn linking_later_keeps_the_id() {
     assert_eq!(one::<String>(&mut store, alias), norm(&after.root));
 }
 
+/// 0.1.0 stored the unresolved path while there was no memory folder, and a folder that is
+/// not named for the root has no other way to be known again.
+#[test]
+fn a_project_stored_through_a_link_before_it_had_notes_is_found() {
+    let home = tempfile::tempdir().unwrap();
+    let (real, linked) = (home.path().join("real"), home.path().join("linked"));
+    std::fs::create_dir_all(real.join("shortened-abc123")).unwrap();
+    link_dir(&real, &linked);
+    let folder = linked.join("shortened-abc123");
+    let found = identify(&folder.join("s1.jsonl"), &home.path().join("work"));
+    assert!(!found.own_root);
+    let old = norm(&folder.join("memory"));
+    assert_ne!(old, found.key);
+    let mut store = Store::open(&home.path().join("data")).unwrap();
+    let first = store
+        .write(|tx| project_id(tx, &project(&old, "/elsewhere")))
+        .unwrap();
+    assert_eq!(store.write(|tx| project_id(tx, &found)).unwrap(), first);
+    assert_eq!(one::<i64>(&mut store, "SELECT count(*) FROM projects"), 1);
+    assert_eq!(
+        one::<String>(&mut store, "SELECT key FROM projects"),
+        found.key
+    );
+}
+
 #[test]
 fn vectors_follow_their_item_and_ids_are_never_reused() {
     let dir = tempfile::tempdir().unwrap();

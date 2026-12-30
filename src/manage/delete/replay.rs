@@ -5,9 +5,9 @@ use std::error::Error;
 
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
-use super::{forget_chat, forget_import, forget_record, forget_row};
+use super::{forget_chat, forget_finding, forget_import, forget_record, forget_row};
 use crate::store::Store;
-use crate::store::deleted::{CHAT, CHAT_OF, ID, IMPORT, RECORD, hash, mark};
+use crate::store::deleted::{CHAT, CHAT_OF, FINDING, ID, IMPORT, RECORD, finding_key, hash, mark};
 
 /// Whether two are copies of one database, so that a number means the same thing in both.
 fn same_database(one: &Connection, other: &Connection) -> rusqlite::Result<bool> {
@@ -104,6 +104,7 @@ fn forget(tx: &Transaction, kind: &str, key: &str, at: &str) -> rusqlite::Result
                 .optional()?;
             found.map_or(Ok(()), |import| forget_import(tx, import))
         }
+        FINDING => forget_titled(tx, key),
         // All that tells a deleted summary apart is its number.
         ID => {
             let found: Option<(String, i64)> = tx
@@ -114,6 +115,7 @@ fn forget(tx: &Transaction, kind: &str, key: &str, at: &str) -> rusqlite::Result
             match found {
                 Some((src, row)) if src == "record" => forget_record(tx, row),
                 Some((src, row)) if src == "summary" => forget_row(tx, "summary", "summaries", row),
+                Some((src, row)) if src == "finding" => forget_finding(tx, row),
                 Some((src, row)) if src == "import" => forget_import(tx, row),
                 _ => Ok(()),
             }
@@ -121,6 +123,25 @@ fn forget(tx: &Transaction, kind: &str, key: &str, at: &str) -> rusqlite::Result
         "prompt" | "queued" => forget_twin(tx, kind, key, at),
         _ => mark(tx, kind, key),
     }
+}
+
+/// The findings of a chat under a deleted title.
+fn forget_titled(tx: &Transaction, key: &str) -> rusqlite::Result<()> {
+    let chat = key.split('\0').next().unwrap_or_default();
+    let found = tx
+        .prepare(
+            "SELECT f.id, f.title FROM findings f JOIN sessions s ON s.id = f.session_id
+             WHERE s.session_id = ?1",
+        )?
+        .query_map([chat], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+    for (finding, title) in found {
+        if finding_key(chat, &title) == key {
+            forget_finding(tx, finding)?;
+        }
+    }
+    // Kept whether or not the backup had it, so that it is not saved again.
+    mark(tx, FINDING, key)
 }
 
 /// The other transcript line of a deleted prompt, if the backup stored that one.

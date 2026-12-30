@@ -1,4 +1,5 @@
 //! The local database. One per PC; it is not synced.
+// long-file: ok: the schema of every version and the migration between them belong together.
 
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -12,7 +13,7 @@ use crate::index;
 use crate::paths::create_private_dir;
 #[cfg(unix)]
 use crate::paths::private_file;
-use crate::project::{ProjectRef, norm};
+use crate::project::{ProjectRef, norm, resolved};
 use crate::transcript::{Kind, Record};
 
 pub(crate) const VERSION: i64 = 7;
@@ -348,10 +349,14 @@ pub fn project_id(tx: &Transaction, p: &ProjectRef) -> rusqlite::Result<i64> {
                     .optional()?,
                 None => None,
             };
-            if let Some(id) = by_root {
+            let known = match by_root {
+                Some(id) => Some(id),
+                None => by_unresolved_key(tx, &p.key)?,
+            };
+            if let Some(id) = known {
                 tx.execute("UPDATE projects SET key = ?1 WHERE id = ?2", (&p.key, id))?;
             }
-            by_root
+            known
         }
     };
     let id = match found {
@@ -378,6 +383,21 @@ pub fn project_id(tx: &Transaction, p: &ProjectRef) -> rusqlite::Result<i64> {
         alias.execute((id, "folder", &p.name))?;
     }
     Ok(id)
+}
+
+/// The project stored under a path to this memory folder that goes through a link, as older
+/// versions did while the folder was not there. Only looked for when a project is new.
+fn by_unresolved_key(tx: &Transaction, key: &str) -> rusqlite::Result<Option<i64>> {
+    let mut statement = tx.prepare("SELECT id, key FROM projects ORDER BY id")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let stored: String = row.get(1)?;
+        let path = Path::new(&stored);
+        if path.ends_with("memory") && path.is_absolute() && norm(&resolved(path)) == key {
+            return Ok(Some(row.get(0)?));
+        }
+    }
+    Ok(None)
 }
 
 /// The project with this ID, as far as the database knows it: where its memory folder is
