@@ -201,7 +201,7 @@ Search covers the local database and the Markdown notes. Changed notes are re-in
 
 `todo` (tool and command) lists, adds, ticks off, reopens, edits, parks, unparks and drops items of the project's `todo.md`, in the format chat start already reads: top-level `- [ ]` and `- [x]`, with an indented `parked:` line under a parked item.
 
-The file is hand-written, used by other tools and synced, so only the lines concerned change and every other byte is kept. An item is chosen by its exact text or an unambiguous part, among those the action can be done to; otherwise it is refused and the items listed **(call)**. A new item goes after the last open one, or at the end **(call)**. Done does not remove a `parked:` line **(call)**. Writing goes through a temporary file and a rename; a lock in the data folder keeps this PC's processes apart, and a file changed since it was read is read again.
+The file is hand-written, used by other tools and synced, so only the lines concerned change and every other byte is kept. An item is chosen by its exact text or an unambiguous part, among those the action can be done to; otherwise it is refused and the items listed **(call)**. Exact text never falls back to a longer item, and of identical items the first is used. Lines in ``` and ~~~ blocks are never items, and only a `parked:` line that is not further in than the item's earlier lines counts, here and at chat start. A new item goes after the last open one, or at the end **(call)**. Done does not remove a `parked:` line **(call)**. Writing goes through a temporary file and a rename; a lock in the data folder keeps this PC's processes apart, and a file changed since it was read is read again.
 
 ### File history
 
@@ -211,7 +211,7 @@ Before Claude reads a whole file, a `PreToolUse` hook adds at most five lines, n
 - Only summaries are told: a change record by itself says nothing, and notes are not tied to files **(call)**.
 - Only the file's newest 300 changes are looked back over **(call)**: reading all 2,000 of a much-changed file took the hook past its target.
 - Passed over: secret files, files outside the chat's folder and every known project, reads with an `offset`, subagents, and `RUSTY_MEM_CHILD`.
-- A file is told once per chat, remembered in the database by a hash of its path for 30 days **(call)**.
+- A file is told once per chat, and again after a compaction, remembered in the database by a hash of its path for 30 days **(call)**.
 - The database is never migrated or created here, and is waited for at most 50 ms. Any failure is silence.
 - `file_history: false` in `config.json` turns it off.
 
@@ -219,7 +219,7 @@ Before Claude reads a whole file, a `PreToolUse` hook adds at most five lines, n
 
 A copy a day, made at a chat start by a detached process, with `VACUUM INTO` to a temporary name, checked, then renamed. The newest `backups` (default 7, `0` off) are kept, private like the database, and none is made with under twice the database's size free.
 
-`restore` prepares the chosen backup apart, applies every deletion recorded in the present database and in the other backups, carries over the numbers already used so that none is used twice, keeps the present database as a further backup, and then copies the result in with SQLite's backup API in one step, so that processes holding the database open see it. `delete` says that older backups still hold the item and takes `--backups` to remove them; `uninstall --delete-data` removes them.
+A restore brings back what was stored, and nothing is read from a transcript or sent to a model again because of it. So `restore` prepares the chosen backup apart, applies every deletion recorded in the present database and in the other backups (those named by number only from a copy of the same database, told by a random ID in `meta`), carries over the numbers already used so that none is used twice, takes from the present database how far transcripts are read and chats summarised, which replies are written and what is off (where it cannot be read, all stored counts as summarised and transcripts as read), drops summaries made since the backup with the rest of what is newer, keeps the present database as a further backup, and then copies the result in with SQLite's backup API in one step, so that processes holding the database open see it. `delete` says that older backups still hold the item and takes `--backups` to remove them; `uninstall --delete-data` removes them.
 
 ### Secret scrubbing
 
