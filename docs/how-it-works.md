@@ -24,7 +24,7 @@ summarised and have been idle for 30 minutes. `rusty-mem summarise` runs whateve
 
 A long chat is also summarised in parts while it is open, so that little is lost if it is never
 closed properly. A part is due once what is new is worth a summary and either comes to 40 KB or
-its oldest item is 15 minutes old. Parts of one chat are at least 10 minutes apart, unless 80 KB
+its oldest item is 15 minutes old. Parts of one chat are at least 10 minutes apart, unless 60 KB
 is waiting. Two things look:
 
 - `Stop`, after each reply.
@@ -33,7 +33,8 @@ is waiting. Two things look:
   and applies the same rule to them and to any chat active in the last day that has something
   unsummarised. When the chat closes it has one last look taken by a short process of its own,
   if the system lets it get that far. It does nothing while Claude Code's `settings.json`
-  turns hooks off or no longer has Rusty-Mem's, or after `uninstall`.
+  turns hooks off or no longer has Rusty-Mem's, or after `uninstall`. It reads only your user
+  `settings.json`, not project or managed settings, so hooks turned off there do not stop it.
 
 A chat waiting after a failure, and any chat during a pause, is left to wait. Later parts are
 told what earlier ones said, so as not to repeat it. Each part has its own entry in the chat
