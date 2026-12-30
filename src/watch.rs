@@ -68,7 +68,7 @@ fn wanted(data_dir: &Path, projects_dir: &Path) -> Option<Config> {
         return None;
     }
     let config = config::load_for(data_dir, Some(projects_dir));
-    if config.as_it_goes_off || config.config_unread || config.model() == NO_MODEL {
+    if config.as_it_goes_off || config.exclude.unknown || config.model() == NO_MODEL {
         return None;
     }
     let settings = Settings::read(projects_dir.parent()?).ok()?;
@@ -134,7 +134,13 @@ fn checkpoints(
         let session = chat.transcript.file_stem().unwrap_or_default();
         let session = session.to_string_lossy().into_owned();
         let cwd = fs::canonicalize(&chat.folder).unwrap_or(chat.folder);
-        match capture_session(&mut store, &session, &chat.transcript, &cwd) {
+        match capture_session(
+            &mut store,
+            &session,
+            &chat.transcript,
+            &cwd,
+            &config.exclude,
+        ) {
             Ok(_) => {
                 sessions.insert(session);
                 if let Some(seen) = &mut seen {

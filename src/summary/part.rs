@@ -4,7 +4,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension};
 
-use super::queue::{MAX_ATTEMPTS, on_since, paused, queue};
+use super::queue::{MAX_ATTEMPTS, excluded, on_since, paused, queue};
 use crate::config::Config;
 use crate::project::folder_key;
 use crate::store::Store;
@@ -84,7 +84,11 @@ pub fn checkpoint(
         let Some((session, from, waiting)) = found else {
             return Ok(false);
         };
-        if waiting == Some(true) || !worth(tx, session, from)? || !enough(tx, session, from)? {
+        if waiting == Some(true)
+            || excluded(tx, session, &config.exclude)?
+            || !worth(tx, session, from)?
+            || !enough(tx, session, from)?
+        {
             return Ok(false);
         }
         if waiting.is_none() {

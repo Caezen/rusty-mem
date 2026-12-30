@@ -1,5 +1,6 @@
 //! What the model is given: the new part of a chat, condensed, and the notes there are.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::time::SystemTime;
@@ -8,6 +9,7 @@ use rusqlite::Connection;
 
 use crate::note_writer::is_fact_name;
 use crate::notes::parse::parse;
+use crate::private::{Hider, hide};
 use crate::scrub::scrub;
 
 /// The most one summary is given, in bytes.
@@ -47,7 +49,7 @@ pub(super) fn build(
     let earlier = earlier(conn, session, from)?;
     let mut listed = String::new();
     for (name, description) in notes {
-        let line = format!("- {name}: {}\n", scrub(description));
+        let line = format!("- {name}: {}\n", scrub(&hide(description)));
         if listed.len() + line.len() > NOTES {
             break;
         }
@@ -99,7 +101,10 @@ fn earlier(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<Strin
     let mut used = 0;
     while let Some(row) = rows.next()? {
         let (title, body): (String, String) = (row.get(0)?, row.get(1)?);
-        let (title, body) = (scrub(&title), scrub(&body));
+        // For parts stored before tags were known; one left open hides the rest of its part.
+        let mut hider = Hider::default();
+        let title = scrub(&hider.hide(&title));
+        let body = scrub(&hider.hide(&body));
         let mut part = listed(&title, &body, usize::MAX);
         if used + part.len() > room {
             if !parts.is_empty() {
@@ -141,7 +146,7 @@ fn found(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<String>
     let mut rows = statement.query([session, from])?;
     let mut list = String::new();
     while let Some(row) = rows.next()? {
-        let line = format!("- {}\n", scrub(&row.get::<_, String>(0)?));
+        let line = format!("- {}\n", scrub(&hide(&row.get::<_, String>(0)?)));
         if list.len() + line.len() > FOUND {
             break;
         }
@@ -155,14 +160,20 @@ fn found(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<String>
 
 fn read(conn: &Connection, session: i64, (from, to): (i64, i64)) -> rusqlite::Result<Chat> {
     let mut statement = conn.prepare(
-        "SELECT agent_id IS NOT NULL, kind, text FROM records
+        "SELECT agent_id IS NOT NULL, kind, text, uid FROM records
          WHERE session_id = ?1 AND id > ?2 AND id <= ?3 ORDER BY at, id",
     )?;
     let mut rows = statement.query((session, from, to))?;
     let mut chat = Chat::default();
+    // For records stored before tags were known. A message's records share the start of
+    // their IDs, and a tag left open in one is open in the next.
+    let mut messages: HashMap<String, Hider> = HashMap::new();
     while let Some(row) = rows.next()? {
         let subagent: bool = row.get(0)?;
-        let text = scrub(&row.get::<_, String>(2)?);
+        let uid: String = row.get(3)?;
+        let message = uid.rsplit_once(':').map_or(&*uid, |(message, _)| message);
+        let hider = messages.entry(message.to_string()).or_default();
+        let text = scrub(&hider.hide(&row.get::<_, String>(2)?));
         match row.get::<_, String>(1)?.as_str() {
             "prompt" if !subagent => chat.main += &format!("User: {text}\n"),
             "reply" if !subagent => chat.main += &format!("Claude: {text}\n"),

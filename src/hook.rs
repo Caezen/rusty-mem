@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::capture::{baseline, capture_session};
+use crate::capture::{baseline, capture_session, chat_folder};
 use crate::config::{self, Config};
 use crate::project::{ProjectRef, identify, is_own_folder, memory_dir, memory_path};
 use crate::store::deleted::empty_log;
@@ -44,10 +44,10 @@ pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, 
         return Ok(None);
     }
     baseline(&mut store, projects)?;
-    capture_session(&mut store, session_id, transcript, cwd)?;
+    let config = config::load_for(data_dir, Some(projects));
+    capture_session(&mut store, session_id, transcript, cwd, &config.exclude)?;
     if event == "Stop" {
         // Part of a long chat is summarised now, in case it never gets to end.
-        let config = config::load_for(data_dir, Some(projects));
         if summary::allowed(&mut store, data_dir, &config)?
             && summary::checkpoint(&mut store, &config, projects, session_id)?
         {
@@ -57,24 +57,37 @@ pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, 
     }
     // What a delete could not finish; not waited for, so as not to hold up the chat.
     empty_log(store.conn(), Duration::ZERO, true)?;
-    let config = config::load_for(data_dir, Some(projects));
     let summaries = summary::allowed(&mut store, data_dir, &config)?;
     if event != "SessionStart" {
         let queued = summaries
             && store.write(|tx| -> rusqlite::Result<bool> {
                 let session = find_session(tx, session_id)?;
-                if let Some(session) = session {
-                    summary::queue(tx, session)?;
+                match session {
+                    Some(session) if !summary::excluded(tx, session, &config.exclude)? => {
+                        summary::queue(tx, session)?;
+                        Ok(true)
+                    }
+                    _ => Ok(false),
                 }
-                Ok(session.is_some())
             })?;
         if queued {
             detach::summariser(projects)?;
         }
         return Ok(None);
     }
-    let due = summaries && summary::wanted(store.conn(), projects)?;
-    let text = start_context(&mut store, &config, projects, (session_id, transcript, cwd));
+    // With summaries off, the run only captures what no hook did.
+    let due = match summaries {
+        true => summary::wanted(store.conn(), projects)?,
+        false => !config.exclude.unknown && summary::unswept(store.conn(), projects)?,
+    };
+    // An excluded chat is told nothing, wherever it has got to since it started.
+    let start = chat_folder(store.conn(), session_id, transcript, cwd)?;
+    let exclude = &config.exclude;
+    let text = if exclude.unknown || exclude.folder(cwd) || exclude.folder(&start) {
+        Ok(None)
+    } else {
+        start_context(&mut store, &config, projects, (session_id, transcript, cwd))
+    };
     // Started last, so that it does not make this hook wait for the database, and whatever
     // became of the context.
     if due && let Err(e) = detach::summariser(projects) {
@@ -112,7 +125,14 @@ fn start_context(
         let own = is_own_folder(dir, &chat.key).then_some(project);
         notes::refresh_folder(store, config, dir, own)?;
     }
-    let text = context::build(store, dir.as_deref(), project, &chat, projects)?;
+    let text = context::build(
+        store,
+        dir.as_deref(),
+        project,
+        &chat,
+        projects,
+        &config.exclude,
+    )?;
     Ok((!text.is_empty()).then(|| {
         json!({"hookSpecificOutput":
             {"hookEventName": "SessionStart", "additionalContext": text}})

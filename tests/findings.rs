@@ -540,3 +540,76 @@ fn findings_give_way_to_what_the_newest_chat_asked_and_has_next() {
         assert!(text.contains(part), "{part}: {text}");
     }
 }
+
+#[test]
+fn private_text_the_model_repeats_is_not_stored() {
+    let hidden = "<private>pelicanword</private>";
+    let reply = json!({
+        "title": format!("Export {hidden}"), "asked": format!("Ask {hidden}"),
+        "done": [format!("Done {hidden}"), hidden], "learned": [format!("Seen {hidden}")],
+        "next": ["Next <private>pelicanword"],
+        "findings": [
+            {"kind": "change", "title": format!("Rows {hidden}"), "text": format!("T {hidden}"),
+             "facts": [format!("F {hidden}"), hidden]},
+            {"kind": "change", "title": hidden, "text": "all private title"},
+        ],
+        "notes": [
+            {"kind": "decision", "title": format!("Sep {hidden}"), "description": hidden,
+             "body": format!("B {hidden}"), "why": format!("W {hidden}"),
+             "how_to_apply": "<private>pelicanword", "supersedes": hidden},
+            {"kind": "lesson", "title": "All private body", "description": "d", "body": hidden,
+             "why": "w", "how_to_apply": "h"},
+        ],
+    });
+    let home = summarised(&reply);
+    assert_eq!(home.number("SELECT count(*) FROM findings"), 1);
+    let text: String = home
+        .database()
+        .query_row(
+            "SELECT (SELECT group_concat(title || body || reply) FROM summaries)
+                 || (SELECT group_concat(body) FROM findings)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!text.contains("pelicanword"), "{text}");
+    assert!(text.contains("[private]"), "{text}");
+    assert!(!text.contains("All private body"), "{text}");
+    for (name, note) in home.notes() {
+        assert!(!note.contains("pelicanword"), "{name}: {note}");
+    }
+}
+
+/// The chat `s1` moved to a folder that `config.json` then excludes.
+fn excluded_after(extra: Value) -> Home {
+    let home = summarised(&rich_reply());
+    let secret = home.dir.path().join("secret");
+    home.database()
+        .execute("UPDATE sessions SET cwd = ?1", [secret.to_str().unwrap()])
+        .unwrap();
+    let mut config = json!({ "exclude_projects": [secret] });
+    for (key, value) in extra.as_object().unwrap() {
+        config[key] = value.clone();
+    }
+    home.config(config);
+    home
+}
+
+#[test]
+fn findings_of_an_excluded_folder_are_not_shown_at_the_start_of_a_chat() {
+    let home = excluded_after(json!({"model": "none"}));
+    let printed = home.hook("SessionStart", "new");
+    assert!(!printed.contains("Totals row was doubled"), "{printed}");
+    assert!(!printed.contains("Recent findings"), "{printed}");
+}
+
+#[test]
+fn delete_excluded_counts_and_removes_findings() {
+    let home = excluded_after(json!({}));
+    let text = run(&home, &["delete", "--excluded", "--dry-run"]);
+    assert!(text.contains("2 findings"), "{text}");
+    assert_eq!(home.number("SELECT count(*) FROM findings"), 2);
+    run(&home, &["delete", "--excluded", "--yes"]);
+    assert_eq!(home.number("SELECT count(*) FROM findings"), 0);
+    assert_eq!(home.number("SELECT count(*) FROM finding_files"), 0);
+}

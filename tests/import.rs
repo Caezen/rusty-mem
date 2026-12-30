@@ -629,3 +629,30 @@ fn the_default_file_is_claude_mems() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(count(&home), 3);
 }
+
+#[test]
+fn private_concepts_and_file_paths_of_an_observation_are_hidden() {
+    let home = Home::new();
+    let file = source(&home, "mem");
+    let db = Connection::open(&file).unwrap();
+    db.execute(
+        "INSERT INTO observations(project, type, title, narrative, concepts, files_read,
+             files_modified, created_at)
+         VALUES ('harbour', 'bugfix', 'Tide table fixed', 'Off by one', ?1, ?2, ?3, ?4)",
+        (
+            json!(["gotcha", "<private>pelicanword</private>"]).to_string(),
+            json!(["/work/<private>puffinword</private>/a.rs", "/work/b.rs"]).to_string(),
+            json!(["/work/<private>gannetword.rs", "/work/c.rs"]).to_string(),
+            AT,
+        ),
+    )
+    .unwrap();
+    drop(db);
+    ok(&home, &file);
+    let body = imported(&home).remove(0).3;
+    for hidden in ["pelicanword", "puffinword", "gannetword", "c.rs"] {
+        assert!(!body.contains(hidden), "{body}");
+    }
+    assert!(body.contains("Tags: gotcha, [private]"), "{body}");
+    assert!(body.contains("/work/b.rs"), "{body}");
+}

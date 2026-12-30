@@ -1,6 +1,7 @@
 //! What is kept of a row of claude-mem's: its kind, title, body and the text its meaning is
 //! taken from, all scrubbed.
 
+use crate::private::{self, Hider, hide, nothing_left};
 use crate::scrub::scrub;
 
 /// The most characters of a body, of a title and of a kind that are kept.
@@ -17,12 +18,40 @@ pub(super) struct Words {
     pub meaning: Option<String>,
 }
 
-/// What is kept of a row, scrubbed; `None` if it says nothing.
+/// How many fields are read of an observation.
+const OBSERVATION: usize = 9;
+
+/// What is kept of a row, scrubbed; `None` if it says nothing, or all it says is private.
 ///
 /// The meaning comes from the fields that tell what happened: with every field in it, search
 /// finds the right item less often. All of them are still found by word.
 pub(super) fn words(fields: &[String]) -> Option<Words> {
+    // A prompt with a tag that was never closed is kept, to be noticed.
+    let mut open = false;
+    // A list is read before what is private in it is hidden, which could break it.
+    let fields: Vec<String> = fields
+        .iter()
+        .enumerate()
+        .map(|(at, field)| match (fields.len(), at) {
+            // An observation's facts, then its concepts, files read and files modified.
+            (OBSERVATION, 4) => hide(&list(field.trim(), "\n")),
+            (OBSERVATION, 5..=7) => hide(&list(field.trim(), ", ")),
+            (1, _) => {
+                let mut hider = Hider::default();
+                // Hidden before the other reminders go, so that none takes a tag with it.
+                let hidden = hider.hide(&private::strip(field));
+                open = hider.is_open();
+                without_reminders(&hidden)
+            }
+            _ => hide(field),
+        })
+        .collect();
     let fields: Vec<&str> = fields.iter().map(|field| field.trim()).collect();
+    // An observation's first field is its type, which says nothing by itself.
+    let said = &fields[usize::from(fields.len() == OBSERVATION)..];
+    if !open && said.iter().all(|field| nothing_left(field)) {
+        return None;
+    }
     let (kind, title, body, meaning) = match fields[..] {
         [
             kind,
@@ -35,21 +64,19 @@ pub(super) fn words(fields: &[String]) -> Option<Words> {
             modified,
             text,
         ] => {
-            let facts = list(facts, "\n");
             // Labelled as a finding's are.
             let labelled: Vec<String> =
                 [("Tags", concepts), ("Read", read), ("Modified", modified)]
                     .into_iter()
-                    .map(|(label, written)| (label, list(written, ", ")))
                     .filter(|(_, entries)| !entries.is_empty())
                     .map(|(label, entries)| format!("{label}: {entries}"))
                     .collect();
-            let mut parts = vec![subtitle, narrative, &facts];
+            let mut parts = vec![subtitle, narrative, facts];
             parts.extend(labelled.iter().map(String::as_str));
             if narrative.is_empty() && facts.is_empty() {
                 parts.push(text);
             }
-            let told = match (narrative, facts.as_str()) {
+            let told = match (narrative, facts) {
                 ("", "") => text,
                 ("", facts) => facts,
                 (narrative, _) => narrative,
@@ -92,16 +119,12 @@ pub(super) fn words(fields: &[String]) -> Option<Words> {
                 Some(meaning),
             )
         }
-        [prompt] => {
-            let prompt = without_reminders(prompt);
-            let prompt = prompt.trim();
-            (
-                "prompt".to_string(),
-                prompt.to_string(),
-                prompt.to_string(),
-                None,
-            )
-        }
+        [prompt] => (
+            "prompt".to_string(),
+            prompt.to_string(),
+            prompt.to_string(),
+            None,
+        ),
         _ => return None,
     };
     let title = first_line(&scrub(&title), TITLE);

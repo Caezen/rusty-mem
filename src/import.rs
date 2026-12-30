@@ -8,10 +8,10 @@ use std::path::Path;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, Row, Transaction};
 
-use crate::index;
 use crate::scrub::scrub;
 use crate::store::deleted::{CHAT, IMPORT, fnv, import_key, is_deleted};
 use crate::store::{Store, projects_called};
+use crate::{config, index};
 
 mod words;
 use words::{Words, words};
@@ -114,6 +114,14 @@ pub fn claude_mem(file: &Path, data_dir: &Path) -> Result<(), Box<dyn Error>> {
     let wrong = |why: String| format!("{}: {why}", file.display());
     if !file.is_file() {
         return Err(wrong("there is no such file".to_string()).into());
+    }
+    let config = config::load(data_dir);
+    if config.exclude.unknown {
+        return Err(format!(
+            "Nothing was imported: what config.json excludes is not known. {}",
+            config.problems.join("; ")
+        )
+        .into());
     }
     // Read-only, and never `immutable`: claude-mem may be writing to it.
     let source = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;

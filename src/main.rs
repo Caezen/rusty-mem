@@ -1,3 +1,5 @@
+// long-file: ok: the usage text and argument reading of every command, kept together.
+
 use std::env;
 use std::io::{self, Read, Write};
 use std::panic;
@@ -22,7 +24,7 @@ const USAGE: &str = "usage: rusty-mem hook <event>
        rusty-mem show <id>... [--around <n>] [--json]
        rusty-mem edit <id>
        rusty-mem delete <id>... | --chat <session or record id> | --project <name>
-                 [--yes] [--dry-run]
+                 | --excluded [--yes] [--dry-run]
        rusty-mem mcp
        rusty-mem summarise [--retry] [--projects <folder>]
        rusty-mem install [--model <name|none>] [--dry-run]
@@ -369,6 +371,7 @@ fn run_delete(args: &[String]) -> ExitCode {
         match arg.as_str() {
             "--yes" => yes = true,
             "--dry-run" => dry_run = true,
+            "--excluded" => named.push(manage::Target::Excluded),
             "--chat" => match args.next() {
                 Some(chat) => named.push(manage::Target::Chat(chat.clone())),
                 None => return usage(),

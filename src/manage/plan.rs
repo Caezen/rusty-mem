@@ -1,5 +1,7 @@
 //! Works out what a `delete` would remove, and how to show it, before anything is asked.
+// long-file: ok: one plan for each way of choosing what to delete, shown alike.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -8,10 +10,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::files::{Folders, chat_files, copies, own_note};
 use super::{note_path, real_name};
+use crate::config::Config;
 use crate::note_writer::chat_key;
 use crate::project::norm;
 use crate::search::{self, Item};
-use crate::store::deleted::{CHAT, ID, PROJECT, chat_of, going, hash, is_deleted};
+use crate::store::deleted::{CHAT, EXCLUDED, ID, PROJECT, chat_of, going, hash, is_deleted};
 use crate::store::{Store, projects_called};
 
 /// A note that is to go.
@@ -37,6 +40,8 @@ pub(super) struct Plan {
     pub(super) findings: Vec<i64>,
     pub(super) projects: Vec<i64>,
     pub(super) notes: Vec<Note>,
+    /// The chats are those of excluded folders.
+    pub(super) excluded: bool,
     /// Keys of the entries to take out of chat files; one ending in `:` means every entry
     /// of a chat.
     pub(super) entries: Vec<String>,
@@ -296,6 +301,88 @@ pub(super) fn by_chat(
         plan.shown += &entries_in(&file, count);
     }
     plan.chats.push(session);
+    Ok(plan)
+}
+
+/// Every chat from a folder that is now excluded, and any an earlier run could not finish.
+pub(super) fn by_excluded(
+    store: &Store,
+    folders: &Folders,
+    config: &Config,
+) -> Result<Plan, Box<dyn Error>> {
+    if config.exclude.unknown {
+        return Err(format!(
+            "What is excluded is not known, so nothing was deleted. Put this right first:\n  {}",
+            config.problems.join("\n  ")
+        )
+        .into());
+    }
+    let conn = store.conn();
+    let mut plan = Plan {
+        excluded: true,
+        ..Plan::default()
+    };
+    let mut statement = conn.prepare(
+        "SELECT session_id, cwd,
+             (SELECT count(*) FROM records r WHERE r.session_id = s.id),
+             (SELECT count(*) FROM summaries m WHERE m.session_id = s.id),
+             (SELECT count(*) FROM findings f WHERE f.session_id = s.id)
+         FROM sessions s ORDER BY cwd, id",
+    )?;
+    let mut rows = statement.query([])?;
+    // Chats, records, summaries and findings, by folder.
+    let mut found: BTreeMap<String, [i64; 4]> = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let cwd: String = row.get(1)?;
+        if !config.exclude.folder(Path::new(&cwd)) {
+            continue;
+        }
+        plan.chats.push(row.get(0)?);
+        let counts = found.entry(cwd).or_default();
+        counts[0] += 1;
+        counts[1] += row.get::<_, i64>(2)?;
+        counts[2] += row.get::<_, i64>(3)?;
+        counts[3] += row.get::<_, i64>(4)?;
+    }
+    for (folder, [chats, records, summaries, findings]) in found {
+        let findings = match findings {
+            0 => String::new(),
+            found => format!(" {},", counted(found, "finding", "findings")),
+        };
+        plan.shown += &format!(
+            "  {folder}: {}, {}, {},{findings} and whatever is said in them later\n",
+            counted(chats, "chat", "chats"),
+            counted(records, "record", "records"),
+            counted(summaries, "summary", "summaries")
+        );
+    }
+    if plan.chats.len() > 1 {
+        plan.shown += &format!("  {} chats in all\n", plan.chats.len());
+    }
+    let earlier = conn
+        .prepare("SELECT key FROM deleted WHERE kind = ?1")?
+        .query_map([EXCLUDED], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    plan.entries = plan
+        .chats
+        .iter()
+        .chain(&earlier)
+        .map(|session| format!("{}:", chat_key(session)))
+        .collect();
+    let (files, problems) = chat_files(folders, &plan.entries);
+    // What is left of chats already gone from the database is finished with them.
+    if !(files.is_empty() && problems.is_empty()) {
+        plan.chats.extend(earlier);
+    }
+    for (file, _, count) in files {
+        plan.shown += &entries_in(&file, count);
+    }
+    plan.problems = problems;
+    if plan.is_empty() {
+        plan.shown = "No chat from an excluded folder is stored.\n".to_string();
+    }
+    plan.shown += "  Only chats that started in an excluded folder are chosen. For one that \
+                   went into such a folder later, use `delete --chat`.\n";
     Ok(plan)
 }
 

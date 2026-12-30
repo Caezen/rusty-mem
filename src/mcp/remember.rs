@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use super::open;
+use crate::config;
 use crate::note_writer::{self, NewNote, NoteKind, new_id, write_note};
 use crate::paths;
+use crate::private::{Hider, nothing_left};
 use crate::project::{identify_in, notes_dir};
 use crate::scrub::scrub;
 
@@ -23,8 +25,9 @@ const SHORT: [&str; 17] = [
 /// The fewest characters before a full stop that ends a sentence.
 const LEAST: usize = 8;
 
-/// The arguments of `remember`, checked. Only `body` must be there.
-fn new_note(arguments: &Map<String, Value>) -> Result<NewNote, String> {
+/// The arguments of `remember`, checked, and whether private text was taken out of them.
+/// Only `body` must be there.
+fn new_note(arguments: &Map<String, Value>) -> Result<(NewNote, bool), String> {
     let part = |name: &str, limit: usize| match arguments.get(name) {
         None | Some(Value::Null) => Ok(String::new()),
         Some(value) => match value.as_str() {
@@ -49,16 +52,41 @@ fn new_note(arguments: &Map<String, Value>) -> Result<NewNote, String> {
             Some(name.to_string()).filter(|name| !name.is_empty())
         }
     };
-    let body = part("body", MAX_PART)?;
+    // Hidden before a title is made of the body. A tag left open in one part is still open
+    // in the next.
+    let mut hider = Hider::default();
+    let mut left_out = false;
+    // The part with the tag that is still open.
+    let mut open_in = None;
+    let mut shown = |name: &'static str, limit: usize| {
+        let written = part(name, limit)?;
+        let text = hider.hide(&written);
+        left_out |= text != written;
+        open_in = hider.is_open().then(|| open_in.unwrap_or(name));
+        Ok::<_, String>(match nothing_left(&text) {
+            true => String::new(),
+            false => text,
+        })
+    };
+    let title = shown("title", MAX_TITLE)?;
+    let description = shown("description", MAX_DESCRIPTION)?;
+    let body = shown("body", MAX_PART)?;
     if body.is_empty() {
-        return Err("body is required, as text".to_string());
+        return Err(match open_in {
+            _ if part("body", MAX_PART)?.is_empty() => "body is required, as text".to_string(),
+            Some(name) if name != "body" => format!(
+                "Not saved: a <private> tag in the {name} is never closed, so it hides all \
+                 that follows. Close it, or write the word without the angle brackets."
+            ),
+            _ => "Not saved: nothing is left of the body once private text is out.".into(),
+        });
     }
     let mut note = NewNote {
         kind,
-        title: part("title", MAX_TITLE)?,
-        description: part("description", MAX_DESCRIPTION)?,
-        why: part("why", MAX_PART)?,
-        how_to_apply: part("how_to_apply", MAX_PART)?,
+        title,
+        description,
+        why: shown("why", MAX_PART)?,
+        how_to_apply: shown("how_to_apply", MAX_PART)?,
         body,
         supersedes,
     };
@@ -71,7 +99,7 @@ fn new_note(arguments: &Map<String, Value>) -> Result<NewNote, String> {
             note.description = shortened(&first, MAX_DESCRIPTION);
         }
     }
-    Ok(note)
+    Ok((note, left_out))
 }
 
 /// The first sentence, or line, of the first line that says anything, without the marks
@@ -142,13 +170,23 @@ pub(super) fn run_remember(
     data_dir: &Path,
     arguments: &Map<String, Value>,
 ) -> Result<String, String> {
-    let note = new_note(arguments)?;
+    let (note, left_out) = new_note(arguments)?;
     let projects = paths::projects_dir().ok_or("no home folder")?;
     let cwd = env::var_os("CLAUDE_PROJECT_DIR")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .map_or_else(env::current_dir, Ok)
         .map_err(|e| format!("the project folder is not known: {e}"))?;
+    let config = config::load_for(data_dir, Some(&projects));
+    if config.exclude.unknown {
+        return Err(format!(
+            "Not saved: what config.json excludes is not known, so nothing is written. {}",
+            config.problems.join("; ")
+        ));
+    }
+    if config.exclude.folder(&cwd) {
+        return Err("Not saved: this project's folder is excluded in config.json.".to_string());
+    }
     let project = identify_in(&projects, &cwd);
     let dir = notes_dir(&projects, &project)
         .map_err(|e| format!("not saved: {e}"))?
@@ -167,6 +205,9 @@ pub(super) fn run_remember(
         .map_err(|e| format!("not saved: {e}"))?;
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
     let mut text = format!("Saved as {name}.");
+    if left_out {
+        text += " Private text was left out.";
+    }
     if replaces == Some(false) {
         text += " No note of that name was found, so nothing was replaced.";
     }

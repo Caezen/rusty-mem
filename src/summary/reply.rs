@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use super::finding::{self, Finding};
 use crate::note_writer::{NewNote, NoteKind, new_id};
+use crate::private::{hide, nothing_left};
 use crate::scrub::scrub;
 
 /// The limits a reply is cut to. The model is told them; its schema does not enforce them,
@@ -123,10 +124,20 @@ fn cut(mut text: String, limit: usize) -> String {
     text
 }
 
-/// Scrubbed, on one line and cut to `limit` characters; `None` if it says nothing. Scrubbed
-/// first, so that no part of a secret is left by the cut.
+/// `text` with what the model repeated from between private tags hidden; empty if that was
+/// all of it.
+fn shown(text: &str) -> String {
+    let text = hide(text);
+    match nothing_left(&text) {
+        true => String::new(),
+        false => text,
+    }
+}
+
+/// Scrubbed, on one line and cut to `limit` characters; `None` if it says nothing. Hidden
+/// and scrubbed first, so that no part of what is private or secret is left by the cut.
 pub(super) fn line(value: &Value, limit: usize) -> Option<String> {
-    let text = clean(value.as_str()?);
+    let text = shown(&clean(value.as_str()?));
     let words: Vec<&str> = text.split_whitespace().collect();
     let text = cut(scrub(&words.join(" ")), limit);
     (!text.is_empty()).then_some(text)
@@ -169,10 +180,16 @@ pub(super) fn check(value: &Value, at: String, files: &[String]) -> Result<Reply
             &mut note.why,
             &mut note.how_to_apply,
         ] {
-            *field = scrub(&clean(field));
+            *field = scrub(&shown(&clean(field)));
         }
+        // A name, which is left out if it holds a tag.
+        note.supersedes = note.supersedes.take().filter(|name| hide(name) == *name);
         *id = new_id();
     }
+    // As `remember` refuses what is all private.
+    reply
+        .notes
+        .retain(|(note, _)| !note.title.is_empty() && !note.body.is_empty());
     Ok(reply)
 }
 

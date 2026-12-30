@@ -1,11 +1,12 @@
 //! Reads lines of a Claude Code transcript (JSON Lines) into records worth keeping.
 //! Fields are looked up one by one, so new or missing fields never fail a line.
 
-use std::sync::LazyLock;
+use std::path::Path;
 
-use regex::Regex;
 use serde_json::Value;
 
+use crate::exclude::Exclusions;
+use crate::private::{self, Hider};
 use crate::scrub::{is_secret_path, scrub};
 
 const MESSAGE_LIMIT: usize = 8000;
@@ -21,10 +22,6 @@ const HARNESS_PREFIXES: [&str; 5] = [
     "<task-notification>",
     "<bash-",
 ];
-
-static REMINDER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"<system-reminder>(?s:.)*?</system-reminder>").expect("built-in pattern")
-});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -59,13 +56,21 @@ pub struct Record {
     pub at: String,
 }
 
-/// The records in one transcript line; none if it is not worth keeping or cannot be read.
-pub fn parse_line(line: &[u8]) -> Vec<Record> {
+/// The records in one transcript line, none if it is not worth keeping or cannot be read,
+/// and whether it was said in an excluded folder.
+pub fn parse_line(line: &[u8], exclude: &Exclusions) -> (Vec<Record>, bool) {
     let Ok(value) = serde_json::from_slice::<Value>(line) else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
+    let records = records(&value, exclude);
+    let folder = value["cwd"].as_str().map(Path::new);
+    let excluded = !records.is_empty() && folder.is_some_and(|cwd| exclude.folder(cwd));
+    (records, excluded)
+}
+
+fn records(value: &Value, exclude: &Exclusions) -> Vec<Record> {
     let user = match value["type"].as_str() {
-        Some("attachment") => return queued_prompt(&value),
+        Some("attachment") => return queued_prompt(value),
         Some("user") => true,
         Some("assistant") => false,
         _ => return Vec::new(),
@@ -73,7 +78,7 @@ pub fn parse_line(line: &[u8]) -> Vec<Record> {
     let Some(uuid) = value["uuid"].as_str() else {
         return Vec::new();
     };
-    if user && !is_typed_by_the_person(&value) {
+    if user && !is_typed_by_the_person(value) {
         return Vec::new();
     }
     let record = |index: usize, kind, text, tool, path| Record {
@@ -86,38 +91,43 @@ pub fn parse_line(line: &[u8]) -> Vec<Record> {
         at: value["timestamp"].as_str().unwrap_or_default().to_string(),
     };
     let content = &value["message"]["content"];
+    let mut hider = Hider::default();
     if let Some(text) = content.as_str() {
         let (kind, text) = if user {
-            (Kind::Prompt, prompt_text(text))
+            (Kind::Prompt, prompt_text(text, &mut hider))
         } else {
-            (Kind::Reply, reply_text(text))
+            (Kind::Reply, reply_text(text, &mut hider))
         };
-        return text
+        let mut records = text
             .map(|t| record(0, kind, t, None, None))
             .into_iter()
             .collect();
+        keep_prompts(&mut records, &hider);
+        return records;
     }
     let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default();
-    blocks
+    let mut records = blocks
         .iter()
         .enumerate()
         .filter_map(|(i, block)| match (block["type"].as_str()?, user) {
             ("text", true) => {
-                let text = prompt_text(block["text"].as_str()?)?;
+                let text = prompt_text(block["text"].as_str()?, &mut hider)?;
                 Some(record(i, Kind::Prompt, text, None, None))
             }
             ("text", false) => {
-                let text = reply_text(block["text"].as_str()?)?;
+                let text = reply_text(block["text"].as_str()?, &mut hider)?;
                 Some(record(i, Kind::Reply, text, None, None))
             }
             ("tool_use", false) => {
                 let name = block["name"].as_str()?;
-                let (kind, text, path) = tool_use(name, &block["input"])?;
+                let (kind, text, path) = tool_use(name, &block["input"], exclude)?;
                 Some(record(i, kind, text, Some(name.to_string()), path))
             }
             _ => None,
         })
-        .collect()
+        .collect();
+    keep_prompts(&mut records, &hider);
+    records
 }
 
 /// A prompt typed while Claude was working is an attachment, not a user line. Its `uid`
@@ -142,20 +152,23 @@ fn queued_prompt(value: &Value) -> Vec<Record> {
             .collect(),
         None => prompt.as_str().map(|text| (0, text)).into_iter().collect(),
     };
-    texts
+    let mut hider = Hider::default();
+    let mut records = texts
         .into_iter()
         .filter_map(|(i, text)| {
             Some(Record {
                 uid: format!("{id}:{i}:q"),
                 agent_id: None,
                 kind: Kind::Prompt,
-                text: prompt_text(text)?,
+                text: prompt_text(text, &mut hider)?,
                 tool: None,
                 path: None,
                 at: value["timestamp"].as_str().unwrap_or_default().to_string(),
             })
         })
-        .collect()
+        .collect();
+    keep_prompts(&mut records, &hider);
+    records
 }
 
 fn is_typed_by_the_person(value: &Value) -> bool {
@@ -166,21 +179,38 @@ fn is_typed_by_the_person(value: &Value) -> bool {
     !flagged && origin.is_none_or(|kind| kind == "human")
 }
 
-fn prompt_text(raw: &str) -> Option<String> {
-    let text = REMINDER.replace_all(raw, "");
-    let text = text.trim();
-    if HARNESS_PREFIXES.iter().any(|p| text.starts_with(p)) {
+/// What a prompt has to say, with what is private hidden. See `keep_prompts`.
+fn prompt_text(raw: &str, hider: &mut Hider) -> Option<String> {
+    let text = private::strip(raw);
+    // Looked at before hiding, so that a tag in a harness line opens nothing.
+    if HARNESS_PREFIXES.iter().any(|p| text.trim().starts_with(p)) {
         return None;
     }
-    reply_text(text)
+    reply_text(&text, hider)
 }
 
-fn reply_text(raw: &str) -> Option<String> {
-    let text = raw.trim();
+/// Drops the prompts that are only private, once all of a message has been read. Where a
+/// tag was never closed they stay, so that what went missing can be noticed.
+fn keep_prompts(records: &mut Vec<Record>, hider: &Hider) {
+    if !hider.is_open() {
+        records.retain(|r| r.kind != Kind::Prompt || !private::nothing_left(&r.text));
+    }
+}
+
+fn reply_text(raw: &str, hider: &mut Hider) -> Option<String> {
+    let hidden = hider.hide(raw);
+    let text = hidden.trim();
     (!text.is_empty()).then(|| clean(text, MESSAGE_LIMIT))
 }
 
-fn tool_use(name: &str, input: &Value) -> Option<(Kind, String, Option<String>)> {
+fn tool_use(
+    name: &str,
+    input: &Value,
+    exclude: &Exclusions,
+) -> Option<(Kind, String, Option<String>)> {
+    if exclude.tool(name) {
+        return None;
+    }
     let path = |key: &str| input[key].as_str().map(clean_path);
     Some(match name {
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
@@ -188,8 +218,12 @@ fn tool_use(name: &str, input: &Value) -> Option<(Kind, String, Option<String>)>
             (Kind::FileChange, path.clone(), Some(path))
         }
         "Bash" | "PowerShell" => {
-            let command = input["command"].as_str()?;
-            (Kind::Command, clean(command, COMMAND_LIMIT), None)
+            let command = input["command"].as_str().filter(|c| !exclude.command(c))?;
+            (
+                Kind::Command,
+                clean(&private::hide(command), COMMAND_LIMIT),
+                None,
+            )
         }
         _ => {
             let path = path("file_path").or_else(|| path("path"));
@@ -204,7 +238,7 @@ fn clean_path(path: &str) -> String {
     } else {
         path
     };
-    scrub(kept)
+    scrub(&private::hide(kept))
 }
 
 /// Scrubs, then shortens to `limit` characters: a secret cut in half would escape scrubbing.

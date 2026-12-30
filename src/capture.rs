@@ -7,10 +7,11 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 
+use crate::exclude::Exclusions;
 use crate::project::{folder_key, identify, memory_path, norm};
-use crate::store::deleted::{CHAT, is_deleted};
+use crate::store::deleted::{CHAT, RECORD, is_deleted, mark as mark_deleted};
 use crate::store::{Store, find_session, insert, project_id, session_row};
 use crate::transcript::parse_line;
 use serde_json::Value;
@@ -105,7 +106,12 @@ fn transcripts(dir: &Path, depth: usize) -> Vec<PathBuf> {
 
 /// Captures every chat with something unread, in files that have not changed for `idle`:
 /// chats whose hooks never ran, or ran before the last of it was written.
-pub fn sweep(store: &mut Store, projects_dir: &Path, idle: Duration) -> Result<(), Box<dyn Error>> {
+pub fn sweep(
+    store: &mut Store,
+    projects_dir: &Path,
+    idle: Duration,
+    exclude: &Exclusions,
+) -> Result<(), Box<dyn Error>> {
     baseline(store, projects_dir)?;
     let read: HashMap<String, u64> = store
         .conn()
@@ -126,7 +132,7 @@ pub fn sweep(store: &mut Store, projects_dir: &Path, idle: Duration) -> Result<(
         }
         if unread
             && quiet
-            && let Err(e) = capture_session(store, &name, &transcript, &folder)
+            && let Err(e) = capture_session(store, &name, &transcript, &folder, exclude)
         {
             problems.push(e.to_string());
         }
@@ -205,6 +211,9 @@ struct Chat<'a> {
     transcript: &'a Path,
     /// The hook's folder, which may have changed since the chat started.
     cwd: &'a Path,
+    exclude: &'a Exclusions,
+    /// The chat started in an excluded folder.
+    excluded: bool,
 }
 
 impl Chat<'_> {
@@ -244,6 +253,27 @@ impl Chat<'_> {
     }
 }
 
+/// The folder a chat started in: as it was stored, else as its transcript says, else the
+/// hook's.
+pub(crate) fn chat_folder(
+    conn: &Connection,
+    session_id: &str,
+    transcript: &Path,
+    cwd: &Path,
+) -> rusqlite::Result<PathBuf> {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT cwd FROM sessions WHERE session_id = ?1",
+            [session_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(stored
+        .map(PathBuf::from)
+        .or_else(|| first_cwd(transcript, BATCH))
+        .unwrap_or_else(|| cwd.to_path_buf()))
+}
+
 /// The first folder recorded in the first `limit` bytes of a transcript.
 pub(crate) fn first_cwd(transcript: &Path, limit: u64) -> Option<PathBuf> {
     let mut reader = BufReader::new(File::open(transcript).ok()?.take(limit));
@@ -275,11 +305,19 @@ pub fn capture_session(
     session_id: &str,
     transcript: &Path,
     cwd: &Path,
+    exclude: &Exclusions,
 ) -> Result<usize, Box<dyn Error>> {
+    // Nothing is read, so that it can be captured once it is known what to leave out.
+    if exclude.unknown {
+        return Ok(0);
+    }
+    let start = chat_folder(store.conn(), session_id, transcript, cwd)?;
     let chat = Chat {
         session_id,
         transcript,
         cwd,
+        exclude,
+        excluded: exclude.folder(&start),
     };
     let subagents = transcript.with_extension("").join("subagents");
     let mut files = vec![transcript.to_path_buf()];
@@ -354,7 +392,14 @@ fn read_batch(tx: &Transaction, chat: &Chat, path: &Path) -> Result<Step, Box<dy
     let mut session = None;
     while let Some(read) = next_line(&mut reader, &mut line)? {
         offset += read;
-        for record in parse_line(&line) {
+        let (records, excluded) = parse_line(&line, chat.exclude);
+        for record in records {
+            // Noted as deleted, so that it is not picked up again: not from the copy a
+            // resumed chat starts with, once the folder is no longer excluded.
+            if chat.excluded || excluded {
+                mark_deleted(tx, RECORD, &record.uid)?;
+                continue;
+            }
             let session = match session {
                 Some(id) => id,
                 None => *session.insert(chat.session(tx)?),

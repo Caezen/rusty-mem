@@ -7,6 +7,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
+use crate::exclude::Exclusions;
 use crate::note_writer::is_fact_name;
 use crate::notes::parse::parse;
 use crate::project::{ProjectRef, folder_key, is_own_folder, norm};
@@ -57,6 +58,7 @@ pub fn build(
     project: i64,
     chat: &ProjectRef,
     projects_dir: &Path,
+    exclude: &Exclusions,
 ) -> Result<String, Box<dyn Error>> {
     // The name matters only where several projects share a folder.
     let shared = notes_dir.filter(|dir| !is_own_folder(dir, &chat.key));
@@ -74,7 +76,7 @@ pub fn build(
         None => chats_stored(store, project, &folder_key(projects_dir))?,
     };
     let todos = notes_dir.map(todos).unwrap_or_default();
-    let findings = findings(store, project, &folder_key(projects_dir))?;
+    let findings = findings(store, project, &folder_key(projects_dir), exclude)?;
     if notes.is_empty() && chats.is_empty() && todos.is_empty() && findings.is_empty() {
         return Ok(String::new());
     }
@@ -166,19 +168,32 @@ fn note_section(lines: &[String]) -> String {
 
 /// One line for each of the newest findings of a project in this profile, with the ID that
 /// `get` takes.
-fn findings(store: &Store, project: i64, projects: &str) -> rusqlite::Result<Vec<String>> {
+fn findings(
+    store: &Store,
+    project: i64,
+    projects: &str,
+    exclude: &Exclusions,
+) -> rusqlite::Result<Vec<String>> {
     let mut statement = store.conn().prepare(
-        "SELECT d.id, f.kind, f.title FROM findings f
+        "SELECT d.id, f.kind, f.title, s.cwd FROM findings f
          JOIN sessions s ON s.id = f.session_id
          JOIN docs d ON d.src = 'finding' AND d.src_id = f.id
          WHERE f.project_id = ?1 AND s.projects = ?2
-         ORDER BY f.at DESC, f.id DESC LIMIT ?3",
+         ORDER BY f.at DESC, f.id DESC",
     )?;
-    let found = statement.query_map((project, projects, FINDINGS as i64), |r| {
-        let (id, kind, title): (i64, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
-        Ok(format!("- [{id}] {kind}: {}\n", scrub(&title)))
-    })?;
-    found.collect()
+    let mut rows = statement.query((project, projects))?;
+    let mut found = Vec::new();
+    while found.len() < FINDINGS
+        && let Some(row) = rows.next()?
+    {
+        // Those of a folder that is now excluded are not shown.
+        if exclude.folder(Path::new(&row.get::<_, String>(3)?)) {
+            continue;
+        }
+        let (id, kind, title): (i64, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        found.push(format!("- [{id}] {kind}: {}\n", scrub(&title)));
+    }
+    Ok(found)
 }
 
 /// As many of the lines as fit.
