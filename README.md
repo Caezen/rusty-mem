@@ -17,13 +17,14 @@ of claude-mem.
 - Records each chat in a database on your PC: what you asked, what Claude replied, which files
   were changed and which commands were run.
 - Has Claude summarise each chat when it ends, and long chats in parts as they go, and saves
-  decisions and lessons as Markdown notes in Claude Code's own memory folder.
+  decisions and lessons as Markdown notes in Claude Code's own memory folder. The same call
+  notes findings, such as a bug and its cause, which stay in the database.
 - Removes keys, passwords and tokens that match known patterns before anything is stored.
 - Keeps a daily backup of the database, the newest seven of them.
 
 **Recalls**
 - Starts each new chat with the current decisions, lessons and saved notes, the last five
-  summaries and open to-do items.
+  summaries, the newest findings and open to-do items.
 - Gives Claude tools to search past chats by meaning as well as by exact words, read a result in
   full, see what happened around it, and save something to remember straight away.
 - Searches from the command line too, by project, kind, file and date, best match, newest or
@@ -133,7 +134,7 @@ attention.
 - your prompts and Claude's replies (long ones shortened), subagents' replies included;
 - commands (shortened), the paths of files changed, and the names of other tools used with any
   path they were given, such as a file read or a folder searched;
-- the folder each chat was in, and the summaries;
+- the folder each chat was in, the summaries and the findings;
 - the text of the notes in Claude Code's memory folders, **for every project, including notes
   you wrote yourself**, and of notes in `extra_note_folders` and `autoMemoryDirectory`, copied
   so that they can be searched. `MEMORY.md` and files over 1 MB are left out;
@@ -187,16 +188,18 @@ again, and nothing restored is sent to be summarised. See
 Anthropic through Claude Code, with your own login:
 
 - To summarise a chat, up to 100 KB of what is new in it (prompts, replies, commands and files
-  changed), with what earlier parts of it were summarised as and the names and descriptions of
-  the decisions, lessons and notes already saved for the project, goes to the `sonnet` model.
-  This happens when a chat ends or is compacted, and **while it is still open**: any chat open
-  for over about 15 minutes with work in it is sent, in parts at least 10 minutes apart unless
-  60 KB is waiting. **This uses your Claude usage allowance**, more for long chats than for
-  short ones. If `ANTHROPIC_API_KEY` is set, `claude` may bill that key instead.
-- A new chat is started with the project's decisions, lessons and saved notes, recent summaries
-  and open items from its `todo.md`.
+  changed), with what earlier parts of it were summarised as, the titles of what they found and
+  the names and descriptions of
+  the decisions, lessons and notes already saved for the project, goes to the `sonnet` model. This
+  happens when a chat ends or is compacted, and **while it is still open**: any chat open for
+  over about 15 minutes with work in it is sent, in parts at least 10 minutes apart unless
+  60 KB is waiting. **This uses your Claude usage allowance**, more for long
+  chats than for short ones. If `ANTHROPIC_API_KEY` is set, `claude` may bill that key instead.
+- A new chat is started with the project's decisions, lessons and saved notes, recent summaries,
+  the titles of its newest findings and open items from its `todo.md`.
 - When Claude reads a file that earlier chats changed, the dates and titles of up to five of
-  their summaries.
+  their findings
+  and summaries.
 - What Claude finds by searching becomes part of that chat.
 
 **Search covers every project** unless it is told to keep to one. A chat in one project can
@@ -233,8 +236,10 @@ chat summaries, so two PCs do not write the same file.
 rusty-mem import claude-mem
 ```
 
-It copies observations, session summaries and prompts from `~/.claude-mem/claude-mem.db` (or a
+It copies observations (with their concept tags and the files read and changed), session
+summaries and prompts from `~/.claude-mem/claude-mem.db` (or a
 file you name) so that they can be searched, with secrets removed. That database is only read.
+Importing again adds only what is new: it does not add tags or files to items already imported.
 It is best done once, when you switch over: a chat that both tools recorded appears twice.
 
 ## What it costs your PC

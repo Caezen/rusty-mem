@@ -18,6 +18,8 @@ const LIMIT: usize = 100 * 1024;
 const HEAD: usize = 20 * 1024;
 /// The most that what earlier parts of the chat said takes; the newest parts are kept.
 const EARLIER: usize = 8 * 1024;
+/// The most of that for the titles of what they found.
+const FOUND: usize = EARLIER / 2;
 /// The most the list of existing notes takes.
 const NOTES: usize = 20 * 1024;
 const MAX_NOTES: usize = 100;
@@ -25,6 +27,7 @@ const MAX_NOTES: usize = 100;
 const FILES: usize = 4 * 1024;
 /// Room for the headings and the line about what was left out.
 const HEADINGS: usize = 512;
+const FILES_HEADING: &str = "Files changed";
 
 #[derive(Default)]
 struct Chat {
@@ -35,13 +38,13 @@ struct Chat {
 }
 
 /// What earlier parts of the chat said, the records of it after `from` and up to `to`, then
-/// `notes`.
+/// `notes`; and the changed files that are listed in it.
 pub(super) fn build(
     conn: &Connection,
     session: i64,
     (from, to): (i64, i64),
     notes: &[(String, String)],
-) -> rusqlite::Result<String> {
+) -> rusqlite::Result<(String, Vec<String>)> {
     let chat = read(conn, session, (from, to))?;
     let earlier = earlier(conn, session, from)?;
     let mut listed = String::new();
@@ -56,8 +59,9 @@ pub(super) fn build(
     let room = LIMIT - HEADINGS - earlier.len() - listed.len() - files.min(FILES);
     let mut input = format!("{earlier}Conversation:\n{}", middle_out(chat.main, room));
     let end = LIMIT - HEADINGS / 2 - listed.len();
+    let mut shown = Vec::new();
     for (heading, lines) in [
-        ("Files changed", chat.files),
+        (FILES_HEADING, chat.files),
         ("Commands run", chat.commands),
         ("Replies from subagents", chat.subagents),
     ] {
@@ -66,21 +70,28 @@ pub(super) fn build(
         }
         input += &format!("\n{heading}:\n");
         for line in lines {
-            let line = format!("- {line}\n");
-            if input.len() + line.len() > end {
+            let listed = format!("- {line}\n");
+            if input.len() + listed.len() > end {
                 break;
             }
-            input += &line;
+            input += &listed;
+            if heading == FILES_HEADING {
+                shown.push(line);
+            }
         }
     }
     if !listed.is_empty() {
         input += &format!("\nExisting notes:\n{listed}");
     }
-    Ok(input)
+    Ok((input, shown))
 }
 
-/// The titles and lines of the parts already summarised, oldest first, under a heading.
+/// What the parts already summarised said, oldest first, then the titles of what they found.
+/// Within `EARLIER` bytes, the newest part is always there, its lines cut short if need be,
+/// and so are the newest titles.
 fn earlier(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<String> {
+    let found = found(conn, session, from)?;
+    let room = EARLIER - found.len();
     let mut statement = conn.prepare(
         "SELECT title, body FROM summaries WHERE session_id = ?1 AND to_record <= ?2
          ORDER BY id DESC",
@@ -90,25 +101,61 @@ fn earlier(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<Strin
     let mut used = 0;
     while let Some(row) = rows.next()? {
         let (title, body): (String, String) = (row.get(0)?, row.get(1)?);
-        let mut part = format!("- {title}\n");
-        for line in body.lines() {
-            part += &format!("  - {line}\n");
+        // For parts stored before tags were known; one left open hides the rest of its part.
+        let mut hider = Hider::default();
+        let title = scrub(&hider.hide(&title));
+        let body = scrub(&hider.hide(&body));
+        let mut part = listed(&title, &body, usize::MAX);
+        if used + part.len() > room {
+            if !parts.is_empty() {
+                break;
+            }
+            let lines = body.lines().count().max(1);
+            let each = room.saturating_sub(title.len() + 3) / lines;
+            part = listed(&title, &body, each.saturating_sub(5));
         }
-        let part = scrub(&hide(&part));
         used += part.len();
-        if used > EARLIER {
-            break;
-        }
         parts.push(part);
     }
     if parts.is_empty() {
-        return Ok(String::new());
+        return Ok(found);
     }
     parts.reverse();
     Ok(format!(
-        "Earlier in this chat (already recorded):\n{}\n",
+        "Earlier in this chat (already recorded):\n{}\n{found}",
         parts.concat()
     ))
+}
+
+/// A part's title and lines, each line cut to `most` bytes.
+fn listed(title: &str, body: &str, most: usize) -> String {
+    let mut part = format!("- {title}\n");
+    for line in body.lines() {
+        part += &format!("  - {}\n", &line[..line.floor_char_boundary(most)]);
+    }
+    part
+}
+
+/// The titles of what was found earlier in the chat, newest part first, as far as `FOUND`
+/// bytes go.
+fn found(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<String> {
+    let mut statement = conn.prepare(
+        "SELECT f.title FROM findings f JOIN summaries m ON m.id = f.summary_id
+         WHERE f.session_id = ?1 AND m.to_record <= ?2 ORDER BY m.id DESC, f.id",
+    )?;
+    let mut rows = statement.query([session, from])?;
+    let mut list = String::new();
+    while let Some(row) = rows.next()? {
+        let line = format!("- {}\n", scrub(&hide(&row.get::<_, String>(0)?)));
+        if list.len() + line.len() > FOUND {
+            break;
+        }
+        list += &line;
+    }
+    if list.is_empty() {
+        return Ok(list);
+    }
+    Ok(format!("Already found in this chat:\n{list}\n"))
 }
 
 fn read(conn: &Connection, session: i64, (from, to): (i64, i64)) -> rusqlite::Result<Chat> {
@@ -199,55 +246,4 @@ pub(super) fn existing_notes(dir: &Path, project: Option<&str>) -> Vec<(String, 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::project::ProjectRef;
-    use crate::store::{Store, insert, project_id, session_row};
-    use crate::transcript::{Kind, Record};
-
-    #[test]
-    fn a_tag_left_open_hides_the_rest_of_its_message_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(dir.path()).unwrap();
-        // As stored before tags were known.
-        let session = store
-            .write(|tx| -> rusqlite::Result<i64> {
-                let project = ProjectRef {
-                    key: "k".into(),
-                    name: "harbour".into(),
-                    root: Default::default(),
-                    own_root: false,
-                };
-                let project = project_id(tx, &project)?;
-                let session = session_row(tx, "s1", project, "/work")?;
-                for (uid, text) in [
-                    ("u1:0", "tide <private>pelican"),
-                    ("u1:1", "cormorant"),
-                    ("u1:2", "gannet</private> table"),
-                    ("u2:0", "ring <private>puffin"),
-                    ("u3:0", "the bell"),
-                ] {
-                    let record = Record {
-                        uid: uid.into(),
-                        agent_id: None,
-                        kind: Kind::Prompt,
-                        text: text.into(),
-                        tool: None,
-                        path: None,
-                        at: "2026-03-04T10:00:00Z".into(),
-                    };
-                    insert(tx, session, &record)?;
-                }
-                Ok(session)
-            })
-            .unwrap();
-        let input = build(store.conn(), session, (0, i64::MAX), &[]).unwrap();
-        for hidden in ["pelican", "cormorant", "gannet", "puffin"] {
-            assert!(!input.contains(hidden), "{input}");
-        }
-        assert!(
-            input.contains("table") && input.contains("the bell"),
-            "{input}"
-        );
-    }
-}
+mod tests;

@@ -417,26 +417,62 @@ fn a_migration_that_fails_leaves_version_3() {
     assert_eq!(contents(&after), before);
 }
 
+/// From 0.1.0's version 4, and from version 5, which had the file indexes and no findings.
 #[test]
-fn migrating_version_4_adds_the_indexes_and_loses_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let old = version_3(dir.path());
-    old.execute_batch(IMPORT_SCHEMA).unwrap();
-    let before = contents(&old);
-    drop(old);
-    let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 7);
-    assert_eq!(contents(store.conn()), before);
-    let indexes = "SELECT count(*) FROM sqlite_schema WHERE type = 'index'
-        AND name IN ('records_by_path', 'summaries_by_session')";
-    assert_eq!(one::<i64>(&mut store, indexes), 2);
+fn migrating_versions_4_and_5_adds_findings_and_loses_nothing() {
+    for version in [4, 5] {
+        let dir = tempfile::tempdir().unwrap();
+        let old = version_3(dir.path());
+        old.execute_batch(IMPORT_SCHEMA).unwrap();
+        if version == 5 {
+            old.execute_batch(FILES_SCHEMA).unwrap();
+        }
+        let before = contents(&old);
+        drop(old);
+        let mut store = Store::open(dir.path()).unwrap();
+        assert_eq!(
+            one::<i64>(&mut store, "PRAGMA user_version"),
+            7,
+            "{version}"
+        );
+        assert_eq!(contents(store.conn()), before, "{version}");
+        check_findings_tables(&mut store);
+    }
 }
 
-/// From 4, and from 5 as released builds of main leave it.
+fn check_findings_tables(store: &mut Store) {
+    let indexes = "SELECT count(*) FROM sqlite_schema WHERE type = 'index'
+        AND name IN ('records_by_path', 'summaries_by_session', 'findings_by_session',
+            'findings_by_project', 'finding_files_by_path', 'finding_files_by_finding')";
+    assert_eq!(one::<i64>(store, indexes), 6);
+    // A finding reads as one text, and its files go with it.
+    store
+        .conn()
+        .execute_batch(
+            "INSERT INTO findings(session_id, summary_id, project_id, kind, title, text, facts,
+                 tags, files, at)
+             VALUES (1, 2, 1, 'bugfix', 't', 'Text.', 'One', 'gotcha', 'a.rs\nb.rs', '');
+             INSERT INTO finding_files VALUES (1, 'a.rs');",
+        )
+        .unwrap();
+    assert_eq!(
+        one::<String>(store, "SELECT body FROM findings"),
+        "Text.\n\nOne\n\nTags: gotcha\n\nModified: a.rs, b.rs"
+    );
+    store.conn().execute_batch("DELETE FROM findings").unwrap();
+    let files = "SELECT count(*) FROM finding_files";
+    assert_eq!(one::<i64>(store, files), 0);
+}
+
+/// From 4, and from 5 and 6 as builds of main leave it.
 #[test]
-fn migrating_versions_4_and_5_adds_what_files_and_restore_need() {
+fn migrating_versions_4_to_6_adds_what_files_and_restore_need() {
     let mut ids = Vec::new();
-    for steps in [&[IMPORT_SCHEMA][..], &[IMPORT_SCHEMA, FILES_SCHEMA]] {
+    for steps in [
+        &[IMPORT_SCHEMA][..],
+        &[IMPORT_SCHEMA, FILES_SCHEMA],
+        &[IMPORT_SCHEMA, FILES_SCHEMA, FINDINGS_SCHEMA],
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let old = version_3(dir.path());
         steps

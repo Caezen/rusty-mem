@@ -42,7 +42,10 @@ pub fn identify(transcript: &Path, cwd: &Path) -> ProjectRef {
     let own_root =
         by_root || is_named_for(&chat_folder, &root) || is_named_for(&chat_folder, &start);
     let memory = folder.join("memory");
-    let memory = fs::canonicalize(&memory).unwrap_or(memory);
+    // Made with the first note: until then, as it will be then.
+    let memory = fs::canonicalize(&memory)
+        .or_else(|_| fs::canonicalize(&folder).map(|real| real.join("memory")))
+        .unwrap_or(memory);
     let name = if own_root {
         let name = root.file_name().unwrap_or(root.as_os_str());
         name.to_string_lossy().into_owned()
@@ -290,6 +293,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_project_reached_through_a_link_stays_the_same_once_it_has_notes() {
+        let home = Home::new();
+        let real = home.path("real");
+        let linked = home.dir.path().join("linked");
+        link_dir(&real, &linked);
+        fs::create_dir(linked.join("demo")).unwrap();
+        let transcript = linked.join("demo/s1.jsonl");
+        let before = identify(&transcript, Path::new("/work/demo"));
+        fs::create_dir(linked.join("demo/memory")).unwrap();
+        let after = identify(&transcript, Path::new("/work/demo"));
+        assert_eq!(before.key, after.key);
+    }
+
+    #[test]
     fn subfolder_is_the_same_project() {
         let home = Home::new();
         let repo = home.path("repo");
@@ -352,7 +369,7 @@ pub(crate) mod tests {
         let root = home.path("work");
         let folder = home.path("projects/shortened-abc123");
         let found = identify(&folder.join("s1.jsonl"), &root);
-        assert_eq!(found.key, norm(&folder.join("memory")));
+        assert_eq!(found.key, format!("{}/memory", folder_key(&folder)));
         assert!(!found.own_root);
         assert_eq!(found.name, "shortened-abc123");
     }
@@ -367,7 +384,7 @@ pub(crate) mod tests {
         let folder = home.path(&format!("projects/{}-1a2b3c", &full[..200]));
         let found = identify(&folder.join("s1.jsonl"), &root);
         assert!(found.own_root);
-        assert_eq!(found.key, norm(&folder.join("memory")));
+        assert_eq!(found.key, format!("{}/memory", folder_key(&folder)));
     }
 
     #[test]

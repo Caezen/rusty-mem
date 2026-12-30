@@ -252,13 +252,14 @@ fn several_processes_can_upgrade_an_older_database_at_once() {
         let home = Home::new();
         home.text(&["pelican"]);
         let file = home.dir.path().join("data/rusty-mem.db");
-        // Version 7 only added these, and version 5 these indexes.
-        let back = match round % 2 {
+        // Versions 5 to 7 only added these.
+        let back = match round % 3 {
             0 => {
                 "DROP INDEX records_by_path; DROP INDEX summaries_by_session;
-                  PRAGMA user_version = 4;"
+                  DROP TABLE findings; DROP TABLE finding_files; PRAGMA user_version = 4;"
             }
-            _ => "PRAGMA user_version = 5;",
+            1 => "DROP TABLE findings; DROP TABLE finding_files; PRAGMA user_version = 5;",
+            _ => "PRAGMA user_version = 6;",
         };
         rusqlite::Connection::open(&file)
             .unwrap()

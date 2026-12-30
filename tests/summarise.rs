@@ -89,7 +89,7 @@ fn arguments_and_environment_are_right() {
     );
     assert_eq!(args[11..14], ["--output-format", "json", "--json-schema"]);
     let schema: Value = serde_json::from_str(args[14]).unwrap();
-    assert_eq!(schema["properties"]["notes"]["maxItems"], 3);
+    assert_eq!(schema["properties"]["done"]["minItems"], 1);
     assert_eq!(args.len(), 15);
     assert_eq!(call["child"], "1");
     assert_eq!(call["key_passed_on"], true);
@@ -151,7 +151,7 @@ fn secrets_are_not_sent_or_written() {
     fs::write(home.memory().join("lesson-keys-aaaa.md"), &note).unwrap();
     let mut reply = good_reply();
     reply["title"] = json!(format!("Set {}", secret("title")));
-    reply["summary"] = json!([format!("Used {}", secret("line"))]);
+    reply["done"] = json!([format!("Used {}", secret("line"))]);
     for field in ["title", "description", "body", "why", "how_to_apply"] {
         reply["notes"][0][field] = json!(format!("value {}", secret(field)));
     }

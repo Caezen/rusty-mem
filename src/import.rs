@@ -47,6 +47,8 @@ const OBSERVATIONS: Table = Table {
         "subtitle",
         "narrative",
         "facts",
+        "concepts",
+        "files_read",
         "files_modified",
         "text",
     ],

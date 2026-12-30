@@ -139,7 +139,14 @@ fn start_context(
         let own = is_own_folder(dir, &chat.key).then_some(project);
         notes::refresh_folder(store, config, dir, own)?;
     }
-    let text = context::build(store, dir.as_deref(), project, &chat, projects)?;
+    let text = context::build(
+        store,
+        dir.as_deref(),
+        project,
+        &chat,
+        projects,
+        &config.exclude,
+    )?;
     Ok((!text.is_empty()).then(|| {
         json!({"hookSpecificOutput":
             {"hookEventName": "SessionStart", "additionalContext": text}})

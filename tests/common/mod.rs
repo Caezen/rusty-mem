@@ -57,7 +57,7 @@ pub fn chat_lines() -> Vec<Value> {
 }
 
 pub fn good_reply() -> Value {
-    json!({"title": "Added a CSV export", "summary": ["Added the export.", "Tests to write."],
+    json!({"title": "Added a CSV export", "done": ["Added the export.", "Tests to write."],
         "notes": [{"kind": "decision", "title": "../../Semicolon separator",
             "description": "CSV exports use semicolons", "body": "Separate with semicolons.",
             "why": "The user asked for it.", "how_to_apply": "Any new export."}]})

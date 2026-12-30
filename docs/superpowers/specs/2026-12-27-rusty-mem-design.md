@@ -135,7 +135,7 @@ On first install, existing transcripts are marked as already seen, so there is n
 - **When:** a chat ends or is compacted. `SessionStart` also picks up chats that have unsummarised activity and have been idle for 30 minutes, which covers crashes and chats left open. Chats with no file changes, fewer than three prompts, fewer than 20 commands and under 10 KB of replies are skipped; after a part, any new prompt counts **(call)**.
 - **As it goes (added 29 December 2026):** an open chat also gets a part summary once what is new passes the same test and either comes to 40 KB or has waited 15 minutes, so that a chat whose window is killed has lost little. Parts are at least 10 minutes apart unless 60 KB is waiting. `Stop` checks this; so does the MCP helper, every 5 minutes, for one long turn with no `Stop` and for chats left idle, and once more as it closes, through a short process of its own. The helper does nothing while the hooks are off or removed. There is still no hook on each tool call and nothing runs between chats. A chat that is waiting out a failure or a pause is not queued again. Later parts are given what earlier ones said; at chat start the parts of one chat count as one. `"as_it_goes": false` turns this off.
 - **How:** a detached process runs `claude -p` with the user's existing login, no tools, no MCP servers, no settings and no saved session. It receives up to 100 KB of condensed new activity, with the main chat taking priority over subagents, plus the names and descriptions of the project's existing notes. If there is more, it keeps the start and the most recent part.
-- **Result:** JSON checked against a schema: a summary of at most six lines, and at most three decisions or lessons, each marked new or as replacing a named note.
+- **Result (widened 30 December 2026):** JSON from the same single call: a title; what was asked (one line), done (one to six), learned and next (up to four each), lines of at most 300 characters; at most three decisions or lessons, each marked new or as replacing a named note; and at most eight findings, none being normal. A finding is a bugfix, feature, refactor, change, discovery or security matter, with a title (80 characters), a text (400), up to four facts and tags from a fixed list, and up to six of the changed files the model was shown. Limits are told to the model and applied here, not by the schema, so that going over one does not cost another call: what is over is cut, an unusable finding or note is left out by itself (a finding of no known kind counts as a discovery), what was learned holds only what no finding covers, and only a reply with no title or nothing done is refused. Replies saved by 0.1.0 are still read.
 - **No loops:** the process sets `RUSTY_MEM_CHILD=1`, and every hook exits at once when that is set.
 - **Failure:** the work stays queued and `status` shows it. If `claude` cannot answer at all (missing, signed out, at its limit), summaries pause for 10 minutes, an hour, then 6 hours at a time, and nothing is given up. A missing or unusable reply, or a timeout, counts against that chat, which is tried five times; so does an error for a chat that has had one before while other chats have been answered since. If a memory folder cannot be written, the saved reply is written later.
 - **Limits on catching up:** the sweep leaves chats last active over 7 days ago, and those from while summaries were off. The baseline, sweep, pause and queue are kept for each projects folder, so one Claude Code profile is never summarised with another's login. Each chat keeps the path of its own profile's memory folder, used for its notes and its chat-start context, although search treats the repo as one project. While `config.json` cannot be understood, nothing is captured or summarised.
@@ -154,6 +154,8 @@ Chat text is treated as data. The model has no tools, and its reply can only bec
 | `decision-<slug>-<id>.md`, `lesson-<slug>-<id>.md` | One fact per file, with the reason and how to apply it |
 | `note-<slug>-<id>.md` | One thing Claude was asked to remember that is neither |
 | `chats-<year>-<month>-<machine>.md` | Short chat summaries, newest last; a new part starts at 200 KB |
+
+Findings are not written here: many of them would flood a synced folder. They are kept in the local database only, saved in the same transaction as their summary, and searched, listed, shown and deleted like other items. Deleting a chat or a summary deletes its findings. A chat holds one finding of a title, and a finding deleted by itself is not saved again from that chat under the same title; titles are compared without case, surrounding space or final punctuation.
 
 - Notes use Claude Code's existing header (`name`, `description`, `metadata.type`), plus `source: rusty-mem`. Decisions and notes are `project` and lessons are `feedback`.
 - Notes sit directly in the folder, with no subfolders, so other tools that read the folder can find them.
@@ -177,8 +179,9 @@ Imported claude-mem project names are matched to an alias when exactly one fits.
 At most 6,000 characters **(call)**, below Claude Code's 10,000 limit, for the current project:
 
 1. Current decisions and lessons, then saved notes, newest first within each, one line each with the note's name. They get up to half the space. If some do not fit, a line says how many more can be searched.
-2. The last five chat summaries, from any PC.
-3. Up to five open to-do items, if the memory folder has a `todo.md`. An open item is a top-level `- [ ]` line. Items with an indented `parked:` line beneath them are skipped. No file means no section.
+2. The last five chat summaries, from any PC. If they do not all fit, what was learned is left out of them first, then things done, so that what is next is still said; the findings below give way to what the newest chat was asked and has next.
+3. Up to five of the project's newest findings from this PC, one line each with their IDs.
+4. Up to five open to-do items, if the memory folder has a `todo.md`. An open item is a top-level `- [ ]` line. Items with an indented `parked:` line beneath them are skipped. No file means no section.
 
 ### Search tools for Claude
 
@@ -187,7 +190,7 @@ At most 6,000 characters **(call)**, below Claude Code's 10,000 limit, for the c
 - `timeline`: around one item, given by ID or by a question, the project's items from every chat in date order; five each side, at most 20. Commands are left out unless asked for **(call)**.
 - `remember`: saves a note straight away. Only the text is required. Kind (decision, lesson or note; a plain note if left out), title, description, why and how to apply are optional; title and description come from the first sentence **(call)**.
 
-**Files.** A file is matched by the end of its path on whole segments, ignoring ASCII case and slash direction. What is about it is its change records and the summaries whose stretch of chat changed it. Indexes on the records' paths let the newest items for a full path be looked up directly.
+**Files.** A file is matched by the end of its path on whole segments, ignoring ASCII case and slash direction. What is about it is its change records, the summaries whose stretch of chat changed it and the findings that name it; in a file's history the findings come first. Indexes on the records' paths let the newest items for a full path be looked up directly.
 
 **Pages.** The rankings are read 50 deep, and deeper only when a page needs it; what a deeper reading adds goes after what came before, so pages neither repeat nor skip. In date order the matches are every keyword match and the 50 closest by meaning for each wording **(call)**.
 
@@ -238,7 +241,7 @@ Scrubbing by pattern cannot catch everything, and the README will say so.
 
 ### Import from claude-mem
 
-`rusty-mem import claude-mem <file>` opens the database read-only and copies observations, session summaries and prompts into the local database, scrubbing each one. Records are keyed by source database and original ID, so running it again adds nothing twice. Copying another PC's database across and importing it brings in that history too.
+`rusty-mem import claude-mem <file>` opens the database read-only and copies observations (with their concept tags and files read and changed), session summaries and prompts into the local database, scrubbing each one. Records are keyed by source database and original ID, so running it again adds nothing twice. Copying another PC's database across and importing it brings in that history too. Importing again adds only new items, so it does not add concept tags or files to items already imported without them.
 
 Imported items are searchable but are not turned into notes, which would flood the memory folder. The command reports counts read, imported and skipped.
 

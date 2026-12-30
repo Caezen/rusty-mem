@@ -126,8 +126,30 @@ CREATE INDEX summaries_by_session ON summaries(session_id, to_record);
 PRAGMA user_version = 5;
 ";
 
-/// Version 7 adds what file history and `restore` keep. Version 6 is left for another change,
-/// so this one may come to a database that has some of it already.
+/// Version 6 adds findings.
+const FINDINGS_SCHEMA: &str = "
+-- `facts` and `files` hold a line each. `body` is the finding as it is shown.
+CREATE TABLE findings(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL,
+    summary_id INTEGER NOT NULL, project_id INTEGER NOT NULL, kind TEXT NOT NULL,
+    title TEXT NOT NULL, text TEXT NOT NULL, facts TEXT NOT NULL, tags TEXT NOT NULL,
+    files TEXT NOT NULL, at TEXT NOT NULL,
+    body TEXT GENERATED ALWAYS AS (text
+        || CASE facts WHEN '' THEN '' ELSE char(10, 10) || facts END
+        || CASE tags WHEN '' THEN '' ELSE char(10, 10) || 'Tags: ' || tags END
+        || CASE files WHEN '' THEN ''
+            ELSE char(10, 10) || 'Modified: ' || replace(files, char(10), ', ') END) VIRTUAL);
+CREATE INDEX findings_by_session ON findings(session_id);
+CREATE INDEX findings_by_project ON findings(project_id, at);
+CREATE TABLE finding_files(finding_id INTEGER NOT NULL, path TEXT NOT NULL);
+CREATE INDEX finding_files_by_path ON finding_files(lower(replace(path, '\\', '/')));
+CREATE INDEX finding_files_by_finding ON finding_files(finding_id);
+CREATE TRIGGER finding_gone AFTER DELETE ON findings
+    BEGIN DELETE FROM finding_files WHERE finding_id = old.id; END;
+PRAGMA user_version = 6;
+";
+
+/// Version 7 adds what file history and `restore` keep.
 const HISTORY_SCHEMA: &str = "
 -- The files whose history a chat has been told of, by a hash of the path.
 CREATE TABLE IF NOT EXISTS history_shown(
@@ -184,6 +206,9 @@ impl Store {
                 }
                 if found < 5 {
                     tx.execute_batch(FILES_SCHEMA)?;
+                }
+                if found < 6 {
+                    tx.execute_batch(FINDINGS_SCHEMA)?;
                 }
                 if found < 7 {
                     tx.execute_batch(HISTORY_SCHEMA)?;

@@ -85,7 +85,7 @@ impl Profile {
     }
 
     fn summarise(&self, home: &Home, title: &str) {
-        let reply = json!({"title": title, "summary": ["Done."], "notes": [
+        let reply = json!({"title": title, "done": ["Done."], "notes": [
             {"kind": "decision", "title": title, "description": format!("{title} decided"),
                 "body": "b", "why": "w", "how_to_apply": "h"}]});
         let output = home
