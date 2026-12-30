@@ -1,8 +1,9 @@
 //! Starts a process that keeps running after the hook, and the chat, have ended.
 
+use std::env;
 use std::ffi::OsStr;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Starts `program` with no input or output and does not wait for it.
@@ -14,6 +15,29 @@ pub fn spawn(program: &Path, args: &[impl AsRef<OsStr>]) -> io::Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     launch(&mut command)
+}
+
+/// Starts a summariser of its own, which outlives whatever started it and the chat.
+pub(crate) fn summariser(projects: &Path) -> io::Result<()> {
+    this_program("summarise", projects)
+}
+
+/// Starts this program again as `command --projects <projects>`.
+pub(crate) fn this_program(command: &str, projects: &Path) -> io::Result<()> {
+    let args = [
+        OsStr::new(command),
+        OsStr::new("--projects"),
+        projects.as_os_str(),
+    ];
+    // Tests name another program; a released one does not read the variable.
+    let other = cfg!(debug_assertions)
+        .then(|| env::var_os("RUSTY_MEM_TEST_SUMMARISER"))
+        .flatten();
+    let program = match other {
+        Some(program) => PathBuf::from(program),
+        None => env::current_exe()?,
+    };
+    spawn(&program, &args)
 }
 
 #[cfg(windows)]

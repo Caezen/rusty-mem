@@ -16,6 +16,11 @@ use crate::{capture, log};
 
 /// How long nothing must have happened for a chat to be taken as over, or left open.
 const IDLE: Duration = Duration::from_secs(30 * 60);
+/// An open chat is summarised in part once this much is new, in bytes of what was said,
+/// changed and run.
+const PART_BYTES: i64 = 40 * 1024;
+/// Or once the oldest of what is new is this old, in seconds.
+const PART_AGE: i64 = 15 * 60;
 /// The longest a chat start goes without having the transcripts looked through, in seconds.
 const SWEEP_EVERY: i64 = 30 * 60;
 /// The sweep leaves older chats alone: a long backlog is not worth the allowance.
@@ -43,6 +48,59 @@ pub fn queue(tx: &Transaction, session: i64) -> rusqlite::Result<()> {
         [session],
     )?;
     Ok(())
+}
+
+/// Queues an open chat for a part summary if one is due, and says whether a summariser
+/// should be started. A chat already queued is left as it is, since queuing it again would
+/// start its attempts again, and nothing is started while it waits out a failure.
+pub fn checkpoint(
+    store: &mut Store,
+    config: &Config,
+    projects_dir: &Path,
+    session_id: &str,
+) -> rusqlite::Result<bool> {
+    if config.as_it_goes_off {
+        return Ok(false);
+    }
+    let folder = folder_key(projects_dir);
+    store.write(|tx| {
+        if paused(tx, &folder)? {
+            return Ok(false);
+        }
+        let found: Option<(i64, i64, Option<bool>)> = tx
+            .query_row(
+                "SELECT s.id, coalesce(s.summarised_to, 0),
+                     j.attempts >= ?2 OR j.not_before > unixepoch()
+                 FROM sessions s LEFT JOIN jobs j ON j.session_id = s.id
+                 WHERE s.session_id = ?1",
+                (session_id, MAX_ATTEMPTS),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((session, from, waiting)) = found else {
+            return Ok(false);
+        };
+        if waiting == Some(true) || !worth(tx, session, from)? || !enough(tx, session, from)? {
+            return Ok(false);
+        }
+        if waiting.is_none() {
+            queue(tx, session)?;
+        }
+        Ok(true)
+    })
+}
+
+/// Whether what is new in an open chat is large enough, or old enough, to summarise now.
+fn enough(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<bool> {
+    // Read through `records_by_session`, so only what is new is looked at.
+    conn.query_row(
+        "SELECT coalesce(sum(length(CAST(text AS BLOB)))
+                 FILTER (WHERE kind IN ('prompt', 'reply', 'file_change', 'command')), 0) >= ?3
+             OR coalesce((julianday('now') - julianday(min(nullif(at, '')))) * 86400 >= ?4, 0)
+         FROM records WHERE session_id = ?1 AND id > ?2",
+        (session, from, PART_BYTES, PART_AGE),
+        |r| r.get(0),
+    )
 }
 
 fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
@@ -86,6 +144,18 @@ pub fn retry(data_dir: &Path, projects_dir: &Path) -> rusqlite::Result<usize> {
     })
 }
 
+/// Rusty-Mem has been uninstalled for this projects folder. Helpers of chats still open
+/// must capture no more.
+pub fn turned_off(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()> {
+    let key = format!("uninstalled:{}", folder_key(projects_dir));
+    store.write(|tx| set_meta(tx, &key, 1))
+}
+
+pub fn uninstalled(conn: &Connection, projects_dir: &Path) -> rusqlite::Result<bool> {
+    let key = format!("uninstalled:{}", folder_key(projects_dir));
+    meta(conn, &key).map(|found| found.is_some())
+}
+
 /// Rusty-Mem has been switched on again for this projects folder: what was waiting is
 /// dropped, unless its reply is saved, and no chat from before now is caught up.
 pub fn turned_on(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()> {
@@ -99,6 +169,10 @@ pub fn turned_on(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()>
         tx.execute(
             "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, unixepoch())",
             [format!("on_since:{folder}")],
+        )?;
+        tx.execute(
+            "DELETE FROM meta WHERE key = ?1",
+            [format!("uninstalled:{folder}")],
         )?;
         Ok(())
     })

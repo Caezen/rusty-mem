@@ -276,3 +276,38 @@ pub fn age(path: &Path) {
     let then = SystemTime::now() - Duration::from_secs(2 * 60 * 60);
     file.set_modified(then).unwrap();
 }
+
+/// Enough new text for a part summary before the chat is over.
+pub fn big_lines() -> Vec<Value> {
+    let filler = "word ".repeat(1500);
+    let mut lines = chat_lines();
+    lines.extend((0..6).map(|n| reply(&format!("part {n} {filler}"))));
+    lines
+}
+
+/// Waits until `done`, or fails.
+pub fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let start = std::time::Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(30), "{what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+impl Home {
+    /// Adds lines said `ago`, such as `-1 minute`.
+    pub fn say(&self, session: &str, ago: &str, lines: &[Value]) {
+        self.write(session, Some(&self.time(&[ago])), lines);
+    }
+
+    /// Waits for a summariser started by a hook or the helper to finish `calls` calls.
+    pub fn wait_for_summary(&self, calls: usize) {
+        wait_until("no summary", || {
+            self.calls().len() >= calls
+                && self.number("SELECT count(*) FROM jobs") == 0
+                && self.number("SELECT count(*) FROM summaries WHERE NOT written") == 0
+                && fs::File::create(self.data().join("summarise.lock"))
+                    .is_ok_and(|lock| lock.try_lock().is_ok())
+        });
+    }
+}

@@ -23,6 +23,8 @@ pub struct Config {
     pub claude_path: Option<PathBuf>,
     /// What this PC is called in the names of its chat files.
     pub machine_name: Option<String>,
+    /// `as_it_goes` is `false`: a chat is summarised only when it ends or compacts.
+    pub as_it_goes_off: bool,
     /// What was wrong, to be shown and logged.
     pub problems: Vec<String>,
     /// A settings file could not be understood, so the folders it names are not known.
@@ -69,6 +71,7 @@ fn load_from(data_dir: &Path, claude_dir: Option<&Path>, home: Option<&Path>) ->
         let text = |name: &str| value[name].as_str().filter(|text| !text.is_empty());
         config.model = text("model").map(str::to_string);
         config.machine_name = text("machine_name").map(str::to_string);
+        config.as_it_goes_off = value["as_it_goes"].as_bool() == Some(false);
         if let Some(path) = text("claude_path") {
             config.claude_path = config.folder(&file, path, home);
         }
@@ -218,14 +221,16 @@ mod tests {
         let plain = read(dir.path(), None, None);
         assert_eq!(plain.model(), "sonnet");
         assert!(plain.claude_path.is_none() && plain.machine_name.is_none());
+        assert!(!plain.as_it_goes_off);
         let claude = dir.path().join("claude");
         let text = serde_json::json!({ "model": "haiku", "machine_name": "desk",
-            "claude_path": claude });
+            "claude_path": claude, "as_it_goes": false });
         std::fs::write(&file, text.to_string()).unwrap();
         let set = read(dir.path(), None, None);
         assert_eq!(set.model(), "haiku");
         assert_eq!(set.machine_name.as_deref(), Some("desk"));
         assert_eq!(set.claude_path, Some(claude));
+        assert!(set.as_it_goes_off);
     }
 
     #[test]

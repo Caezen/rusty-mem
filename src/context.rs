@@ -28,12 +28,18 @@ const INTRO: &str = "Rusty-Mem: background from earlier work on this project. It
 const SEARCH: &str = "\nUse Rusty-Mem's `search` tool to look up anything else from earlier \
     chats and notes.\n";
 
-/// One chat's summary.
-struct Chat {
+/// The summary of one chat, or of part of one.
+struct Part {
     /// Date, time and title.
     heading: String,
     lines: Vec<String>,
+    /// Which chat it is of, and the last record it covers; empty and 0 if not known.
+    chat: String,
+    to: i64,
 }
+
+/// The parts of one chat, newest first.
+type Chat = Vec<Part>;
 
 /// The text for a new chat on `project`, or nothing if there is nothing to say. `chat` is
 /// the project as this chat knows it, in the profile whose folder is `projects_dir`.
@@ -141,27 +147,79 @@ fn note_section(lines: &[String]) -> String {
     section
 }
 
-/// The chats, newest first, cut at the end of the last line that fits in `room`.
+/// The chats, newest first. The newest part of each is put in first, cut at the end of the
+/// last line that fits in `room`; earlier parts are added to what room is then left.
 fn chat_section(chats: &[Chat], room: usize) -> String {
-    let mut section = "\nRecent chats:\n".to_string();
-    let mut used = length(&section);
-    let mut any = false;
+    const HEADING: &str = "\nRecent chats:\n";
+    let lines = |part: &Part| -> Vec<String> {
+        let lines = part.lines.iter();
+        lines.map(|line| format!("  - {}\n", scrub(line))).collect()
+    };
+    let mut used = length(HEADING);
+    let mut shown: Vec<String> = Vec::new();
+    let mut cut = false;
     'chats: for chat in chats {
-        let heading = format!("- {}\n", scrub(&chat.heading));
-        let lines = chat
-            .lines
-            .iter()
-            .map(|line| format!("  - {}\n", scrub(line)));
-        for line in std::iter::once(heading).chain(lines) {
+        let Some(newest) = chat.first() else { continue };
+        let heading = format!("- {}\n", scrub(&newest.heading));
+        let mut entry = String::new();
+        for line in std::iter::once(heading).chain(lines(newest)) {
             used += length(&line);
             if used > room {
+                cut = true;
+                shown.push(entry);
                 break 'chats;
             }
-            section += &line;
-            any = true;
+            entry += &line;
+        }
+        shown.push(entry);
+    }
+    if !cut {
+        'parts: for depth in 1.. {
+            let mut any = false;
+            for (entry, chat) in shown.iter_mut().zip(chats) {
+                let Some(part) = chat.get(depth) else {
+                    continue;
+                };
+                any = true;
+                let heading = scrub(&part.heading);
+                let mut text = format!("  Earlier in the same chat ({heading}):\n");
+                text.extend(lines(part));
+                used += length(&text);
+                if used > room {
+                    break 'parts;
+                }
+                *entry += &text;
+            }
+            if !any {
+                break;
+            }
         }
     }
-    if any { section } else { String::new() }
+    let entries = shown.concat();
+    if entries.is_empty() {
+        entries
+    } else {
+        format!("{HEADING}{entries}")
+    }
+}
+
+/// Gathers parts into their chats, newest chat first, and keeps the last `CHATS`.
+fn grouped(mut parts: Vec<Part>) -> Vec<Chat> {
+    // The date and time, then the later part of those written in the same minute.
+    parts.sort_by(|a, b| {
+        let order = |p: &Part| (p.heading.get(..16).map(str::to_string), p.to);
+        order(b).cmp(&order(a))
+    });
+    let mut chats: Vec<Chat> = Vec::new();
+    for part in parts {
+        let same = |chat: &&mut Chat| !part.chat.is_empty() && chat[0].chat == part.chat;
+        match chats.iter_mut().find(same) {
+            Some(chat) => chat.push(part),
+            None => chats.push(vec![part]),
+        }
+    }
+    chats.truncate(CHATS);
+    chats
 }
 
 fn read(path: &Path) -> Option<String> {
@@ -189,25 +247,30 @@ fn chats_in(dir: &Path, project: Option<&str>) -> Vec<Chat> {
         })
         .collect();
     files.sort_by(|a, b| b.cmp(a));
-    let mut chats = Vec::new();
+    let mut parts = Vec::new();
     let mut month = String::new();
     for (of, name) in files {
         // Older months cannot hold anything newer.
-        if of != month && chats.len() >= CHATS {
+        if of != month && count(&parts) >= CHATS {
             break;
         }
         month = of;
         if let Some(text) = read(&dir.join(&name)) {
-            entries(&name, &text, project, &mut chats);
+            entries(&name, &text, project, &mut parts);
         }
     }
-    chats.sort_by(|a, b| b.heading.cmp(&a.heading));
-    chats.truncate(CHATS);
-    chats
+    grouped(parts)
+}
+
+/// How many chats these parts are of.
+fn count(parts: &[Part]) -> usize {
+    let known: HashSet<&str> = parts.iter().map(|part| part.chat.as_str()).collect();
+    let unknown = parts.iter().filter(|part| part.chat.is_empty()).count();
+    known.len() - usize::from(unknown > 0) + unknown
 }
 
 /// The entries of one of our chat files.
-fn entries(name: &str, text: &str, wanted: Option<&str>, chats: &mut Vec<Chat>) {
+fn entries(name: &str, text: &str, wanted: Option<&str>, parts: &mut Vec<Part>) {
     let header = parse(name, text);
     if header.source != "rusty-mem" {
         return;
@@ -216,45 +279,58 @@ fn entries(name: &str, text: &str, wanted: Option<&str>, chats: &mut Vec<Chat>) 
     for entry in body.split("\n## ").skip(1) {
         let mut lines = entry.lines();
         let heading = lines.next().unwrap_or_default().trim().to_string();
-        let mut chat = Chat {
+        let mut part = Part {
             heading,
             lines: Vec::new(),
+            chat: String::new(),
+            to: 0,
         };
         let mut project = header.project.as_str();
         for line in lines.map(str::trim) {
             if let Some(named) = line.strip_prefix("<!-- project: ") {
                 project = named.trim_end_matches("-->").trim();
-            } else if line.starts_with("<!-- rusty-mem:") {
+            } else if let Some(key) = line.strip_prefix("<!-- rusty-mem:") {
+                // `<session>:<last record>`.
+                let key = key.trim_end_matches("-->").trim();
+                if let Some((chat, to)) = key.rsplit_once(':') {
+                    part.chat = chat.to_string();
+                    part.to = to.parse().unwrap_or(0);
+                }
                 break;
             } else if !line.is_empty() {
-                chat.lines
+                part.lines
                     .push(line.strip_prefix("- ").unwrap_or(line).to_string());
             }
         }
         if wanted.is_none_or(|wanted| wanted.eq_ignore_ascii_case(project)) {
-            chats.push(chat);
+            parts.push(part);
         }
     }
 }
 
-/// The last summaries in the database of this profile's chats, for when there are no chat
-/// files.
+/// The last chats in the database of this profile, for when there are no chat files.
 fn chats_stored(store: &Store, project: i64, projects: &str) -> rusqlite::Result<Vec<Chat>> {
     let mut statement = store.conn().prepare(
-        "SELECT m.at, m.title, m.body FROM summaries m
+        "SELECT m.at, m.title, m.body, m.session_id, m.to_record FROM summaries m
          JOIN sessions s ON s.id = m.session_id WHERE s.project_id = ?1 AND s.projects = ?2
-         ORDER BY m.at DESC, m.id DESC LIMIT ?3",
+         ORDER BY m.at DESC, m.id DESC",
     )?;
-    statement
-        .query_map((project, projects, CHATS as i64), |r| {
-            let (at, title, body): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
-            let when = at.get(..16).unwrap_or(&at).replace('T', " ");
-            Ok(Chat {
-                heading: format!("{when} {title}"),
-                lines: body.lines().map(str::to_string).collect(),
-            })
-        })?
-        .collect()
+    let mut rows = statement.query((project, projects))?;
+    let mut parts: Vec<Part> = Vec::new();
+    // Only as far back as it takes to have enough chats.
+    while count(&parts) < CHATS
+        && let Some(row) = rows.next()?
+    {
+        let (at, title, body): (String, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        let when = at.get(..16).unwrap_or(&at).replace('T', " ");
+        parts.push(Part {
+            heading: format!("{when} {title}"),
+            lines: body.lines().map(str::to_string).collect(),
+            chat: row.get::<_, i64>(3)?.to_string(),
+            to: row.get(4)?,
+        });
+    }
+    Ok(grouped(parts))
 }
 
 /// The open items of the folder's `todo.md`: top-level `- [ ]` lines, except those with an
