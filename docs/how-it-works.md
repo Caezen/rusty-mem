@@ -41,8 +41,8 @@ summaries were off, are not caught up.
 
 ## Start of a chat
 
-At most 6,000 characters for the current project: current decisions, lessons and saved notes,
-one line each; the last five chat summaries; and up to five open `- [ ]` items from the memory folder's
+At most 6,000 characters for the current project: current decisions and lessons, then saved
+notes, one line each; the last five chat summaries; and up to five open `- [ ]` items from the memory folder's
 `todo.md`, if it has one.
 
 ## Search
@@ -68,7 +68,7 @@ rusty-mem timeline <id>|<words> [--project <name>] [--kind <kind>]... [--before 
   Notes and imported history are not tied to files, so they are left out.
 - `timeline` shows one item among its project's items before and after it, from every chat, in
   date order, five each side and at most 20. Give the item's ID, or words whose best match it is.
-  Commands and tool use are left out unless asked for with `--kind`.
+  Commands are left out unless asked for with `--kind`.
 
 It searches captured chats, imported history and Claude Code's memory notes, **of every
 project** unless `--project`, or the `project` argument of Claude's tool, names one. What

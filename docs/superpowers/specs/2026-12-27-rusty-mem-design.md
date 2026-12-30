@@ -174,7 +174,7 @@ Imported claude-mem project names are matched to an alias when exactly one fits.
 
 At most 6,000 characters **(call)**, below Claude Code's 10,000 limit, for the current project:
 
-1. Current decisions, lessons and saved notes, newest first, one line each with the note's name. They get up to half the space. If some do not fit, a line says how many more can be searched.
+1. Current decisions and lessons, then saved notes, newest first within each, one line each with the note's name. They get up to half the space. If some do not fit, a line says how many more can be searched.
 2. The last five chat summaries, from any PC.
 3. Up to five open to-do items, if the memory folder has a `todo.md`. An open item is a top-level `- [ ]` line. Items with an indented `parked:` line beneath them are skipped. No file means no section.
 
@@ -182,7 +182,7 @@ At most 6,000 characters **(call)**, below Claude Code's 10,000 limit, for the c
 
 - `search`: a question, up to three rewordings, and optional project, kinds, file and dates. Order is best (default), newest or oldest, and `offset` pages up to the 200th result. Returns short results with IDs, so full text is loaded only when needed. The tool description tells Claude to supply the rewordings.
 - `get`: full text for chosen IDs, with neighbouring activity from the same chat when asked.
-- `timeline`: around one item, given by ID or by a question, the project's items from every chat in date order; five each side, at most 20. Commands and tool use are left out unless asked for **(call)**.
+- `timeline`: around one item, given by ID or by a question, the project's items from every chat in date order; five each side, at most 20. Commands are left out unless asked for **(call)**.
 - `remember`: saves a note straight away. Only the text is required. Kind (decision or lesson; otherwise a plain note), title, description, why and how to apply are optional; title and description come from the first sentence **(call)**.
 
 **Files.** A file is matched by the end of its path on whole segments, ignoring ASCII case and slash direction. What is about it is its change records and the summaries whose stretch of chat changed it. Indexes on the records' paths let the newest items for a full path be looked up directly.

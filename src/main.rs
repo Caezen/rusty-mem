@@ -242,6 +242,13 @@ fn run_timeline(args: &[String]) -> ExitCode {
         let span = match arg.as_str() {
             "--before" => &mut before,
             "--after" => &mut after,
+            // A timeline is bounded by the two above.
+            "--limit" => return usage(),
+            "--" => {
+                rest.push(arg.clone());
+                rest.extend(args.by_ref().cloned());
+                continue;
+            }
             _ => {
                 rest.push(arg.clone());
                 continue;
