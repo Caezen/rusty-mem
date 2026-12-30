@@ -293,3 +293,83 @@ fn programs_adding_at_once_lose_nothing() {
     }
     assert!(written.starts_with("# Jobs\r\n"), "{written}");
 }
+
+/// Code blocks in a list hold lines that only look like items.
+const FENCED: &str = "How to add one:\n\n```\n- [ ] Not an item\n```\n\n~~~~ text\n\
+    ```\n- [x] Nor this\n~~~\n~~~~\n\n- [ ] Real item\n  ```\n  parked: only code\n  ```\n";
+
+#[test]
+fn lines_in_code_blocks_are_not_items() {
+    let (mut server, file) = project(Some(FENCED));
+    let listed = todo(&mut server, json!({"action": "list"}));
+    assert!(listed.contains("Open (1):\n- Real item"), "{listed}");
+    assert!(
+        !listed.contains("Not an") && !listed.contains("Parked"),
+        "{listed}"
+    );
+    for action in ["done", "reopen", "drop"] {
+        for item in ["Not an item", "Nor this"] {
+            refused(&mut server, json!({"action": action, "item": item}));
+        }
+    }
+    refused(
+        &mut server,
+        json!({"action": "unpark", "item": "Real item"}),
+    );
+    assert_eq!(read(&file), FENCED);
+}
+
+#[test]
+fn nothing_is_added_inside_a_code_block_left_open() {
+    let open = "Notes\n\n```\n- [ ] Not an item\n";
+    let (mut server, file) = project(Some(open));
+    todo(&mut server, json!({"action": "add", "text": "Mine"}));
+    assert_eq!(
+        read(&file),
+        "Notes\n\n- [ ] Mine\n\n```\n- [ ] Not an item\n"
+    );
+}
+
+#[test]
+fn unpark_takes_only_the_items_own_line() {
+    let list = "- [ ] Outer\n  parked: mine\n  - inner\n    parked: the child's\n\
+        \x20 settings:\n    parked: false\n";
+    let (mut server, file) = project(Some(list));
+    todo(&mut server, json!({"action": "unpark", "item": "Outer"}));
+    assert_eq!(read(&file), list.replace("  parked: mine\n", ""));
+    // What is left is not the item's, so the item is not parked.
+    refused(&mut server, json!({"action": "unpark", "item": "Outer"}));
+}
+
+#[test]
+fn dropping_the_first_line_keeps_the_byte_order_mark() {
+    let (mut server, file) = project(Some("\u{feff}- [ ] First\n- [ ] Second\n"));
+    todo(&mut server, json!({"action": "drop", "item": "First"}));
+    assert_eq!(read(&file), "\u{feff}- [ ] Second\n");
+}
+
+#[test]
+fn an_exact_match_that_does_not_fit_is_not_swapped_for_a_partial_one() {
+    let list = "- [x] Paint\n- [ ] Paint the shed\n";
+    let (mut server, file) = project(Some(list));
+    let said = refused(&mut server, json!({"action": "done", "item": "paint"}));
+    assert!(said.contains("already done"), "{said}");
+    assert_eq!(read(&file), list);
+}
+
+#[test]
+fn of_two_identical_items_the_first_is_used() {
+    let (mut server, file) = project(Some("- [ ] Paint\n- [ ] Paint\n"));
+    let said = todo(&mut server, json!({"action": "done", "item": "Paint"}));
+    assert!(said.contains("first"), "{said}");
+    assert_eq!(read(&file), "- [x] Paint\n- [ ] Paint\n");
+}
+
+#[test]
+fn unreadable_settings_are_said_and_not_taken_for_no_list() {
+    let (mut server, _) = project(Some("- [ ] Paint\n"));
+    let settings = server.home.path().join("claude/settings.json");
+    fs::write(settings, "{ not json").unwrap();
+    let said = refused(&mut server, json!({"action": "list"}));
+    assert!(said.contains("settings.json"), "{said}");
+}
