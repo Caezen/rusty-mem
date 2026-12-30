@@ -138,7 +138,7 @@ On first install, existing transcripts are marked as already seen, so there is n
 - **Result:** JSON checked against a schema: a summary of at most six lines, and at most three decisions or lessons, each marked new or as replacing a named note.
 - **No loops:** the process sets `RUSTY_MEM_CHILD=1`, and every hook exits at once when that is set.
 - **Failure:** the work stays queued and `status` shows it. If `claude` cannot answer at all (missing, signed out, at its limit), summaries pause for 10 minutes, an hour, then 6 hours at a time, and nothing is given up. A missing or unusable reply, or a timeout, counts against that chat, which is tried five times; so does an error for a chat that has had one before while other chats have been answered since. If a memory folder cannot be written, the saved reply is written later.
-- **Limits on catching up:** the sweep leaves chats last active over 7 days ago, and those from while summaries were off. The baseline, sweep, pause and queue are kept for each projects folder, so one Claude Code profile is never summarised with another's login. Each chat keeps the path of its own profile's memory folder, used for its notes and its chat-start context, although search treats the repo as one project. While `config.json` cannot be read, nothing is summarised.
+- **Limits on catching up:** the sweep leaves chats last active over 7 days ago, and those from while summaries were off. The baseline, sweep, pause and queue are kept for each projects folder, so one Claude Code profile is never summarised with another's login. Each chat keeps the path of its own profile's memory folder, used for its notes and its chat-start context, although search treats the repo as one project. While `config.json` cannot be understood, nothing is captured or summarised.
 - **Setting:** `model = "sonnet"`; `"none"` turns summaries off.
 
 Chat text is treated as data. The model has no tools, and its reply can only become scrubbed note text with a validated file name.
@@ -220,6 +220,14 @@ Before Claude reads a whole file, a `PreToolUse` hook adds at most five lines, n
 A copy a day, made at a chat start by a detached process, with `VACUUM INTO` to a temporary name, checked, then renamed. The newest `backups` (default 7, `0` off) are kept, private like the database, and none is made with under twice the database's size free.
 
 A restore brings back what was stored, and nothing is read from a transcript or sent to a model again because of it. So `restore` prepares the chosen backup apart, applies every deletion recorded in the present database and in the other backups (those named by number only from a copy of the same database, told by a random ID in `meta`), carries over the numbers already used so that none is used twice, takes from the present database how far transcripts are read and what is off (where it cannot be read, transcripts count as read), counts every restored chat as summarised up to its newest record with no job waiting and no reply left to write, so that a chat waiting when the backup was made gets no summary, drops summaries made since the backup with the rest of what is newer, keeps the present database as a further backup, and then copies the result in with SQLite's backup API in one step, so that processes holding the database open see it. `delete` says that older backups still hold the item and takes `--backups` to remove them; `uninstall --delete-data` removes them.
+
+### Private text and exclusions (added 30 December 2026)
+
+- What is between `<private>` and `</private>` becomes `[private]` before scrubbing, cutting to size and storing, and before it is given to a summary. An unclosed tag hides to the end of the text and leaves `[private]` stored, and a tag only mentioned hides too. Known `system-reminder` and editor blocks at the ends of a prompt are taken out first **(call)**. `remember` follows the same rules. What was stored before stays as it was, and `delete` removes it.
+- `config.json` may list `exclude_projects` (folders, with `*` and `**`), `exclude_tools` and `exclude_commands`. Chats that claude-mem runs for itself are always excluded **(call)**.
+- An excluded chat's lines are counted as read and their transcript IDs noted as deleted, so that removing the exclusion, or resuming the chat, does not bring them back **(call)**.
+- If `config.json` or one of those lists cannot be understood, nothing is captured, summarised or shown at chat start until it can **(call)**. Transcripts are left unread meanwhile, `remember` and `import` refuse, and the capture sweep runs afterwards even with summaries off.
+- `delete --excluded` removes what was stored from folders excluded since.
 
 ### Secret scrubbing
 

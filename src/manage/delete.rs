@@ -13,7 +13,7 @@ use std::time::Duration;
 use rusqlite::{OptionalExtension, Transaction};
 
 use super::files::{Folders, chat_files, copies, memory_folders, own_note};
-use super::plan::{Note, Plan, by_chat, by_ids, by_project};
+use super::plan::{Note, Plan, by_chat, by_excluded, by_ids, by_project};
 use super::{Outcome, open};
 use crate::backup;
 use crate::note_writer::replace;
@@ -21,10 +21,10 @@ use crate::paths::private_file;
 use crate::project::norm;
 use crate::store::Store;
 use crate::store::deleted::{
-    CHAT, CHAT_OF, ID, IMPORT, PROJECT, empty_log, hash, import_key, log_pending, mark,
+    CHAT, CHAT_OF, EXCLUDED, ID, IMPORT, PROJECT, empty_log, hash, import_key, log_pending, mark,
     mark_record, note_done, note_going,
 };
-use crate::{index, notes, summary};
+use crate::{config, index, notes, summary};
 
 mod asking;
 mod replay;
@@ -40,6 +40,8 @@ pub enum Target {
     /// A session ID, or the ID of a record or summary of the chat.
     Chat(String),
     Project(String),
+    /// Every chat from a folder that is now excluded.
+    Excluded,
 }
 
 /// With `backups`, the backups of the database go too.
@@ -58,6 +60,7 @@ pub fn delete(
         Target::Ids(ids) => by_ids(&store, data_dir, &folders, ids)?,
         Target::Chat(chat) => by_chat(&store, &folders, chat)?,
         Target::Project(name) => by_project(&store, name)?,
+        Target::Excluded => by_excluded(&store, &folders, &config::load(data_dir))?,
     };
     if plan.is_empty() {
         print!("{}", plan.shown);
@@ -153,6 +156,9 @@ fn remove(
         let entries_gone = problems.is_empty();
         for chat in &plan.chats {
             forget_chat(tx, chat)?;
+            if plan.excluded {
+                mark(tx, EXCLUDED, chat)?;
+            }
         }
         for &record in &plan.records {
             forget_record(tx, record)?;

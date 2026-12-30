@@ -1,4 +1,4 @@
-// long-file: ok, one dispatch of the subcommands and the reading of their arguments.
+// long-file: ok: the usage text and argument reading of every command, kept together.
 
 use std::env;
 use std::io::{self, Read, Write};
@@ -26,6 +26,7 @@ const USAGE: &str = "usage: rusty-mem hook <event>
        rusty-mem edit <id>
        rusty-mem delete <id>... | --chat <session or record id> | --project <name>
                  [--yes] [--dry-run] [--backups]
+                 | --excluded [--yes] [--dry-run] [--backups]
        rusty-mem todo [list|add|done|reopen|edit|park|unpark|drop] [<words>]...
        rusty-mem backup [--list]
        rusty-mem restore <backup file> [--yes]
@@ -380,6 +381,7 @@ fn run_delete(args: &[String]) -> ExitCode {
             "--yes" => yes = true,
             "--dry-run" => dry_run = true,
             "--backups" => backups = true,
+            "--excluded" => named.push(manage::Target::Excluded),
             "--chat" => match args.next() {
                 Some(chat) => named.push(manage::Target::Chat(chat.clone())),
                 None => return usage(),

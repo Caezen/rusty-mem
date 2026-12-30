@@ -47,7 +47,7 @@ pub fn run(input: &str, data_dir: &Path) -> Option<String> {
         return None;
     }
     let settings = config::load_for(data_dir, None);
-    if settings.config_unread || settings.file_history_off {
+    if settings.exclude.unknown || settings.file_history_off {
         return None;
     }
     // Not created if it is not there.

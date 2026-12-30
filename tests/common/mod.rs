@@ -122,7 +122,9 @@ impl Home {
             // A day ago: idle, and not so old that it is left alone.
             let past = self.time(&["-1 day", &format!("+{n} seconds")]);
             line["timestamp"] = json!(at.map_or(past, str::to_string));
-            line["cwd"] = json!(self.work());
+            if line.get("cwd").is_none() {
+                line["cwd"] = json!(self.work());
+            }
             writeln!(file, "{line}").unwrap();
         }
     }
@@ -132,7 +134,14 @@ impl Home {
         self.write(session, None, lines);
         let transcript = self.transcript(session);
         let mut store = Store::open(&self.data()).unwrap();
-        capture_session(&mut store, session, &transcript, self.dir.path()).unwrap();
+        capture_session(
+            &mut store,
+            session,
+            &transcript,
+            self.dir.path(),
+            &Default::default(),
+        )
+        .unwrap();
         store
             .write(|tx| {
                 let found = tx.query_row(

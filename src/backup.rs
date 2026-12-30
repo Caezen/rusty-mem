@@ -114,7 +114,7 @@ fn due(data_dir: &Path) -> bool {
 
 /// Starts the day's copy, if it is due, in a process of its own: no chat waits for it.
 pub fn start_if_due(data_dir: &Path, config: &Config) {
-    if config.config_unread || config.backups() == 0 || !due(data_dir) {
+    if config.exclude.unknown || config.backups() == 0 || !due(data_dir) {
         return;
     }
     let started =
@@ -131,7 +131,7 @@ pub fn command(data_dir: &Path, args: &[String]) -> Outcome {
     let config = config::load(data_dir);
     // How many to keep, or none where nothing is to be removed: daily backups are off, or
     // what was asked for cannot be read.
-    let unknown = config.config_unread || config.backups_unread;
+    let unknown = config.exclude.unknown || config.backups_unread;
     let keep = if unknown { 0 } else { config.backups() };
     match args[..] {
         [] => {
