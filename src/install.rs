@@ -183,7 +183,7 @@ fn report(places: &Places, command: &str) {
     }
     println!("Your data is in {}.", places.data.display());
     match config.model() {
-        _ if config.config_unread => {
+        _ if config.exclude.unknown => {
             println!("Nothing is captured or summarised while config.json cannot be understood.");
         }
         NO_MODEL => println!("Summaries are off, so no chat is sent to a model."),

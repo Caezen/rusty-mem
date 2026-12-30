@@ -1,7 +1,7 @@
 //! `delete --excluded`: what is already stored from folders that are now excluded.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
@@ -47,7 +47,7 @@ fn three_chats() -> (Home, PathBuf) {
     (home, secret)
 }
 
-fn exclude(home: &Home, folder: &PathBuf) {
+fn exclude(home: &Home, folder: &Path) {
     home.config(json!({ "exclude_projects": [folder] }));
 }
 

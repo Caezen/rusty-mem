@@ -5,6 +5,12 @@
 - Long chats are summarised in parts while they go on, not only when they end, so that a chat
   that is never closed properly loses little. `"as_it_goes": false` turns this off.
 - A new chat counts the parts of one chat as one of its last five.
+- Text between `<private>` and `</private>` is replaced by `[private]` before anything is
+  stored or sent.
+- `exclude_projects`, `exclude_tools` and `exclude_commands` in `config.json` leave folders,
+  tools and commands out. Chats that claude-mem runs for itself are always left out.
+- `delete --excluded` removes what is already stored from excluded folders.
+- While `config.json` cannot be understood, nothing is captured, not only unsummarised.
 
 ## 0.1.0
 

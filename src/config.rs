@@ -32,8 +32,6 @@ pub struct Config {
     pub problems: Vec<String>,
     /// A settings file could not be understood, so the folders it names are not known.
     pub unread: bool,
-    /// That file was `config.json`, so what was asked of Rusty-Mem is not known.
-    pub config_unread: bool,
     /// That file was Claude Code's `settings.json`.
     pub settings_unread: bool,
 }
@@ -58,7 +56,7 @@ fn load_from(data_dir: &Path, claude_dir: Option<&Path>, home: Option<&Path>) ->
     let mut config = Config::default();
     let file = data_dir.join("config.json");
     let value = config.read(&file);
-    config.config_unread = config.unread;
+    // What a `config.json` that cannot be read asks to exclude is not known either.
     config.exclude.unknown = config.unread;
     if let Some(value) = value {
         for problem in config.exclude.read(&value, home) {
@@ -197,7 +195,7 @@ mod tests {
             assert!(config.unread, "{bad:?}");
             // A setting of the wrong kind is not a file that cannot be read.
             let listed = bad.starts_with(b"{\"extra");
-            assert_eq!(config.config_unread, !listed, "{bad:?}");
+            assert_eq!(config.exclude.unknown, !listed, "{bad:?}");
             assert!(!config.settings_unread, "{bad:?}");
             assert_eq!(config.problems.len(), 1, "{bad:?}");
             assert!(config.problems[0].contains("config.json"), "{bad:?}");
@@ -263,6 +261,6 @@ mod tests {
         assert!(relative.auto_memory.is_none() && relative.problems.len() == 1);
         let broken = auto("{".into());
         assert!(broken.unread && broken.problems[0].contains("settings.json"));
-        assert!(broken.settings_unread && !broken.config_unread);
+        assert!(broken.settings_unread && !broken.exclude.unknown);
     }
 }

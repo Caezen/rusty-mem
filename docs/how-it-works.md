@@ -14,6 +14,50 @@ not captured, nor is anything said while Rusty-Mem was uninstalled.
 A project is told by its Claude Code memory folder, so subfolders and worktrees of one git
 repo count as one project.
 
+## What is left out
+
+**Private text.** What is between `<private>` and `</private>`, in any case and with any
+attributes or line breaks, becomes `[private]` before secrets are removed, text is cut to size,
+or anything is stored. It applies to prompts (queued ones too), replies, commands, file paths,
+what is given to the summary and what is imported. Tags may be nested. A tag that is not closed
+hides to the end of that message, and so does a doubtful closing tag such as `</private x>`.
+Tags are not told apart from text that only mentions them, in prose or code: too much is hidden
+rather than too little. Blocks that Claude Code adds to a prompt (`system-reminder`) are removed
+first, so that a project file naming the tag does not hide your prompts. Claude reads private
+text as usual, and if it repeats it without the tags, that is recorded. Memory notes are not
+changed or filtered.
+
+**Folders.** `exclude_projects` lists folders, each absolute or starting with `~`. A chat that
+started in one, or below it, is not captured, summarised or told anything at its start, and
+whatever a chat says while it is in one is left out. `*` stands for part of one name and `**`
+for any number of folders (`~/clients/*`, `**/scratch`). On Windows case and the direction of
+slashes do not matter. It is the folder the chat is in that counts, so a git worktree of an
+excluded repo that lies elsewhere needs its own entry.
+
+What is left out is counted as read and noted as deleted, by its transcript ID and without its
+text. Removing the exclusion later does not bring it back, nor does resuming the chat: only
+what is said from then on is captured.
+
+**Tools and commands.** `exclude_tools` names tools whose uses are not recorded, such as
+`mcp__mail__*`. `exclude_commands` are patterns matched against the whole of a `Bash` or
+`PowerShell` command, so `vault *` does not match `cd x && vault read`; use `*vault *` for
+that. In both, `*` stands for anything and case is ignored. Claude may still mention in a reply
+what such a tool or command did.
+
+**Other memory tools.** Chats in `.claude-mem/observer-sessions`, wherever it is, or in
+`observer-sessions` under `CLAUDE_MEM_DATA_DIR`, are claude-mem watching your chats. They are
+always left out.
+
+**Exclusions cannot take back** what was stored before them: it stays searchable until
+`rusty-mem delete --excluded`. They do not apply to items imported from claude-mem, which do not
+say which folder they came from, nor to memory notes.
+
+**If `config.json` cannot be understood**, or one of these three is not a list of texts, has a
+folder that is not absolute, or is misspelt (any other name starting `exclude`), what you meant
+to exclude is not known. Then nothing is captured, summarised or shown at the start of a chat,
+and `status` and the log say why. Once it is put right, what was not excluded is captured from
+the transcripts; summaries still only catch up on chats of the last 7 days.
+
 ## Summaries
 
 When a chat ends or is compacted, `claude -p` is run once, with your own login and no tools,
@@ -91,7 +135,7 @@ rusty-mem list [--project <name>] [--kind <kind>] [--since <date>] [--until <dat
 rusty-mem show <id>... [--around <n>] [--json]
 rusty-mem edit <id>
 rusty-mem delete <id>... | --chat <session or record id> | --project <name>
-          [--yes] [--dry-run]
+          | --excluded [--yes] [--dry-run]
 ```
 
 The IDs are those `search` and `list` print. These commands are for you; Claude is not offered
@@ -116,6 +160,10 @@ there is no terminal, and `--dry-run` only shows.
 - `--project` is everything the database holds for a project. Its Markdown notes are listed,
   not deleted. If several projects have the name, they are listed with their folders; give the
   key or a folder instead.
+
+- `--excluded` is every stored chat from a folder that is now excluded, claude-mem's own
+  included, as `--chat` would delete each. Decisions and lessons noted in them are kept. Records
+  of tools and commands excluded since are not picked out.
 
 "Deleted." means everything listed has gone. If a file cannot be read or changed, a note
 changed while the question waited, a memory folder set in settings is missing, or another
@@ -155,8 +203,11 @@ Settings are in `config.json` in the data folder:
 - `extra_note_folders`: other folders of Markdown notes to search, such as
   `["/absolute/path/to/notes"]`. A leading `~` means your home folder; relative paths are
   ignored with a warning.
+- `exclude_projects`, `exclude_tools`, `exclude_commands`: see
+  [what is left out](#what-is-left-out).
 
-While `config.json` cannot be read, nothing is summarised; the log says why. Claude Code's
+While `config.json` cannot be understood, nothing is captured or summarised; the log says why.
+Claude Code's
 `autoMemoryDirectory` setting is followed, and a note there belongs to the project named by
 `metadata.project` in its header. A note that is a symbolic link is only read if it points at
 a Markdown file.

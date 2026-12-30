@@ -29,6 +29,7 @@ of claude-mem.
 
 **Stays in your control**
 - Lists, shows, edits and deletes what is kept. What you delete stays deleted.
+- Leaves out what you mark `<private>`, and the folders, tools and commands you exclude.
 - Imports claude-mem's history, without changing it.
 - Installs and uninstalls with one command, and `status` says whether it is working.
 
@@ -134,6 +135,32 @@ attention.
 - anything you import from claude-mem.
 
 The output of tools is not stored.
+
+**Private text.** Put `<private>` and `</private>` around anything that is not to be kept. It
+is replaced by `[private]` before anything is stored or sent for summary, in your prompts,
+Claude's replies, commands and imported items. A prompt that is only private is not stored at
+all. A tag that is never closed hides the rest of that message. **A tag you only mention hides
+too**: a message that explains `<private>` in backticks is cut off at that point.
+
+What this does not do: **Claude still reads private text**, and it is still in Claude Code's own
+transcripts. If Claude repeats it in a reply, a command or a file name without the tags, that is
+recorded. Notes in memory folders, including ones Claude writes itself, are copied as they are.
+
+**Excluding folders, tools and commands.** In `config.json` (see
+[settings](docs/how-it-works.md#profiles-and-settings)):
+
+```json
+{
+  "exclude_projects": ["~/clients/acme", "~/work/*/secret"],
+  "exclude_tools": ["mcp__mail__*"],
+  "exclude_commands": ["*password*", "vault *"]
+}
+```
+
+A chat in an excluded folder, or below it, is not recorded or summarised, and is told nothing
+when it starts. What was stored before you excluded it stays, and can still be searched, until
+you run `rusty-mem delete --excluded`. Chats that claude-mem runs for itself are always left
+out.
 
 **Where**: in a database on your PC, in `%LOCALAPPDATA%\rusty-mem`,
 `~/Library/Application Support/rusty-mem` or `~/.local/share/rusty-mem`; and as notes in the

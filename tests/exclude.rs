@@ -173,7 +173,7 @@ fn wildcards_home_and_either_slash() {
     for (pattern, folder, excluded) in cases {
         let home = started();
         let pattern = pattern.replace("{root}", &root(&home));
-        exclude(&home, &[pattern.clone()]);
+        exclude(&home, std::slice::from_ref(&pattern));
         let folder = home.dir.path().join(folder);
         home.say("s1", "-1 minute", &within(&folder, &[prompt("hello")]));
         let user = home.dir.path().join("home");

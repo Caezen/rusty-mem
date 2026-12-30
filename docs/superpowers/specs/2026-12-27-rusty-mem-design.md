@@ -138,7 +138,7 @@ On first install, existing transcripts are marked as already seen, so there is n
 - **Result:** JSON checked against a schema: a summary of at most six lines, and at most three decisions or lessons, each marked new or as replacing a named note.
 - **No loops:** the process sets `RUSTY_MEM_CHILD=1`, and every hook exits at once when that is set.
 - **Failure:** the work stays queued and `status` shows it. If `claude` cannot answer at all (missing, signed out, at its limit), summaries pause for 10 minutes, an hour, then 6 hours at a time, and nothing is given up. A missing or unusable reply, or a timeout, counts against that chat, which is tried five times; so does an error for a chat that has had one before while other chats have been answered since. If a memory folder cannot be written, the saved reply is written later.
-- **Limits on catching up:** the sweep leaves chats last active over 7 days ago, and those from while summaries were off. The baseline, sweep, pause and queue are kept for each projects folder, so one Claude Code profile is never summarised with another's login. Each chat keeps the path of its own profile's memory folder, used for its notes and its chat-start context, although search treats the repo as one project. While `config.json` cannot be read, nothing is summarised.
+- **Limits on catching up:** the sweep leaves chats last active over 7 days ago, and those from while summaries were off. The baseline, sweep, pause and queue are kept for each projects folder, so one Claude Code profile is never summarised with another's login. Each chat keeps the path of its own profile's memory folder, used for its notes and its chat-start context, although search treats the repo as one project. While `config.json` cannot be understood, nothing is captured or summarised.
 - **Setting:** `model = "sonnet"`; `"none"` turns summaries off.
 
 Chat text is treated as data. The model has no tools, and its reply can only become scrubbed note text with a validated file name.
@@ -190,6 +190,14 @@ At most 6,000 characters **(call)**, below Claude Code's 10,000 limit, for the c
 **Meaning.** The model is `potion-base-8M` (MIT), stored in 8-bit form and built into the program, so there is nothing to download or run separately. The 8-bit form adds about 7.6 MB and also found 82% in the test. Each record's vector takes 256 bytes in the local database, about 6.5 MB for 25,000 records. Vectors are written as records are saved and compared directly, so no vector extension is needed. The model's version is stored, and records are re-indexed if it changes.
 
 Search covers the local database and the Markdown notes. Changed notes are re-indexed by modified time when a search runs. Extra note folders can be listed in the settings.
+
+### Private text and exclusions (added 30 December 2026)
+
+- What is between `<private>` and `</private>` becomes `[private]` before scrubbing, cutting to size and storing, and before it is given to a summary. An unclosed tag hides to the end of the text, and a tag only mentioned hides too.
+- `config.json` may list `exclude_projects` (folders, with `*` and `**`), `exclude_tools` and `exclude_commands`. Chats that claude-mem runs for itself are always excluded **(call)**.
+- An excluded chat's lines are counted as read and their transcript IDs noted as deleted, so that removing the exclusion, or resuming the chat, does not bring them back **(call)**.
+- If `config.json` or one of those lists cannot be understood, nothing is captured, summarised or shown at chat start until it can **(call)**. Transcripts are left unread meanwhile.
+- `delete --excluded` removes what was stored from folders excluded since.
 
 ### Secret scrubbing
 

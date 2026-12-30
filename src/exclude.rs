@@ -5,6 +5,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use regex::Regex;
 use serde_json::Value;
@@ -25,6 +26,9 @@ pub struct Exclusions {
     commands: Vec<Regex>,
     /// What the user meant to exclude is not known, so nothing is to be recorded.
     pub unknown: bool,
+    /// The last folder asked about: a transcript names the same one line after line, and
+    /// following its links each time would keep the database locked for too long.
+    last: Mutex<Option<(PathBuf, bool)>>,
 }
 
 /// What is left out whatever `config.json` says.
@@ -42,6 +46,7 @@ impl Default for Exclusions {
             tools: Vec::new(),
             commands: Vec::new(),
             unknown: false,
+            last: Mutex::default(),
         }
     }
 }
@@ -76,12 +81,21 @@ impl Exclusions {
 
     /// Whether a chat in this folder is left out: it, or a folder above it, is excluded.
     pub fn folder(&self, folder: &Path) -> bool {
+        // Nothing done while it is held can panic.
+        let mut last = self.last.lock().unwrap_or_else(|held| held.into_inner());
+        if let Some((asked, found)) = &*last
+            && asked == folder
+        {
+            return *found;
+        }
         let matches = |path: &Path| {
             let path = norm(path);
             self.folders.iter().any(|f| f.is_match(&path))
         };
         // As it was written, and where any links in it lead.
-        matches(folder) || fs::canonicalize(folder).is_ok_and(|real| matches(&real))
+        let found = matches(folder) || fs::canonicalize(folder).is_ok_and(|real| matches(&real));
+        *last = Some((folder.to_path_buf(), found));
+        found
     }
 
     pub fn tool(&self, name: &str) -> bool {
@@ -152,4 +166,46 @@ fn folder_pattern(folder: &str) -> Regex {
     }
     out += "(?:/.*)?$";
     pattern(&out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn read(settings: Value) -> (Exclusions, Vec<String>) {
+        let mut exclude = Exclusions::default();
+        let problems = exclude.read(&settings, None);
+        (exclude, problems)
+    }
+
+    #[test]
+    fn tools_and_commands_are_matched_whole() {
+        let (exclude, problems) = read(json!({"exclude_tools": ["mcp__mail__*", "Read"],
+            "exclude_commands": ["git push*", " a.b "]}));
+        assert!(problems.is_empty() && !exclude.unknown, "{problems:?}");
+        for (tool, out) in [
+            ("mcp__mail__send", true),
+            ("read", true),
+            ("ReadMore", false),
+        ] {
+            assert_eq!(exclude.tool(tool), out, "{tool}");
+        }
+        for (command, out) in [
+            ("git push\n--force", true),
+            (" GIT PUSH ", true),
+            ("cd x && git push", false),
+            ("a.b", true),
+            ("axb", false),
+        ] {
+            assert_eq!(exclude.command(command), out, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_folder_under_no_home_is_a_problem() {
+        let (exclude, problems) = read(json!({"exclude_projects": ["~/x", "~other"]}));
+        assert!(exclude.unknown);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+    }
 }
