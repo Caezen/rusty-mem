@@ -255,3 +255,214 @@ fn when_room_is_short_older_parts_give_way() {
     }
     assert!(!text.contains("Part 1 "), "{text}");
 }
+
+/// Waits for any summariser a hook started to be done.
+fn settle(home: &Home) {
+    thread::sleep(Duration::from_millis(700));
+    home.wait_for_summary(0);
+}
+
+#[test]
+fn a_short_end_after_a_part_is_not_lost() {
+    for by in ["SessionEnd", "sweep"] {
+        let home = started();
+        home.say("s1", "-20 minutes", &chat_lines());
+        home.hook("Stop", "s1");
+        home.wait_for_summary(1);
+        let tail = [
+            prompt("Decision: we ship Friday, remember that"),
+            reply("Noted."),
+        ];
+        home.say("s1", "-1 minute", &tail);
+        // While the chat is open so little is left to wait.
+        home.hook("Stop", "s1");
+        settle(&home);
+        assert_eq!(home.calls().len(), 1, "{by}");
+        if by == "SessionEnd" {
+            home.hook("SessionEnd", "s1");
+            home.wait_for_summary(2);
+        } else {
+            home.leave_alone("s1");
+            home.database()
+                .execute(
+                    "UPDATE sessions SET last_at = ?1",
+                    [home.time(&["-1 hour"])],
+                )
+                .unwrap();
+            assert_eq!(home.good(), 1);
+        }
+        assert!(home.input(1).contains("we ship Friday"), "{by}");
+    }
+}
+
+#[test]
+fn commands_or_research_alone_are_worth_a_summary() {
+    let command = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": "cargo test"}}]}});
+    for (lines, worth) in [
+        (vec![command.clone(); 19], false),
+        (vec![command; 20], true),
+        (vec![reply(&"w".repeat(5200))], false),
+        (
+            vec![reply(&"w".repeat(5200)), reply(&"w".repeat(5200))],
+            true,
+        ),
+    ] {
+        let home = Home::new();
+        home.chat("s1", &[prompt("look into it")]);
+        home.chat("s1", &lines);
+        assert_eq!(home.good(), usize::from(worth), "{}", lines.len());
+    }
+}
+
+#[test]
+fn parts_of_a_chat_are_ten_minutes_apart() {
+    let home = started();
+    home.say("s1", "-1 minute", &big_lines());
+    home.hook("Stop", "s1");
+    home.wait_for_summary(1);
+    home.say("s1", "-1 minute", &big_lines());
+    home.hook("Stop", "s1");
+    settle(&home);
+    assert_eq!(home.calls().len(), 1);
+    home.database()
+        .execute(
+            "UPDATE summaries SET at = ?1",
+            [home.time(&["-11 minutes"])],
+        )
+        .unwrap();
+    home.hook("Stop", "s1");
+    home.wait_for_summary(2);
+    // Twice as much does not wait, so that nothing falls out of what the model is given.
+    home.say("s1", "-1 minute", &big_lines());
+    home.say("s1", "-1 minute", &big_lines());
+    home.hook("Stop", "s1");
+    home.wait_for_summary(3);
+}
+
+#[test]
+fn turned_on_again_nothing_from_before_is_sent() {
+    for event in ["Stop", "SessionEnd"] {
+        let home = started();
+        home.config(json!({"model": "none"}));
+        home.say("s1", "-20 minutes", &chat_lines());
+        home.hook("Stop", "s1");
+        home.config(json!({}));
+        home.say("s1", "-1 minute", &[prompt("after")]);
+        home.hook(event, "s1");
+        settle(&home);
+        assert!(home.calls().is_empty(), "{event}");
+        // What is said from now on is sent, and only that.
+        home.say("s1", "-0 minutes", &[edit("/work/demo/new.rs")]);
+        home.hook("SessionEnd", "s1");
+        home.wait_for_summary(1);
+        assert!(!home.input(0).contains("semicolons"), "{event}");
+    }
+}
+
+#[test]
+fn a_stop_after_uninstall_does_nothing() {
+    let home = started();
+    let gone = home.command(&["uninstall"]).output().unwrap();
+    assert!(gone.status.success(), "{gone:?}");
+    // A chat still open may run the hooks it started with.
+    home.say("s1", "-20 minutes", &big_lines());
+    for event in ["Stop", "SessionEnd"] {
+        home.hook(event, "s1");
+    }
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(home.number("SELECT count(*) FROM records"), 0);
+    assert!(home.calls().is_empty());
+}
+
+#[test]
+fn a_summariser_stops_at_uninstall() {
+    let home = Home::new();
+    home.chat("s1", &chat_lines());
+    home.chat("s2", &chat_lines());
+    let mut summariser = home
+        .command(&["summarise"])
+        .env("FAKE_CLAUDE_MODE", "wait")
+        .spawn()
+        .unwrap();
+    wait_until("not asked", || home.asked() == 1);
+    let gone = home.command(&["uninstall"]).output().unwrap();
+    assert!(gone.status.success(), "{gone:?}");
+    std::fs::write(format!("{}.go", home.call_log().display()), "").unwrap();
+    assert!(summariser.wait().unwrap().success());
+    assert_eq!(home.asked(), 1);
+}
+
+#[test]
+fn delete_data_tells_those_still_running_first() {
+    let home = started();
+    // Held open, so that it can be read after the files have gone, or could not go.
+    let open = home.database();
+    let flags = || -> i64 {
+        let sql = "SELECT count(*) FROM meta WHERE key LIKE 'uninstalled:%'";
+        open.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(flags(), 0);
+    let _ = home
+        .command(&["uninstall", "--delete-data"])
+        .output()
+        .unwrap();
+    assert_eq!(flags(), 1);
+}
+
+#[test]
+fn a_detached_summariser_looks_round_every_half_hour_at_most() {
+    let home = started();
+    let detached = || {
+        let output = home
+            .command(&["summarise", "--projects"])
+            .arg(home.projects())
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+    assert_eq!(detached(), "Summarised 0.");
+    home.write("lost", None, &chat_lines());
+    home.leave_alone("lost");
+    assert_eq!(detached(), "Summarised 0.");
+    home.database()
+        .execute(
+            "UPDATE meta SET value = value - 1800 WHERE key LIKE 'swept:%'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(detached(), "Summarised 1.");
+}
+
+#[test]
+fn a_setting_of_the_wrong_kind_turns_parts_off() {
+    for wrong in [json!("false"), json!(0)] {
+        let home = started();
+        home.config(json!({"as_it_goes": wrong}));
+        home.say("s1", "-1 hour", &big_lines());
+        home.hook("Stop", "s1");
+        nothing_started(&home);
+    }
+}
+
+#[test]
+fn install_says_what_is_sent_and_when() {
+    for (setting, parts) in [
+        (json!(true), true),
+        (json!(false), false),
+        (json!("no"), false),
+    ] {
+        let home = Home::new();
+        home.config(json!({"as_it_goes": setting}));
+        let done = home.command(&["install"]).output().unwrap();
+        let said = String::from_utf8_lossy(&done.stdout).into_owned();
+        assert!(said.contains("is sent to the sonnet model"), "{said}");
+        assert_eq!(
+            said.contains("open for over about 15 minutes"),
+            parts,
+            "{said}"
+        );
+        let problem = said.contains("as_it_goes is not true or false");
+        assert_eq!(problem, setting.is_string(), "{said}");
+    }
+}

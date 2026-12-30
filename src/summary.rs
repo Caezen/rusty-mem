@@ -22,12 +22,13 @@ use crate::store::{Store, chat_ref};
 use crate::{claude, index, log};
 
 mod input;
+mod part;
 mod queue;
 mod reply;
 mod tidy;
+pub use part::{checkpoint, unsummarised};
 pub use queue::{
-    MAX_ATTEMPTS, allowed, checkpoint, excluded, queue, retry, turned_off, turned_on, uninstalled,
-    wanted,
+    MAX_ATTEMPTS, allowed, excluded, queue, retry, turned_off, turned_on, uninstalled, wanted,
 };
 use reply::Reply;
 
@@ -51,7 +52,9 @@ impl From<rusqlite::Error> for Trouble {
 
 /// Works through the due chats of one projects folder and returns how many were
 /// summarised. Returns at once if summaries are not allowed or another process is at it.
-pub fn run(data_dir: &Path, projects_dir: &Path) -> Result<usize, Box<dyn Error>> {
+/// Unless `full`, the memory folders and transcripts are not looked through again if that
+/// was done lately.
+pub fn run(data_dir: &Path, projects_dir: &Path, full: bool) -> Result<usize, Box<dyn Error>> {
     let config = config::load_for(data_dir, Some(projects_dir));
     create_private_dir(data_dir)?;
     let lock = private_file()
@@ -70,12 +73,15 @@ pub fn run(data_dir: &Path, projects_dir: &Path) -> Result<usize, Box<dyn Error>
     store.conn().pragma_update(None, "synchronous", "FULL")?;
     // What a delete could not finish.
     empty_log(store.conn(), Duration::from_secs(1), true)?;
-    if !allowed(&mut store, data_dir, &config)? {
+    if !allowed(&mut store, data_dir, &config)? || uninstalled(store.conn(), projects_dir)? {
         return Ok(0);
     }
-    tidy::leftovers(data_dir, projects_dir);
-    queue::sweep(&mut store, data_dir, projects_dir, &config.exclude)?;
     let folder = folder_key(projects_dir);
+    let round = full || !queue::swept_lately(store.conn(), &folder)?;
+    tidy::leftovers(data_dir, projects_dir, round);
+    if round {
+        queue::sweep(&mut store, data_dir, projects_dir, &config.exclude)?;
+    }
     let mut run = Run {
         store,
         config,
@@ -85,6 +91,7 @@ pub fn run(data_dir: &Path, projects_dir: &Path) -> Result<usize, Box<dyn Error>
     };
     let (mut taken, mut done) = (0, 0);
     while taken < MAX_JOBS
+        && !uninstalled(run.store.conn(), projects_dir)?
         && let Some(session) = queue::due(run.store.conn(), &run.folder)?
     {
         match run.summarise(session) {
@@ -248,7 +255,7 @@ impl Run<'_> {
         let Some((from, to)) = found else {
             return Ok(None);
         };
-        if !queue::worth(conn, session, from)? {
+        if !part::worth_ending(conn, session, from)? {
             self.store
                 .write(|tx| tx.execute("DELETE FROM jobs WHERE session_id = ?1", [session]))?;
             return Ok(None);

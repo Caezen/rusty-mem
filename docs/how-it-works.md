@@ -61,25 +61,29 @@ the transcripts; summaries still only catch up on chats of the last 7 days.
 ## Summaries
 
 When a chat ends or is compacted, `claude -p` is run once, with your own login and no tools,
-MCP servers, settings or saved session. A chat with no file changes and fewer than three
-prompts is skipped. A new chat also picks up earlier chats that were never summarised and have
-been idle for 30 minutes. `rusty-mem summarise` runs whatever is due.
+MCP servers, settings or saved session. A chat is skipped unless it changed a file, was asked
+three things, ran 20 commands or had 10 KB of replies; once part of it has been summarised,
+anything more that was asked counts. A new chat also picks up earlier chats that were never
+summarised and have been idle for 30 minutes. `rusty-mem summarise` runs whatever is due.
 
 A long chat is also summarised in parts while it is open, so that little is lost if it is never
-closed properly. A part is due once what is new would be worth a summary and either comes to
-40 KB or its oldest item is 15 minutes old. Two things look:
+closed properly. A part is due once what is new is worth a summary and either comes to 40 KB or
+its oldest item is 15 minutes old. Parts of one chat are at least 10 minutes apart, unless 80 KB
+is waiting. Two things look:
 
 - `Stop`, after each reply.
-- The MCP server, which runs as long as the chat does, for one very long reply with no `Stop`.
-  Every 5 minutes it captures the transcripts changed in the last 10 and applies the same rule.
-  When the chat closes it has one last look taken by a short process of its own, if the system
-  lets it get that far.
+- The MCP server, which runs as long as the chat does, for one very long reply with no `Stop`
+  and for a chat left idle. Every 5 minutes it captures the transcripts changed in the last 10,
+  and applies the same rule to them and to any chat active in the last day that has something
+  unsummarised. When the chat closes it has one last look taken by a short process of its own,
+  if the system lets it get that far. It does nothing while Claude Code's `settings.json`
+  turns hooks off or no longer has Rusty-Mem's, or after `uninstall`.
 
-The rule is only looked at when something has been written, so a chat left open and idle may
-keep its last few minutes unsummarised until it ends, or until a new chat picks it up. A chat
-waiting after a failure, and any chat during a pause, is left to wait. Later parts are told what
-earlier ones said, so as not to repeat it. Each part has its own entry in the chat file.
-`"as_it_goes": false` in `config.json` leaves summaries to the end of a chat.
+A chat waiting after a failure, and any chat during a pause, is left to wait. Later parts are
+told what earlier ones said, so as not to repeat it. Each part has its own entry in the chat
+file. Turning summaries back on does not send what was stored while they were off.
+`"as_it_goes": false` in `config.json` leaves summaries to the end of a chat; any value but
+`true` or `false` is reported and taken as `false`.
 
 The process that does this outlives the chat for a short time: it takes up to ten chats that
 are waiting, one after another, and exits.

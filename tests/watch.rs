@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 mod common;
 use common::*;
+use rusty_mem::project::folder_key;
 
 struct Helper {
     child: Child,
@@ -60,6 +61,7 @@ impl Helper {
 /// A home that has seen one hook, so that what is written next is captured.
 fn started() -> Home {
     let home = Home::new();
+    home.hooks_on();
     home.hook("Stop", "first");
     home
 }
@@ -177,6 +179,8 @@ fn a_helper_left_running_after_uninstall_does_nothing() {
     let home = started();
     let gone = home.command(&["uninstall"]).output().unwrap();
     assert!(gone.status.success(), "{gone:?}");
+    // Hooks put back by hand: the record of the uninstall still holds.
+    home.hooks_on();
     looks_at_nothing(&home, mcp(&home, "200"));
 }
 
@@ -228,4 +232,64 @@ fn a_helper_passes_over_an_excluded_chat() {
     let home = started();
     home.config(json!({ "exclude_projects": [home.work()] }));
     looks_at_nothing(&home, mcp(&home, "200"));
+}
+
+#[test]
+fn with_hooks_off_the_helper_does_nothing() {
+    for settings in [
+        r#"{"disableAllHooks": true, "hooks": {"Stop": [{"hooks":
+        [{"type": "command", "command": "rusty-mem", "args": ["hook", "Stop"]}]}]}}"#,
+        "{}",
+        "{",
+    ] {
+        let home = started();
+        std::fs::write(home.dir.path().join("claude/settings.json"), settings).unwrap();
+        looks_at_nothing(&home, mcp(&home, "200"));
+        // Nor does the last look, taken as stdin ends.
+        let mut helper = Helper::start(&home, "600000");
+        helper.ping();
+        drop(helper.input.take());
+        assert!(helper.child.wait().unwrap().success());
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!((records(&home), home.calls().len()), (0, 0), "{settings}");
+    }
+}
+
+#[test]
+fn an_idle_chat_is_summarised_without_anything_new() {
+    let home = started();
+    home.config(json!({"as_it_goes": false}));
+    home.say("s1", "-20 minutes", &chat_lines());
+    home.hook("Stop", "s1");
+    home.config(json!({}));
+    home.leave_alone("s1");
+    assert_eq!(home.calls().len(), 0);
+    let _helper = Helper::start(&home, "200");
+    home.wait_for_summary(1);
+}
+
+#[test]
+fn a_helper_waits_while_another_has_the_turn() {
+    let home = started();
+    let key = format!("checked:{}", folder_key(&home.projects()));
+    let other = home.database();
+    let take = || {
+        other
+            .execute(
+                "INSERT OR REPLACE INTO meta(key, value)
+                 VALUES (?1, CAST(unixepoch('subsec') * 1000 AS INTEGER))",
+                [&key],
+            )
+            .unwrap();
+    };
+    take();
+    let _helper = Helper::start(&home, "1000");
+    home.say("s1", "-1 minute", &big_lines());
+    for _ in 0..125 {
+        take();
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(records(&home), 0);
+    // Left to itself, it takes its turn.
+    home.wait_for_summary(1);
 }

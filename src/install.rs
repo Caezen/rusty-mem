@@ -187,11 +187,19 @@ fn report(places: &Places, command: &str) {
             println!("Nothing is captured or summarised while config.json cannot be understood.");
         }
         NO_MODEL => println!("Summaries are off, so no chat is sent to a model."),
-        model => println!(
-            "What is said in a chat, with secrets removed, is sent to the {model} model through \
-             `claude` to be summarised: when the chat ends or compacts, and in parts while a \
-             long one goes on. `install --model none` stops that."
-        ),
+        model => {
+            println!(
+                "What is said in a chat, with secrets removed, is sent to the {model} model \
+                 through `claude` to be summarised when the chat ends or compacts."
+            );
+            if !config.as_it_goes_off {
+                println!(
+                    "Any chat open for over about 15 minutes with work in it is also sent, in \
+                     parts, while it is open. \"as_it_goes\": false in config.json stops that."
+                );
+            }
+            println!("`install --model none` stops all of it.");
+        }
     }
     if let Some(warning) = billing() {
         println!("{warning}");
@@ -262,9 +270,9 @@ pub fn uninstall(delete_data: bool) -> Result<bool, String> {
         let file = places.claude.join("settings.json");
         changes.push(format!("Remove the hooks from {}", file.display()));
     }
-    // Helpers of chats still open run on: they are told to capture no more.
-    if !delete_data
-        && places.data.join("rusty-mem.db").is_file()
+    // What chats still open have running is told to capture and send no more, before any
+    // data goes.
+    if places.data.join("rusty-mem.db").is_file()
         && let Err(e) = Store::open(&places.data)
             .and_then(|mut store| summary::turned_off(&mut store, &places.projects))
     {

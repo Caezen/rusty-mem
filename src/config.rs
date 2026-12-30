@@ -78,7 +78,17 @@ fn load_from(data_dir: &Path, claude_dir: Option<&Path>, home: Option<&Path>) ->
         let text = |name: &str| value[name].as_str().filter(|text| !text.is_empty());
         config.model = text("model").map(str::to_string);
         config.machine_name = text("machine_name").map(str::to_string);
-        config.as_it_goes_off = value["as_it_goes"].as_bool() == Some(false);
+        config.as_it_goes_off = match &value["as_it_goes"] {
+            Value::Null => false,
+            Value::Bool(on) => !on,
+            // Perhaps meant as off, such as `"false"`; less is sent that way.
+            _ => {
+                let file = file.display();
+                let why = format!("{file}: as_it_goes is not true or false; taken as false");
+                config.problems.push(why);
+                true
+            }
+        };
         if let Some(path) = text("claude_path") {
             config.claude_path = config.folder(&file, path, home);
         }

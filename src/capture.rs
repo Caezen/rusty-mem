@@ -1,6 +1,6 @@
 //! Copies new transcript lines into the database, remembering how far each file has been read.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
@@ -72,17 +72,32 @@ fn baselined(tx: &Transaction, key: &str) -> rusqlite::Result<bool> {
         .map(|found| found.is_some())
 }
 
-/// Every `*.jsonl` under `dir`; folders that cannot be read are passed over.
-fn transcripts(dir: &Path, depth: usize) -> Vec<PathBuf> {
-    let mut found = Vec::new();
+/// The `*.jsonl` files and the folders directly in `dir`; nothing if it cannot be read.
+fn listing(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut files, mut folders) = (Vec::new(), Vec::new());
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            if depth > 0 {
-                found.extend(transcripts(&path, depth - 1));
-            }
+        // The listing says what most entries are; only a link has to be asked about.
+        let folder = match entry.file_type() {
+            Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+            _ => path.is_dir(),
+        };
+        if folder {
+            folders.push(path);
         } else if path.extension().is_some_and(|e| e == "jsonl") {
-            found.push(path);
+            files.push(path);
+        }
+    }
+    files.sort();
+    (files, folders)
+}
+
+/// Every `*.jsonl` under `dir`; folders that cannot be read are passed over.
+fn transcripts(dir: &Path, depth: usize) -> Vec<PathBuf> {
+    let (mut found, folders) = listing(dir);
+    if depth > 0 {
+        for folder in folders {
+            found.extend(transcripts(&folder, depth - 1));
         }
     }
     found.sort();
@@ -135,7 +150,10 @@ fn chats(projects_dir: &Path) -> impl Iterator<Item = (PathBuf, PathBuf, Vec<Pat
     let folders = fs::read_dir(projects_dir).into_iter().flatten().flatten();
     folders.flat_map(|folder| {
         let folder = folder.path();
-        transcripts(&folder, 0)
+        let (found, within) = listing(&folder);
+        // Only chats with a folder of their own can have subagents' files.
+        let within: HashSet<PathBuf> = within.into_iter().collect();
+        found
             .into_iter()
             // Older versions of Claude Code put subagents' files beside the chats'.
             .filter(|transcript| {
@@ -144,8 +162,10 @@ fn chats(projects_dir: &Path) -> impl Iterator<Item = (PathBuf, PathBuf, Vec<Pat
             })
             .map(move |transcript| {
                 let mut files = vec![transcript.clone()];
-                let subagents = transcript.with_extension("").join("subagents");
-                files.extend(transcripts(&subagents, DEPTH));
+                let own = transcript.with_extension("");
+                if within.contains(&own) {
+                    files.extend(transcripts(&own.join("subagents"), DEPTH));
+                }
                 (folder.clone(), transcript, files)
             })
     })

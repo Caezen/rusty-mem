@@ -10,9 +10,13 @@ use crate::config;
 /// A temporary note this old is not being written any more.
 const STALE: Duration = Duration::from_secs(60 * 60);
 
-pub(super) fn leftovers(data_dir: &Path, projects_dir: &Path) {
+/// The memory folders are looked through only if `memory` is true.
+pub(super) fn leftovers(data_dir: &Path, projects_dir: &Path, memory: bool) {
     // Holds part of a chat; nothing else uses it while the lock is held.
     let _ = fs::remove_dir_all(data_dir.join("claude-run"));
+    if !memory {
+        return;
+    }
     let custom = projects_dir
         .parent()
         .and_then(|claude| config::claude_only(claude).auto_memory);

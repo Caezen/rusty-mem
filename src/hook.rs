@@ -39,6 +39,10 @@ pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, 
         return Err("transcript_path is not a transcript".into());
     };
     let mut store = Store::open(data_dir)?;
+    // A chat still open may run the hooks it started with.
+    if summary::uninstalled(store.conn(), projects)? {
+        return Ok(None);
+    }
     baseline(&mut store, projects)?;
     let config = config::load_for(data_dir, Some(projects));
     capture_session(&mut store, session_id, transcript, cwd, &config.exclude)?;
