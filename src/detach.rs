@@ -86,5 +86,31 @@ fn keep_std_handles_to_ourselves() {
 fn launch(command: &mut Command) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
 
-    command.process_group(0).spawn().map(drop)
+    let mut child = command.process_group(0).spawn()?;
+    // Waited for, so that a caller that runs on is not left with a dead entry.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn a_child_that_has_ended_is_not_left_behind() {
+        spawn(Path::new("true"), &[] as &[&str]).unwrap();
+        thread::sleep(Duration::from_secs(1));
+        let listed = Command::new("ps")
+            .args(["-A", "-o", "ppid=,stat="])
+            .output()
+            .unwrap();
+        let me = std::process::id().to_string();
+        let dead = String::from_utf8_lossy(&listed.stdout).lines().any(|line| {
+            let mut fields = line.split_whitespace();
+            fields.next() == Some(&me) && fields.next().is_some_and(|s| s.starts_with('Z'))
+        });
+        assert!(!dead);
+    }
 }
