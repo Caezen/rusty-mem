@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use rusty_mem::note_writer::append_chat;
+use rusty_mem::note_writer::{NewNote, NoteKind, append_chat, write_note};
 use serde_json::{Value, json};
 
 mod common;
@@ -379,5 +379,164 @@ fn deleting_a_record_drops_the_findings_of_a_reply_still_to_be_written() {
             0,
             "{table}"
         );
+    }
+}
+
+#[test]
+fn deleting_a_summary_deletes_its_findings_and_says_how_many() {
+    let home = summarised(&rich_reply());
+    let summary = id(&home, "summary", "Added a CSV export");
+    let shown = run(&home, &["delete", &summary, "--dry-run"]);
+    assert!(shown.contains("and 2 findings made with it"), "{shown}");
+    assert_eq!(home.number("SELECT count(*) FROM findings"), 2);
+    let said = run(&home, &["delete", &summary, "--yes"]);
+    assert!(said.contains("summary, finding or note"), "{said}");
+    for table in ["summaries", "findings", "finding_files"] {
+        assert_eq!(
+            home.number(&format!("SELECT count(*) FROM {table}")),
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(
+        home.number("SELECT count(*) FROM docs WHERE src = 'finding'"),
+        0
+    );
+}
+
+#[test]
+fn a_finding_is_not_stored_twice_for_a_chat() {
+    let mut reply = rich_reply();
+    let finding = |title: &str| json!({"kind": "change", "title": title, "text": "t"});
+    reply["findings"] = json!([
+        finding("Rows are streamed"),
+        finding("  rows are STREAMED. "),
+        finding("Totals are cached"),
+    ]);
+    let home = summarised(&reply);
+    assert_eq!(home.number("SELECT count(*) FROM findings"), 2);
+    // Nor by a later part.
+    home.chat("s1", &[edit(FILE), prompt("Once more")]);
+    reply["findings"] = json!([finding("Totals are cached!"), finding("Something new")]);
+    let envs = [("FAKE_CLAUDE_REPLY", &*reply.to_string())];
+    assert_eq!(home.summarise(&envs), 1);
+    assert_eq!(home.number("SELECT count(*) FROM findings"), 3);
+    // Another chat has its own.
+    home.chat("s2", &chat_lines());
+    assert_eq!(home.summarise(&envs), 1);
+    assert_eq!(home.number("SELECT count(*) FROM findings"), 5);
+}
+
+#[test]
+fn a_deleted_finding_is_known_however_its_title_is_written() {
+    let home = summarised(&rich_reply());
+    let bug = id(&home, "bugfix", "Totals row was doubled");
+    run(&home, &["delete", &bug, "--yes"]);
+    home.chat("s1", &[edit(FILE), prompt("Once more")]);
+    let mut reply = rich_reply();
+    reply["findings"][0]["title"] = json!(" totals row was doubled.");
+    let envs = [("FAKE_CLAUDE_REPLY", &*reply.to_string())];
+    assert_eq!(home.summarise(&envs), 1);
+    assert_eq!(
+        home.number("SELECT count(*) FROM findings WHERE kind = 'bugfix'"),
+        0
+    );
+}
+
+#[test]
+fn another_projects_or_profiles_findings_are_not_shown_at_the_start() {
+    let home = summarised(&rich_reply());
+    let text = context(&home);
+    assert!(text.contains("Totals row was doubled"), "{text}");
+    // Of another project, then of the same one in another Claude Code profile.
+    for change in [
+        "UPDATE findings SET project_id = project_id + 1",
+        "UPDATE findings SET project_id = project_id - 1;
+         UPDATE sessions SET projects = 'another profile' WHERE session_id = 's1'",
+    ] {
+        home.database().execute_batch(change).unwrap();
+        let text = context(&home);
+        assert!(
+            !text.contains("Totals row") && !text.contains("findings"),
+            "{change}: {text}"
+        );
+    }
+}
+
+/// Five chats whose lines are long: `done` of them done and `next` of them next.
+fn long_chats(home: &Home, done: usize, next: usize) {
+    for n in 0..5 {
+        let long = |label: String| format!("{label} {}", "word ".repeat(55));
+        let mut lines = vec![long("Asked: ask".to_string())];
+        lines.extend((0..done).map(|i| long(format!("done{n}-{i}"))));
+        lines.push(long("Learned: it".to_string()));
+        lines.extend((0..next).map(|i| long(format!("Next: next{n}-{i}"))));
+        let at = format!("2026-03-0{}T05:06:00Z", n + 1);
+        let title = format!("Chat {n}");
+        append_chat(
+            &home.memory(),
+            "demo",
+            "testpc",
+            &at,
+            &title,
+            &lines,
+            &title,
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn what_is_next_survives_when_room_is_short() {
+    let home = summarised(&rich_reply());
+    fs::remove_file(home.memory().join(&home.notes()[0].0)).unwrap();
+    long_chats(&home, 6, 1);
+    let text = context(&home);
+    assert!(text.chars().count() <= 6000, "{}", text.chars().count());
+    assert!(!text.contains("Learned: "), "{text}");
+    for n in 0..5 {
+        assert!(text.contains(&format!("Next: next{n}-0 ")), "{n}: {text}");
+    }
+    // Done lines went from the oldest chat first.
+    assert!(
+        text.contains("done4-0 ") && !text.contains("done0-5 "),
+        "{text}"
+    );
+    assert!(text.contains("bugfix: Totals row was doubled"), "{text}");
+}
+
+#[test]
+fn findings_give_way_to_what_the_newest_chat_asked_and_has_next() {
+    let findings: Vec<Value> = (1..=5)
+        .map(|n| {
+            json!({"kind": "change", "title": format!("Finding {n} {}", "x".repeat(60)),
+                "text": "t"})
+        })
+        .collect();
+    let mut reply = rich_reply();
+    reply["findings"] = json!(findings);
+    let home = summarised(&reply);
+    fs::remove_file(home.memory().join(&home.notes()[0].0)).unwrap();
+    // Notes and to-dos that leave little room.
+    for n in 0..30 {
+        let note = NewNote {
+            kind: NoteKind::Decision,
+            title: format!("rule {n}"),
+            description: "d".repeat(200),
+            body: "Body.".to_string(),
+            why: String::new(),
+            how_to_apply: String::new(),
+            supersedes: None,
+        };
+        let id = format!("a{n:03}");
+        write_note(&home.memory(), "demo", &note, "2020-01-01T00:00:00Z", &id).unwrap();
+    }
+    let todo = format!("- [ ] {}\n", "t".repeat(280)).repeat(5);
+    fs::write(home.memory().join("todo.md"), todo).unwrap();
+    long_chats(&home, 1, 3);
+    let text = context(&home);
+    assert!(text.chars().count() <= 6000, "{}", text.chars().count());
+    for part in ["Asked: ask", "next4-0 ", "next4-1 ", "next4-2 "] {
+        assert!(text.contains(part), "{part}: {text}");
     }
 }

@@ -16,6 +16,8 @@ const LIMIT: usize = 100 * 1024;
 const HEAD: usize = 20 * 1024;
 /// The most that what earlier parts of the chat said takes; the newest parts are kept.
 const EARLIER: usize = 8 * 1024;
+/// The most of that for the titles of what they found.
+const FOUND: usize = EARLIER / 2;
 /// The most the list of existing notes takes.
 const NOTES: usize = 20 * 1024;
 const MAX_NOTES: usize = 100;
@@ -82,41 +84,73 @@ pub(super) fn build(
     Ok((input, shown))
 }
 
-/// The titles, lines and findings of the parts already summarised, oldest first, under a
-/// heading.
+/// What the parts already summarised said, oldest first, then the titles of what they found.
+/// Within `EARLIER` bytes, the newest part is always there, its lines cut short if need be,
+/// and so are the newest titles.
 fn earlier(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<String> {
+    let found = found(conn, session, from)?;
+    let room = EARLIER - found.len();
     let mut statement = conn.prepare(
-        "SELECT title, body, id FROM summaries WHERE session_id = ?1 AND to_record <= ?2
+        "SELECT title, body FROM summaries WHERE session_id = ?1 AND to_record <= ?2
          ORDER BY id DESC",
     )?;
-    let mut found = conn.prepare("SELECT title FROM findings WHERE summary_id = ?1 ORDER BY id")?;
     let mut rows = statement.query([session, from])?;
     let mut parts: Vec<String> = Vec::new();
     let mut used = 0;
     while let Some(row) = rows.next()? {
         let (title, body): (String, String) = (row.get(0)?, row.get(1)?);
-        let mut part = format!("- {title}\n");
-        for line in body.lines() {
-            part += &format!("  - {line}\n");
+        let (title, body) = (scrub(&title), scrub(&body));
+        let mut part = listed(&title, &body, usize::MAX);
+        if used + part.len() > room {
+            if !parts.is_empty() {
+                break;
+            }
+            let lines = body.lines().count().max(1);
+            let each = room.saturating_sub(title.len() + 3) / lines;
+            part = listed(&title, &body, each.saturating_sub(5));
         }
-        for title in found.query_map([row.get::<_, i64>(2)?], |r| r.get::<_, String>(0))? {
-            part += &format!("  - Found: {}\n", title?);
-        }
-        let part = scrub(&part);
         used += part.len();
-        if used > EARLIER {
-            break;
-        }
         parts.push(part);
     }
     if parts.is_empty() {
-        return Ok(String::new());
+        return Ok(found);
     }
     parts.reverse();
     Ok(format!(
-        "Earlier in this chat (already recorded):\n{}\n",
+        "Earlier in this chat (already recorded):\n{}\n{found}",
         parts.concat()
     ))
+}
+
+/// A part's title and lines, each line cut to `most` bytes.
+fn listed(title: &str, body: &str, most: usize) -> String {
+    let mut part = format!("- {title}\n");
+    for line in body.lines() {
+        part += &format!("  - {}\n", &line[..line.floor_char_boundary(most)]);
+    }
+    part
+}
+
+/// The titles of what was found earlier in the chat, newest part first, as far as `FOUND`
+/// bytes go.
+fn found(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<String> {
+    let mut statement = conn.prepare(
+        "SELECT f.title FROM findings f JOIN summaries m ON m.id = f.summary_id
+         WHERE f.session_id = ?1 AND m.to_record <= ?2 ORDER BY m.id DESC, f.id",
+    )?;
+    let mut rows = statement.query([session, from])?;
+    let mut list = String::new();
+    while let Some(row) = rows.next()? {
+        let line = format!("- {}\n", scrub(&row.get::<_, String>(0)?));
+        if list.len() + line.len() > FOUND {
+            break;
+        }
+        list += &line;
+    }
+    if list.is_empty() {
+        return Ok(list);
+    }
+    Ok(format!("Already found in this chat:\n{list}\n"))
 }
 
 fn read(conn: &Connection, session: i64, (from, to): (i64, i64)) -> rusqlite::Result<Chat> {
@@ -199,3 +233,6 @@ pub(super) fn existing_notes(dir: &Path, project: Option<&str>) -> Vec<(String, 
         .map(|note| (note.1, note.2.replace('\n', " ")))
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

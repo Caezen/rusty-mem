@@ -20,8 +20,11 @@ const NOTES: usize = LIMIT / 2;
 const CHATS: usize = 5;
 const TODOS: usize = 5;
 const FINDINGS: usize = 5;
-/// How a summary's line starts that is left out first when room is short.
+/// How a summary's lines start that are not things done. What was learned is left out first
+/// when room is short, then things done.
+const ASKED: &str = "Asked: ";
 const LEARNED: &str = "Learned: ";
+const NEXT: &str = "Next: ";
 /// Longer to-do items are shortened.
 const TODO: usize = 300;
 /// Larger files are not read.
@@ -33,6 +36,7 @@ const SEARCH: &str = "\nUse Rusty-Mem's `search` tool to look up anything else f
     chats and notes.\n";
 
 /// The summary of one chat, or of part of one.
+#[derive(Clone)]
 struct Part {
     /// Date, time and title.
     heading: String,
@@ -86,14 +90,10 @@ pub fn build(
     }
     end += SEARCH;
     let room = LIMIT - length(&text) - length(&end);
-    // Their few lines are kept for them; the chats take what is left.
-    let findings = finding_section(&findings, room);
-    let room = room - length(&findings);
-    let (mut recent, all) = chat_section(&chats, room, true);
-    if !all {
-        recent = chat_section(&chats, room, false).0;
-    }
-    text += &recent;
+    // The findings' few lines are kept for them, unless the newest chat needs the room to
+    // say what it was asked and what is next.
+    let findings = finding_section(&findings, room.saturating_sub(needed(&chats)));
+    text += &recent_chats(chats, room - length(&findings));
     text += &findings;
     text += &end;
     Ok(text)
@@ -197,15 +197,58 @@ fn finding_section(lines: &[String], room: usize) -> String {
     section
 }
 
-/// The chats, newest first, and whether all of them fitted. The newest part of each is put
-/// in first, cut at the end of the last line that fits in `room`; earlier parts are added to
-/// what room is then left.
-fn chat_section(chats: &[Chat], room: usize, learned: bool) -> (String, bool) {
+/// The room the newest chat takes with only what it was asked and what is next.
+fn needed(chats: &[Chat]) -> usize {
+    let Some(mut part) = chats.first().and_then(|chat| chat.first()).cloned() else {
+        return 0;
+    };
+    part.lines
+        .retain(|line| line.starts_with(ASKED) || line.starts_with(NEXT));
+    length(&chat_section(&[vec![part]], usize::MAX).text)
+}
+
+/// The section on the last chats. When they do not all fit, what was learned goes, and then
+/// things done, the oldest chat's last first, so that what is next is still said.
+fn recent_chats(mut chats: Vec<Chat>, room: usize) -> String {
+    let section = chat_section(&chats, room);
+    if section.all {
+        return section.text;
+    }
+    for part in chats.iter_mut().flatten() {
+        part.lines.retain(|line| !line.starts_with(LEARNED));
+    }
+    let done = |line: &String| !line.starts_with(ASKED) && !line.starts_with(NEXT);
+    loop {
+        let section = chat_section(&chats, room);
+        if section.newest {
+            return section.text;
+        }
+        let spare = chats.iter_mut().rev().find_map(|chat| {
+            let part = chat.first_mut()?;
+            let at = part.lines.iter().rposition(done)?;
+            Some((part, at))
+        });
+        let Some((part, at)) = spare else {
+            return section.text;
+        };
+        part.lines.remove(at);
+    }
+}
+
+struct Section {
+    text: String,
+    /// Whether the newest part of every chat fitted, and whether everything did.
+    newest: bool,
+    all: bool,
+}
+
+/// The chats, newest first. The newest part of each is put in first, cut at the end of the
+/// last line that fits in `room`; earlier parts are added to what room is then left.
+fn chat_section(chats: &[Chat], room: usize) -> Section {
     const HEADING: &str = "\nRecent chats:\n";
     let lines = |part: &Part| -> Vec<String> {
         let lines = part.lines.iter();
-        let kept = lines.filter(|line| learned || !line.starts_with(LEARNED));
-        kept.map(|line| format!("  - {}\n", scrub(line))).collect()
+        lines.map(|line| format!("  - {}\n", scrub(line))).collect()
     };
     let mut used = length(HEADING);
     let mut shown: Vec<String> = Vec::new();
@@ -225,6 +268,7 @@ fn chat_section(chats: &[Chat], room: usize, learned: bool) -> (String, bool) {
         }
         shown.push(entry);
     }
+    let newest = !cut;
     if !cut {
         'parts: for depth in 1.. {
             let mut any = false;
@@ -248,11 +292,14 @@ fn chat_section(chats: &[Chat], room: usize, learned: bool) -> (String, bool) {
             }
         }
     }
-    let entries = shown.concat();
-    if entries.is_empty() {
-        (entries, !cut)
-    } else {
-        (format!("{HEADING}{entries}"), !cut)
+    let mut text = shown.concat();
+    if !text.is_empty() {
+        text.insert_str(0, HEADING);
+    }
+    Section {
+        text,
+        newest,
+        all: !cut,
     }
 }
 
