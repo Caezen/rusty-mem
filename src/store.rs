@@ -127,6 +127,7 @@ PRAGMA user_version = 5;
 ";
 
 pub mod deleted;
+mod tagged;
 
 pub struct Store {
     conn: Connection,
@@ -172,9 +173,12 @@ impl Store {
                 }
                 if found < 5 {
                     tx.execute_batch(FILES_SCHEMA)?;
+                    tagged::hide_stored(tx)?;
                 }
                 Ok(())
             })?;
+            // If it is in use now, a later hook or summary run does it.
+            deleted::empty_log(&store.conn, Duration::ZERO, true)?;
         }
         Ok(store)
     }
