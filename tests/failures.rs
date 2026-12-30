@@ -234,6 +234,10 @@ fn chats_from_while_summaries_were_off_are_not_queued() {
     // Had they been turned back on before that chat, it would be summarised.
     let turned_on = "UPDATE meta SET value = unixepoch() - 172800 WHERE key = 'on_since'";
     assert_eq!(home.database().execute(turned_on, []).unwrap(), 1);
+    // And had what was stored by then not been passed over.
+    home.database()
+        .execute("UPDATE sessions SET summarised_to = NULL", [])
+        .unwrap();
     assert_eq!(home.good(), 1);
 }
 

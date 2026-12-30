@@ -1,8 +1,9 @@
 //! Starts a process that keeps running after the hook, and the chat, have ended.
 
+use std::env;
 use std::ffi::OsStr;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Starts `program` with no input or output and does not wait for it.
@@ -14,6 +15,29 @@ pub fn spawn(program: &Path, args: &[impl AsRef<OsStr>]) -> io::Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     launch(&mut command)
+}
+
+/// Starts a summariser of its own, which outlives whatever started it and the chat.
+pub(crate) fn summariser(projects: &Path) -> io::Result<()> {
+    this_program("summarise", projects)
+}
+
+/// Starts this program again as `command --projects <projects>`.
+pub(crate) fn this_program(command: &str, projects: &Path) -> io::Result<()> {
+    let args = [
+        OsStr::new(command),
+        OsStr::new("--projects"),
+        projects.as_os_str(),
+    ];
+    // Tests name another program; a released one does not read the variable.
+    let other = cfg!(debug_assertions)
+        .then(|| env::var_os("RUSTY_MEM_TEST_SUMMARISER"))
+        .flatten();
+    let program = match other {
+        Some(program) => PathBuf::from(program),
+        None => env::current_exe()?,
+    };
+    spawn(&program, &args)
 }
 
 #[cfg(windows)]
@@ -62,5 +86,31 @@ fn keep_std_handles_to_ourselves() {
 fn launch(command: &mut Command) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
 
-    command.process_group(0).spawn().map(drop)
+    let mut child = command.process_group(0).spawn()?;
+    // Waited for, so that a caller that runs on is not left with a dead entry.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn a_child_that_has_ended_is_not_left_behind() {
+        spawn(Path::new("true"), &[] as &[&str]).unwrap();
+        thread::sleep(Duration::from_secs(1));
+        let listed = Command::new("ps")
+            .args(["-A", "-o", "ppid=,stat="])
+            .output()
+            .unwrap();
+        let me = std::process::id().to_string();
+        let dead = String::from_utf8_lossy(&listed.stdout).lines().any(|line| {
+            let mut fields = line.split_whitespace();
+            fields.next() == Some(me.as_str()) && fields.next().is_some_and(|s| s.starts_with('Z'))
+        });
+        assert!(!dead);
+    }
 }

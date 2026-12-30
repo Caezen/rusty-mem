@@ -8,6 +8,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
+use super::part::worth_ending;
 use crate::config::{Config, NO_MODEL};
 use crate::project::folder_key;
 use crate::scrub::scrub;
@@ -45,7 +46,7 @@ pub fn queue(tx: &Transaction, session: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+pub(super) fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT CAST(value AS TEXT) FROM meta WHERE key = ?1",
         [key],
@@ -86,6 +87,18 @@ pub fn retry(data_dir: &Path, projects_dir: &Path) -> rusqlite::Result<usize> {
     })
 }
 
+/// Rusty-Mem has been uninstalled for this projects folder. Helpers of chats still open
+/// must capture no more.
+pub fn turned_off(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()> {
+    let key = format!("uninstalled:{}", folder_key(projects_dir));
+    store.write(|tx| set_meta(tx, &key, 1))
+}
+
+pub fn uninstalled(conn: &Connection, projects_dir: &Path) -> rusqlite::Result<bool> {
+    let key = format!("uninstalled:{}", folder_key(projects_dir));
+    meta(conn, &key).map(|found| found.is_some())
+}
+
 /// Rusty-Mem has been switched on again for this projects folder: what was waiting is
 /// dropped, unless its reply is saved, and no chat from before now is caught up.
 pub fn turned_on(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()> {
@@ -100,8 +113,32 @@ pub fn turned_on(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()>
             "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, unixepoch())",
             [format!("on_since:{folder}")],
         )?;
+        tx.execute(
+            "DELETE FROM meta WHERE key = ?1",
+            [format!("uninstalled:{folder}")],
+        )?;
+        pass_over(tx, Some(&folder))?;
         Ok(())
     })
+}
+
+/// Counts what is already stored as summarised, in one projects folder or in all, so that
+/// none of it is sent. Left as they are: a chat whose reply is saved and not yet written, and
+/// one still waiting for a summary with nothing stored since it was queued, as after a
+/// failure or a pause. A waiting chat with something newer is passed over whole, since what
+/// was said while off cannot be left out of the middle of what is sent.
+fn pass_over(tx: &Transaction, folder: Option<&str>) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE sessions SET summarised_to = coalesce(
+             (SELECT max(id) FROM records WHERE session_id = sessions.id), summarised_to)
+         WHERE (?1 IS NULL OR projects = ?1)
+             AND id NOT IN (SELECT session_id FROM summaries WHERE NOT written)
+             AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.session_id = sessions.id
+                 AND j.seen_to >=
+                     (SELECT coalesce(max(id), 0) FROM records WHERE session_id = sessions.id))",
+        [folder],
+    )?;
+    Ok(())
 }
 
 /// Whether chats are to be summarised. A `config.json` that cannot be read stops it, since
@@ -137,6 +174,7 @@ pub fn allowed(store: &mut Store, data_dir: &Path, config: &Config) -> rusqlite:
                 "INSERT OR REPLACE INTO meta(key, value) VALUES ('on_since', unixepoch())",
                 [],
             )?;
+            pass_over(tx, None)?;
             Ok(())
         })?;
     }
@@ -270,23 +308,27 @@ pub fn wanted(conn: &Connection, projects_dir: &Path) -> rusqlite::Result<bool> 
     if paused(conn, &folder)? {
         return Ok(false);
     }
+    Ok(!swept_lately(conn, &folder)?)
+}
+
+pub(super) fn swept_lately(conn: &Connection, folder: &str) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM meta
+        "SELECT EXISTS(SELECT 1 FROM meta
              WHERE key = ?1 AND unixepoch() - CAST(value AS INTEGER) < ?2)",
         (format!("swept:{folder}"), SWEEP_EVERY),
         |r| r.get(0),
     )
 }
 
-/// Whether part of a chat is worth a summary: it changed a file, or was asked three things.
-pub(super) fn worth(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT coalesce(sum(kind = 'file_change'), 0) > 0
-             OR coalesce(sum(kind = 'prompt' AND agent_id IS NULL), 0) >= 3
-         FROM records WHERE session_id = ?1 AND id > ?2",
-        (session, from),
-        |r| r.get(0),
-    )
+/// Nothing from before this is caught up. It is set when summaries are turned on again, and
+/// when this profile is installed again.
+pub(super) fn on_since(conn: &Connection, folder: &str) -> rusqlite::Result<i64> {
+    let mut on_since = 0;
+    for key in ["on_since".to_string(), format!("on_since:{folder}")] {
+        let at = meta(conn, &key)?.and_then(|at| at.parse::<i64>().ok());
+        on_since = on_since.max(at.unwrap_or(0));
+    }
+    Ok(on_since)
 }
 
 /// Captures what no hook did and queues every chat that has lately gone quiet with
@@ -307,12 +349,7 @@ pub(super) fn sweep(
     if let Err(e) = capture::sweep(store, projects_dir, IDLE) {
         log::write(data_dir, &scrub(&format!("sweep: {e}")));
     }
-    // Set when summaries are turned on again, and when this profile is installed again.
-    let mut on_since = 0;
-    for key in ["on_since".to_string(), format!("on_since:{folder}")] {
-        let at = meta(store.conn(), &key)?.and_then(|at| at.parse::<i64>().ok());
-        on_since = on_since.max(at.unwrap_or(0));
-    }
+    let on_since = on_since(store.conn(), &folder)?;
     store.write(|tx| {
         let mut statement = tx.prepare(
             "SELECT id, coalesce(summarised_to, 0) FROM sessions s
@@ -328,7 +365,7 @@ pub(super) fn sweep(
             .query_map(values, |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
         for (session, from) in quiet {
-            if worth(tx, session, from)? {
+            if worth_ending(tx, session, from)? {
                 queue(tx, session)?;
             }
         }

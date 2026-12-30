@@ -119,6 +119,8 @@ impl Profile {
 /// Two profiles, each with its folder for the one repo.
 fn two_profiles() -> (Home, Profile, Profile) {
     let home = Home::new();
+    // These are about whole chats, summarised when the test says.
+    home.config(json!({"as_it_goes": false}));
     fs::create_dir_all(home.work().join(".git")).unwrap();
     let work = Profile {
         projects: home.projects(),

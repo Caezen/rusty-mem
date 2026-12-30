@@ -14,6 +14,8 @@ use crate::scrub::scrub;
 const LIMIT: usize = 100 * 1024;
 /// How much of the start of a long chat is kept.
 const HEAD: usize = 20 * 1024;
+/// The most that what earlier parts of the chat said takes; the newest parts are kept.
+const EARLIER: usize = 8 * 1024;
 /// The most the list of existing notes takes.
 const NOTES: usize = 20 * 1024;
 const MAX_NOTES: usize = 100;
@@ -30,7 +32,8 @@ struct Chat {
     subagents: Vec<String>,
 }
 
-/// The records of a chat after `from` and up to `to`, then `notes`.
+/// What earlier parts of the chat said, the records of it after `from` and up to `to`, then
+/// `notes`.
 pub(super) fn build(
     conn: &Connection,
     session: i64,
@@ -38,6 +41,7 @@ pub(super) fn build(
     notes: &[(String, String)],
 ) -> rusqlite::Result<String> {
     let chat = read(conn, session, (from, to))?;
+    let earlier = earlier(conn, session, from)?;
     let mut listed = String::new();
     for (name, description) in notes {
         let line = format!("- {name}: {}\n", scrub(description));
@@ -47,8 +51,8 @@ pub(super) fn build(
         listed += &line;
     }
     let files: usize = chat.files.iter().map(|file| file.len() + 3).sum();
-    let room = LIMIT - HEADINGS - listed.len() - files.min(FILES);
-    let mut input = format!("Conversation:\n{}", middle_out(chat.main, room));
+    let room = LIMIT - HEADINGS - earlier.len() - listed.len() - files.min(FILES);
+    let mut input = format!("{earlier}Conversation:\n{}", middle_out(chat.main, room));
     let end = LIMIT - HEADINGS / 2 - listed.len();
     for (heading, lines) in [
         ("Files changed", chat.files),
@@ -71,6 +75,38 @@ pub(super) fn build(
         input += &format!("\nExisting notes:\n{listed}");
     }
     Ok(input)
+}
+
+/// The titles and lines of the parts already summarised, oldest first, under a heading.
+fn earlier(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<String> {
+    let mut statement = conn.prepare(
+        "SELECT title, body FROM summaries WHERE session_id = ?1 AND to_record <= ?2
+         ORDER BY id DESC",
+    )?;
+    let mut rows = statement.query([session, from])?;
+    let mut parts: Vec<String> = Vec::new();
+    let mut used = 0;
+    while let Some(row) = rows.next()? {
+        let (title, body): (String, String) = (row.get(0)?, row.get(1)?);
+        let mut part = format!("- {title}\n");
+        for line in body.lines() {
+            part += &format!("  - {line}\n");
+        }
+        let part = scrub(&part);
+        used += part.len();
+        if used > EARLIER {
+            break;
+        }
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return Ok(String::new());
+    }
+    parts.reverse();
+    Ok(format!(
+        "Earlier in this chat (already recorded):\n{}\n",
+        parts.concat()
+    ))
 }
 
 fn read(conn: &Connection, session: i64, (from, to): (i64, i64)) -> rusqlite::Result<Chat> {

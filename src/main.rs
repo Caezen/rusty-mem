@@ -7,7 +7,9 @@ use std::slice;
 
 use rusty_mem::search::{self, Query, Sort};
 use rusty_mem::store::Store;
-use rusty_mem::{hook, import, install, log, manage, mcp, notes, paths, scrub, status, summary};
+use rusty_mem::{
+    hook, import, install, log, manage, mcp, notes, paths, scrub, status, summary, watch,
+};
 
 const USAGE: &str = "usage: rusty-mem hook <event>
        rusty-mem search <words> [--also <words>]... [--project <name>] [--kind <kind>]...
@@ -45,6 +47,8 @@ fn main() -> ExitCode {
         Some("delete") => return run_delete(&args[1..]),
         Some("mcp") => return run_mcp(),
         Some("summarise") => return run_summarise(&args[1..]),
+        // Started by the MCP helper as it closes; not for people.
+        Some("check") => return run_check(&args[1..]),
         Some("install") => return run_install(&args[1..]),
         Some("uninstall") => return run_uninstall(&args[1..]),
         Some("status") => return run_status(&args[1..]),
@@ -67,8 +71,18 @@ fn run_mcp() -> ExitCode {
         eprintln!("rusty-mem: no data folder");
         return ExitCode::FAILURE;
     };
+    // Not in the chats Rusty-Mem runs itself.
+    let projects = paths::projects_dir().filter(|_| env::var_os("RUSTY_MEM_CHILD").is_none());
+    if let Some(projects) = &projects {
+        watch::start(dir.clone(), projects.clone());
+    }
     match mcp::serve(&dir, io::stdin().lock(), io::stdout().lock()) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            if let Some(projects) = &projects {
+                watch::last_look(&dir, projects);
+            }
+            ExitCode::SUCCESS
+        }
         Err(e) => {
             eprintln!("rusty-mem: {e}");
             ExitCode::FAILURE
@@ -152,9 +166,25 @@ fn run_import(args: &[String]) -> ExitCode {
     }
 }
 
+/// Captures what has lately changed and starts a summary if one is due.
+fn run_check(args: &[String]) -> ExitCode {
+    let [flag, projects] = args else {
+        return usage();
+    };
+    if flag != "--projects" {
+        return usage();
+    }
+    if let Some(dir) = paths::data_dir() {
+        watch::check(&dir, Path::new(projects));
+    }
+    ExitCode::SUCCESS
+}
+
 /// Summarises the chats that are due. Hooks start this on its own, with no window.
 fn run_summarise(args: &[String]) -> ExitCode {
     let retry = args.first().is_some_and(|arg| arg == "--retry");
+    // By hand, everything is looked through; hooks name the folder, and do so often.
+    let full = args[usize::from(retry)..].is_empty();
     let projects = match &args[usize::from(retry)..] {
         [] => paths::projects_dir(),
         [flag, folder] if flag == "--projects" => Some(folder.into()),
@@ -174,7 +204,7 @@ fn run_summarise(args: &[String]) -> ExitCode {
     };
     match retried
         .map_err(Into::into)
-        .and_then(|()| summary::run(&dir, &projects))
+        .and_then(|()| summary::run(&dir, &projects, full))
     {
         Ok(count) => {
             println!("Summarised {count}.");
