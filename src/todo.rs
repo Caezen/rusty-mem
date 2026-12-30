@@ -13,6 +13,7 @@ use serde_json::Value;
 use crate::config;
 use crate::note_writer::{create, one_line, temporary};
 use crate::paths::{self, create_private_dir, lock};
+use crate::private;
 use crate::project::{identify_in, memory_dir, notes_dir};
 use crate::scrub::scrub;
 
@@ -48,6 +49,15 @@ pub enum Action {
 }
 
 impl Action {
+    /// What of the caller's own words the action writes into the list.
+    fn written(&self) -> Option<&str> {
+        match self {
+            Action::Add(text) | Action::Edit { text, .. } => Some(text),
+            Action::Park { reason, .. } => Some(reason),
+            _ => None,
+        }
+    }
+
     /// `name` with what it needs: the item, the new text and the reason for parking.
     pub fn new(name: &str, item: &str, text: &str, reason: &str) -> Result<Action, String> {
         let need = |value: &str, what: &str| {
@@ -106,6 +116,16 @@ pub fn run(data_dir: &Path, cwd: &Path, action: &Action) -> Result<String, Strin
         };
         return Ok(listing(text.as_deref()));
     }
+    let config = config::load_for(data_dir, Some(&projects));
+    if config.exclude.unknown {
+        return Err(format!(
+            "Not changed: what config.json excludes is not known, so nothing is written. {}",
+            config.problems.join("; ")
+        ));
+    }
+    if config.exclude.folder(cwd) {
+        return Err("Not changed: this project's folder is excluded in config.json.".to_string());
+    }
     let dir = notes_dir(&projects, &project)
         .map_err(|e| format!("not changed: {e}"))?
         .ok_or("Not changed: there is no memory folder for this project.")?;
@@ -113,7 +133,14 @@ pub fn run(data_dir: &Path, cwd: &Path, action: &Action) -> Result<String, Strin
     // One of our own at a time; others are noticed by reading again before writing.
     create_private_dir(data_dir).map_err(failed)?;
     let _lock = lock(&data_dir.join("todo.lock")).map_err(failed)?;
-    change(&dir.join("todo.md"), &project.name, action, &mut || {})
+    let mut said = change(&dir.join("todo.md"), &project.name, action, &mut || {})?;
+    if action
+        .written()
+        .is_some_and(|text| private::hide(text) != text)
+    {
+        said += " Private text was left out.";
+    }
+    Ok(said)
 }
 
 /// The file's text, or `None` if there is no file.
@@ -300,8 +327,13 @@ fn apply(text: &str, action: &Action) -> Result<(String, String), String> {
     let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
     let items = items(&lines);
+    // Hidden before anything is cut, so that no cut can leave the inside behind.
     let clean = |text: &str| {
-        let text = one_line(text, MAX_ITEM);
+        let shown = private::hide(text);
+        if !text.is_empty() && private::nothing_left(&shown) {
+            return Err("Nothing changed: nothing is left once private text is out.".to_string());
+        }
+        let text = one_line(&shown, MAX_ITEM);
         match text.is_empty() {
             true => Err("Nothing changed: there is no text.".to_string()),
             false => Ok(text),
@@ -368,7 +400,8 @@ fn apply(text: &str, action: &Action) -> Result<(String, String), String> {
         } => {
             let fits = |i: &Item| !i.done && i.parked.is_none();
             let (item, same) = choose(&items, wanted, fits, "it is already parked, or done")?;
-            let reason = one_line(reason, MAX_ITEM);
+            // A reason that is all private is left empty.
+            let reason = clean(reason).unwrap_or_default();
             let line = format!("  parked: {reason}");
             insert(&mut lines, item.line + 1, line.trim_end(), end);
             format!("Parked: {}{same}", shown(&item.text))

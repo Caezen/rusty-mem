@@ -315,15 +315,27 @@ fn removable(data_dir: &Path) -> Vec<String> {
     found
 }
 
-/// How many files `remove_all` would remove.
+/// Those of them that stand for themselves: a database's `-wal` and `-shm` go with it.
+fn counted(data_dir: &Path) -> Vec<String> {
+    let all = removable(data_dir);
+    let beside = |name: &String| {
+        let of = name
+            .strip_suffix("-wal")
+            .or_else(|| name.strip_suffix("-shm"));
+        of.is_some_and(|database| all.iter().any(|other| other == database))
+    };
+    all.iter().filter(|name| !beside(name)).cloned().collect()
+}
+
+/// How many backups `remove_all` would remove.
 pub fn count(data_dir: &Path) -> usize {
-    removable(data_dir).len()
+    counted(data_dir).len()
 }
 
 /// Those of them that `backup --list` does not show.
 pub fn unlisted(data_dir: &Path) -> Vec<String> {
     let listed = list(data_dir);
-    let mut found = removable(data_dir);
+    let mut found = counted(data_dir);
     found.retain(|name| listed.iter().all(|backup| backup.name != *name));
     found
 }

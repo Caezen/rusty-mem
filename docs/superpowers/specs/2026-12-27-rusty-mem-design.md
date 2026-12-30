@@ -228,6 +228,7 @@ A restore brings back what was stored, and nothing is read from a transcript or 
 - An excluded chat's lines are counted as read and their transcript IDs noted as deleted, so that removing the exclusion, or resuming the chat, does not bring them back **(call)**.
 - If `config.json` or one of those lists cannot be understood, nothing is captured, summarised or shown at chat start until it can **(call)**. Transcripts are left unread meanwhile, `remember` and `import` refuse, and the capture sweep runs afterwards even with summaries off.
 - `delete --excluded` removes what was stored from folders excluded since.
+- `todo` follows `remember`: private text is left out of what it writes, and it changes nothing in an excluded folder or while what is excluded is not known. File history tells nothing to such a chat, and nothing about chats from folders excluded since. No backup is pruned while the settings cannot be understood.
 
 ### Secret scrubbing
 

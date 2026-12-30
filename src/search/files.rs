@@ -115,15 +115,22 @@ pub fn file_summaries(
     path: &str,
     session: &str,
     limit: usize,
+    mut keep: impl FnMut(&str) -> bool,
 ) -> rusqlite::Result<Vec<Hit>> {
     let Some(path) = wanted_file(path) else {
         return Ok(Vec::new());
     };
-    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-    let ids = conn
-        .prepare_cached(SUMMARIES)?
-        .query_map((path, session, limit), |r| r.get(0))?
-        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    // Looked at one by one, so that those passed over leave room for older ones.
+    let mut statement = conn.prepare_cached(SUMMARIES)?;
+    let mut rows = statement.query((path, session))?;
+    let mut ids: Vec<i64> = Vec::new();
+    while ids.len() < limit
+        && let Some(row) = rows.next()?
+    {
+        if keep(&row.get::<_, String>(1)?) {
+            ids.push(row.get(0)?);
+        }
+    }
     let mut hits = Vec::new();
     for id in ids {
         hits.extend(load(conn, id, &[])?.map(|found| found.hit));
@@ -133,7 +140,7 @@ pub fn file_summaries(
 
 /// Looks back over the newest 300 changes.
 const SUMMARIES: &str = concat!(
-    "SELECT d.id FROM (SELECT DISTINCT m.id FROM
+    "SELECT d.id, s.cwd FROM (SELECT DISTINCT m.id, m.session_id FROM
          (SELECT r.session_id, r.id FROM records r
           WHERE r.path IS NOT NULL AND r.kind = 'file_change' AND ",
     path!(),
@@ -142,5 +149,6 @@ const SUMMARIES: &str = concat!(
          CROSS JOIN summaries m ON m.session_id = r.session_id
              AND m.to_record >= r.id AND m.from_record < r.id) found
      CROSS JOIN docs d ON d.src = 'summary' AND d.src_id = found.id
-     ORDER BY d.at DESC, d.id DESC LIMIT ?3"
+     CROSS JOIN sessions s ON s.id = found.session_id
+     ORDER BY d.at DESC, d.id DESC"
 );

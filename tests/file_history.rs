@@ -276,27 +276,49 @@ fn quick_with_a_hundred_thousand_records() {
         ("history, seen already", busy, false),
         ("no history", file(&home, "none.rs"), false),
     ];
-    for (name, path, fresh) in cases {
-        let mut took = Vec::new();
-        for n in 0..30 {
-            let session = match fresh {
-                true => format!("new-{n}"),
-                false => "new-0".to_string(),
-            };
-            let text = input(&home, &session, json!({"file_path": path})).to_string();
-            let start = Instant::now();
-            let output = send(&home, &text, &[]);
-            took.push(start.elapsed());
-            assert_eq!(!output.stdout.is_empty(), fresh, "{name}: {output:?}");
+    // Then with three chats in four spread over thirty folders that are excluded.
+    for excluded in [0, 30] {
+        if excluded > 0 {
+            exclude_most(&home, excluded);
         }
-        took.sort();
-        println!(
-            "{name}: median {:?}, worst {:?} of {}",
-            took[took.len() / 2],
-            took[took.len() - 1],
-            took.len()
-        );
+        for (name, path, fresh) in cases.clone() {
+            let mut took = Vec::new();
+            for n in 0..30 {
+                let session = match fresh {
+                    true => format!("new-{excluded}-{n}"),
+                    false => format!("new-{excluded}-0"),
+                };
+                let text = input(&home, &session, json!({"file_path": path})).to_string();
+                let start = Instant::now();
+                let output = send(&home, &text, &[]);
+                took.push(start.elapsed());
+                assert_eq!(!output.stdout.is_empty(), fresh, "{name}: {output:?}");
+            }
+            took.sort();
+            println!(
+                "{excluded} excluded, {name}: median {:?}, worst {:?} of {}",
+                took[took.len() / 2],
+                took[took.len() - 1],
+                took.len()
+            );
+        }
     }
+}
+
+fn exclude_most(home: &Home, count: i64) {
+    let folders: Vec<PathBuf> = (0..count)
+        .map(|n| home.dir.path().join(format!("shut-{n}")))
+        .collect();
+    let db = home.database();
+    for (n, folder) in (0..).zip(&folders) {
+        fs::create_dir_all(folder).unwrap();
+        db.execute(
+            "UPDATE sessions SET cwd = ?1 WHERE session_id LIKE 'bulk-%' AND id % 40 = ?2",
+            (folder.to_str().unwrap(), n),
+        )
+        .unwrap();
+    }
+    home.config(json!({ "exclude_projects": folders }));
 }
 
 /// 100,000 records over 1,000 chats, each with a summary; one file is changed 2,000 times.

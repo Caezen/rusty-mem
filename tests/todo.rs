@@ -419,3 +419,16 @@ fn nothing_after_a_block_left_open_at_the_margin_is_touched() {
     todo(&mut server, json!({"action": "drop", "item": "one"}));
     assert_eq!(read(&file), after);
 }
+
+#[test]
+fn a_stray_unindented_line_in_a_closed_block_hides_nothing_after_it() {
+    for stray in ["a stray line", "# a comment in the code"] {
+        let list = format!("- [ ] one\n  ```\n{stray}\n  more\n  ```\n- [ ] two\n- [ ] three\n");
+        let (mut server, file) = project(Some(&list));
+        let listed = todo(&mut server, json!({"action": "list"}));
+        assert!(listed.contains("Open (3):"), "{stray}: {listed}");
+        // The block still ends at that line, so dropping the item takes nothing from it.
+        todo(&mut server, json!({"action": "drop", "item": "one"}));
+        assert_eq!(read(&file), list.replace("- [ ] one\n  ```\n", ""));
+    }
+}

@@ -44,6 +44,8 @@ pub(crate) fn fences<'a>(lines: impl Iterator<Item = &'a str>) -> Fences {
     let mut open: Option<Open> = None;
     // The last line that was not indented was a list item, or under one.
     let mut list = false;
+    // The fence of a block its item ended: a later line that would have closed it opens none.
+    let mut stray: Option<(char, usize)> = None;
     let fence = |line: &str| {
         let line = bare(line).trim();
         let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
@@ -68,10 +70,26 @@ pub(crate) fn fences<'a>(lines: impl Iterator<Item = &'a str>) -> Fences {
                     return Some(o.from);
                 }
                 // The item has ended, and its block with it.
+                stray = Some((o.mark, o.length));
                 open = None;
             }
             if !indented && !blank {
                 list = is_list(bare(line));
+            }
+            if DONE
+                .iter()
+                .chain([&OPEN])
+                .any(|item| bare(line).starts_with(item))
+            {
+                stray = None;
+            }
+            if indented
+                && let Some((mark, length, rest)) = &found
+                && rest.is_empty()
+                && stray.is_some_and(|(of, least)| of == *mark && *length >= least)
+            {
+                stray = None;
+                return None;
             }
             match found {
                 // Text in backticks, such as ```a```, opens nothing.

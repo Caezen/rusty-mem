@@ -3,6 +3,7 @@
 //! migrates, never waits long, and says nothing when anything is in the way. It never
 //! answers the permission question.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -10,7 +11,9 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{Value, json};
 
+use crate::capture::chat_folder;
 use crate::config;
+use crate::exclude::Exclusions;
 use crate::project::norm;
 use crate::scrub::is_secret_path;
 use crate::search::{Hit, file_summaries};
@@ -47,16 +50,27 @@ pub fn run(input: &str, data_dir: &Path) -> Option<String> {
         return None;
     }
     let settings = config::load_for(data_dir, None);
-    if settings.exclude.unknown || settings.file_history_off {
+    let exclude = &settings.exclude;
+    let cwd = input["cwd"].as_str();
+    if exclude.unknown
+        || settings.file_history_off
+        || cwd.is_some_and(|cwd| exclude.folder(Path::new(cwd)))
+    {
         return None;
     }
+    let transcript = input["transcript_path"].as_str().unwrap_or_default();
     // Not created if it is not there.
     let conn = Connection::open_with_flags(
         data_dir.join("rusty-mem.db"),
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .ok()?;
-    let text = text(&conn, session, path, input["cwd"].as_str()).ok()??;
+    let chat = Chat {
+        session,
+        transcript: Path::new(transcript),
+        cwd,
+    };
+    let text = text(&conn, &chat, path, exclude).ok()??;
     Some(
         json!({"hookSpecificOutput":
             {"hookEventName": "PreToolUse", "additionalContext": text}})
@@ -64,14 +78,22 @@ pub fn run(input: &str, data_dir: &Path) -> Option<String> {
     )
 }
 
+/// The chat reading the file.
+struct Chat<'a> {
+    session: &'a str,
+    transcript: &'a Path,
+    cwd: Option<&'a str>,
+}
+
 /// The lines about a file, marking it as told to this chat; `None` if there are none or it
 /// has been told.
 fn text(
     conn: &Connection,
-    session: &str,
+    chat: &Chat,
     path: &str,
-    cwd: Option<&str>,
+    exclude: &Exclusions,
 ) -> rusqlite::Result<Option<String>> {
+    let (session, cwd) = (chat.session, chat.cwd);
     conn.busy_timeout(BUSY)?;
     // Nothing here is worth waiting for the disk: the one row written only saves saying a
     // thing twice, and folding the log into the database is left to the hooks that capture.
@@ -100,7 +122,18 @@ fn text(
     if told.is_some() {
         return Ok(None);
     }
-    let found = file_summaries(conn, path, session, LINES)?;
+    // Nor anything to a chat that started in an excluded folder, wherever it is now.
+    let now = Path::new(cwd.unwrap_or_default());
+    if exclude.folder(&chat_folder(conn, session, chat.transcript, now)?) {
+        return Ok(None);
+    }
+    // Chats whose folders have been excluded since are passed over.
+    let mut left_out: HashMap<String, bool> = HashMap::new();
+    let found = file_summaries(conn, path, session, LINES, |folder| {
+        !*left_out
+            .entry(folder.to_string())
+            .or_insert_with(|| exclude.folder(Path::new(folder)))
+    })?;
     if found.is_empty() {
         return Ok(None);
     }

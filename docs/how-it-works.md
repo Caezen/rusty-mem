@@ -64,12 +64,15 @@ always left out.
 **Exclusions cannot take back** what was stored before them: it stays searchable until
 `rusty-mem delete --excluded`. They do not apply to items imported from claude-mem, which do not
 say which folder they came from, nor to memory notes already there. Claude's `remember` tool
-refuses to write one for an excluded project; searching still works there.
+refuses to write one for an excluded project, and `todo` refuses to change its list; searching
+and reading the list still work there. File history tells nothing to a chat in an excluded
+folder, and nothing about chats from folders that are now excluded.
 
 **If `config.json` cannot be understood**, or one of these three is not a list of texts, has a
 folder that is not absolute, or is misspelt (any other name starting `exclude`), what you meant
 to exclude is not known. Then nothing is captured, summarised or shown at the start of a chat,
-`remember` and `import` refuse, and `status` and the log say why. Once it is put right, what was
+`remember`, `todo` changes and `import` refuse, no file history is told, no backup is removed,
+and `status` and the log say why. Once it is put right, what was
 not excluded is captured from the transcripts, with summaries off too; summaries still only
 catch up on chats of the last 7 days.
 
@@ -151,7 +154,8 @@ It only adds context: it never allows, denies or asks about the read.
 indented `parked:` line under one that is waiting. Lines in ``` and ~~~ code blocks are never
 items, and a `parked:` line further in than the item's other lines belongs to a child. A block
 indented under an item ends with the item, closed or not; one left open at the margin runs to the
-end of the file, and nothing in it is changed. Claude's `todo` tool and the command do the
+end of the file, and nothing in it is changed. A line at the margin ends an indented block even
+if a closing fence follows, so `drop` removes the item only as far as that line. Claude's `todo` tool and the command do the
 same:
 
 ```
@@ -291,7 +295,11 @@ A restore brings back what was stored, and nothing is read or sent again because
   transcripts again or sent to the model again. It is still in the copy made of the database
   as it was.
 - Every chat restored counts as summarised, so a restore never calls the model or writes a
-  note. A chat that was still waiting for its summary when the backup was made will not get
+  note. Notes still waiting to be written are dropped.
+- A restore does not undo exclusions made since the backup: nothing from those folders is sent
+  to the model or told as a file is read, and a chat in one is told nothing at its start. Their
+  chats from the backup do come back into the database, where, like anything stored before an
+  exclusion, they can be searched until `rusty-mem delete --excluded` clears them again. A chat that was still waiting for its summary when the backup was made will not get
   one, though its text can be searched. What is said afterwards is summarised as usual.
 - How far each transcript has been read and what is switched off are taken from the database
   being replaced.
