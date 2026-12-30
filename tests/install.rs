@@ -18,8 +18,8 @@ fn install_into_empty_home() {
     let text = ok(&home, &["install"]);
     assert!(program(&home).is_file(), "{text}");
     let found = ours(&home);
-    assert_eq!(found.len(), 4, "{found:?}");
-    for (event, timeout) in EVENTS.into_iter().zip([10, 30, 30, 10]) {
+    assert_eq!(found.len(), 5, "{found:?}");
+    for (event, timeout) in EVENTS.into_iter().zip([10, 30, 30, 10, 5]) {
         let (_, hook) = found.iter().find(|(at, _)| at == event).unwrap();
         let mut wanted = json!({"type": "command", "command": program(&home),
             "args": ["hook", event], "timeout": timeout});
@@ -28,6 +28,9 @@ fn install_into_empty_home() {
         }
         assert_eq!(*hook, wanted);
     }
+    // Only reads are waited on.
+    let read = &read_json(&settings(&home))["hooks"]["PreToolUse"];
+    assert_eq!(read[0]["matcher"], "Read", "{read}");
     assert_eq!(server(&home)["command"], json!(program(&home)), "{text}");
     assert_eq!(server(&home)["args"], json!(["mcp"]));
     assert!(backups(&home).is_empty());
@@ -72,7 +75,7 @@ fn install_twice_changes_nothing() {
     let first = fs::read(settings(&home)).unwrap();
     let text = ok(&home, &["install"]);
     assert_eq!(fs::read(settings(&home)).unwrap(), first, "{text}");
-    assert_eq!(ours(&home).len(), 4);
+    assert_eq!(ours(&home).len(), 5);
     assert_eq!(backups(&home).len(), 1);
     // The server is registered as wanted, so `claude` is not asked again.
     assert_eq!(mcp_calls(&home), 2);
@@ -84,7 +87,7 @@ fn install_twice_changes_nothing() {
     settings_now["hooks"]["Stop"][1]["matcher"] = json!("kept");
     fs::write(settings(&home), settings_now.to_string()).unwrap();
     ok(&home, &["install"]);
-    assert_eq!(ours(&home).len(), 4);
+    assert_eq!(ours(&home).len(), 5);
     assert_eq!(
         read_json(&settings(&home))["hooks"]["Stop"][1]["matcher"],
         "kept"
@@ -116,7 +119,7 @@ fn invalid_settings_are_left_alone() {
     let home = Home::new();
     fs::write(settings(&home), "").unwrap();
     ok(&home, &["install"]);
-    assert_eq!(ours(&home).len(), 4);
+    assert_eq!(ours(&home).len(), 5);
 
     let home = Home::new();
     fs::write(settings(&home), theirs()).unwrap();
@@ -160,7 +163,7 @@ fn a_linked_settings_file_is_followed() {
     std::os::unix::fs::symlink(&real, settings(&home)).unwrap();
     ok(&home, &["install"]);
     assert!(settings(&home).is_symlink());
-    assert_eq!(ours(&home).len(), 4);
+    assert_eq!(ours(&home).len(), 5);
     ok(&home, &["uninstall"]);
     assert_eq!(fs::read_to_string(&real).unwrap(), theirs());
 }
@@ -218,7 +221,10 @@ fn uninstall_keeps_notes_even_with_delete_data() {
     assert!(!notes.is_empty());
     let kept = home.data().join("something-of-theirs.txt");
     fs::write(&kept, "kept").unwrap();
+    ok(&home, &["backup"]);
+    assert!(home.data().join("backups").is_dir());
     let text = ok(&home, &["uninstall", "--delete-data"]);
+    assert!(!home.data().join("backups").exists(), "{text}");
     assert_eq!(home.notes(), notes, "{text}");
     for file in ["rusty-mem.db", "config.json", "summarise.lock"] {
         assert!(!home.data().join(file).exists(), "{file}: {text}");
@@ -336,7 +342,7 @@ fn missing_claude_is_reported() {
     );
     assert!(said(&output).contains(&wanted), "{output:?}");
     // The hooks are in place all the same.
-    assert_eq!(ours(&home).len(), 4);
+    assert_eq!(ours(&home).len(), 5);
 }
 
 #[test]
@@ -442,4 +448,48 @@ fn retry_clears_a_pause() {
         .output()
         .unwrap();
     assert!(said(&output).contains("Summarised 1."), "{output:?}");
+}
+
+/// What 0.1.0 set up: the four hooks and no fifth.
+fn as_first_installed(home: &Home) {
+    ok(home, &["install"]);
+    let mut old = read_json(&settings(home));
+    old["hooks"].as_object_mut().unwrap().remove("PreToolUse");
+    fs::write(settings(home), old.to_string()).unwrap();
+}
+
+#[test]
+fn installing_again_adds_the_fifth_hook() {
+    let home = Home::new();
+    as_first_installed(&home);
+    let (code, value) = status(&home);
+    assert_eq!(code, 1, "{value}");
+    assert_eq!(value["hooks"]["missing"], json!(["PreToolUse"]));
+    let text = ok(&home, &["install"]);
+    assert!(text.contains("PreToolUse"), "{text}");
+    assert_eq!(ours(&home).len(), 5);
+    assert_eq!(status(&home).0, 0);
+    ok(&home, &["uninstall"]);
+    assert!(ours(&home).is_empty());
+}
+
+#[test]
+fn file_history_turned_off_leaves_the_hook_out() {
+    let home = Home::new();
+    fs::write(settings(&home), theirs()).unwrap();
+    home.config(json!({"file_history": false}));
+    ok(&home, &["install"]);
+    assert_eq!(ours(&home).len(), 4);
+    let (code, value) = status(&home);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["hooks"]["installed"], true);
+    // And takes it out again when turned off later, leaving other people's.
+    home.config(json!({}));
+    ok(&home, &["install"]);
+    assert_eq!(ours(&home).len(), 5);
+    home.config(json!({"file_history": false}));
+    ok(&home, &["install"]);
+    assert_eq!(ours(&home).len(), 4);
+    ok(&home, &["uninstall"]);
+    assert_eq!(fs::read_to_string(settings(&home)).unwrap(), theirs());
 }

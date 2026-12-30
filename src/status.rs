@@ -52,11 +52,15 @@ pub fn report() -> Report {
             "The hooks name a program that is not there: {gone}"
         ));
     }
+    let file_history = data
+        .as_deref()
+        .is_none_or(|data| !config::load_for(data, None).file_history_off);
+    let events = settings::events(file_history);
     let missing = match unread {
         true => Vec::new(),
-        false => missing_hooks(&hooks),
+        false => missing_hooks(&hooks, &events),
     };
-    if !unread && events_without(&hooks) {
+    if !unread && events_without(&hooks, &events) {
         attention.push("Hooks are not installed; run `rusty-mem install`.".to_string());
     }
     if settings.as_ref().is_some_and(Settings::hooks_disabled) {
@@ -121,8 +125,8 @@ pub fn report() -> Report {
 }
 
 /// The events with no hook of ours that runs a program that is there.
-fn missing_hooks(hooks: &[&Value]) -> Vec<&'static str> {
-    let mut missing = settings::events().to_vec();
+fn missing_hooks(hooks: &[&Value], events: &[&'static str]) -> Vec<&'static str> {
+    let mut missing = events.to_vec();
     missing.retain(|event| {
         !hooks.iter().any(|hook| {
             hook["args"][1] == *event
@@ -135,8 +139,7 @@ fn missing_hooks(hooks: &[&Value]) -> Vec<&'static str> {
 }
 
 /// Whether some event has no hook of ours at all.
-fn events_without(hooks: &[&Value]) -> bool {
-    let events = settings::events();
+fn events_without(hooks: &[&Value], events: &[&str]) -> bool {
     !events
         .iter()
         .all(|event| hooks.iter().any(|hook| hook["args"][1] == *event))

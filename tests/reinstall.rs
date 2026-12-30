@@ -171,7 +171,7 @@ fn settings_keep_their_numbers_and_indentation() {
         fs::write(settings(&home), theirs).unwrap();
         ok(&home, &["install"]);
         let installed = fs::read_to_string(settings(&home)).unwrap();
-        assert_eq!(ours(&home).len(), 4, "{installed}");
+        assert_eq!(ours(&home).len(), 5, "{installed}");
         match theirs.lines().count() {
             1 => assert_eq!(installed.lines().count(), 1, "{installed}"),
             _ => {

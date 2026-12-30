@@ -95,3 +95,36 @@ pub fn file_history(conn: &Connection, path: &str, limit: usize) -> rusqlite::Re
     }
     Ok(hits)
 }
+
+/// The summaries of the chats that changed the file at this full path, other than the chat
+/// `session`, newest first. A change record says nothing by itself; these do.
+pub fn file_summaries(
+    conn: &Connection,
+    path: &str,
+    session: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<Hit>> {
+    let Some(path) = wanted_file(path) else {
+        return Ok(Vec::new());
+    };
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let ids = conn
+        .prepare_cached(SUMMARIES)?
+        .query_map((path, session, limit), |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    let mut hits = Vec::new();
+    for id in ids {
+        hits.extend(load(conn, id, &[])?.map(|found| found.hit));
+    }
+    Ok(hits)
+}
+
+const SUMMARIES: &str = concat!(
+    "SELECT d.id FROM (SELECT DISTINCT m.id, m.session_id ",
+    covering!(),
+    path!(),
+    " = ?1) found
+     CROSS JOIN sessions s ON s.id = found.session_id AND s.session_id != ?2
+     CROSS JOIN docs d ON d.src = 'summary' AND d.src_id = found.id
+     ORDER BY d.at DESC, d.id DESC LIMIT ?3"
+);

@@ -371,6 +371,10 @@ fn forget_chat(tx: &Transaction, session_id: &str) -> rusqlite::Result<()> {
         forget_row(tx, "summary", "summaries", summary)?;
     }
     tx.execute("DELETE FROM jobs WHERE session_id = ?1", [session])?;
+    tx.execute(
+        "DELETE FROM history_shown WHERE session_id = ?1",
+        [session_id],
+    )?;
     tx.execute("DELETE FROM sessions WHERE id = ?1", [session])?;
     Ok(())
 }

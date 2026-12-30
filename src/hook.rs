@@ -13,13 +13,17 @@ use crate::config::{self, Config};
 use crate::project::{ProjectRef, identify, is_own_folder, memory_dir, memory_path};
 use crate::store::deleted::empty_log;
 use crate::store::{Store, find_session, project_id, project_ref};
-use crate::{backup, context, detach, log, notes, scrub, summary};
+use crate::{backup, context, detach, file_history, log, notes, scrub, summary};
 
 /// All four capture what is new.
 const EVENTS: [&str; 4] = ["SessionStart", "Stop", "PreCompact", "SessionEnd"];
 
 /// Handles one hook event, keeping data in `data_dir`, and returns what to print.
 pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, Box<dyn Error>> {
+    // Waited for before a file is read: it captures nothing, and fails in silence.
+    if event == "PreToolUse" {
+        return Ok(file_history::run(input, data_dir));
+    }
     if !EVENTS.contains(&event) {
         return Err(format!("unknown event {event:?}").into());
     }

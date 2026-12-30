@@ -25,6 +25,8 @@ pub struct Config {
     pub machine_name: Option<String>,
     /// How many backups to keep, if not the default; see `backups`.
     pub backups: Option<usize>,
+    /// `file_history` is `false`: nothing is told as a file is read.
+    pub file_history_off: bool,
     /// What was wrong, to be shown and logged.
     pub problems: Vec<String>,
     /// A settings file could not be understood, so the folders it names are not known.
@@ -75,6 +77,7 @@ fn load_from(data_dir: &Path, claude_dir: Option<&Path>, home: Option<&Path>) ->
                 None => config.broken(&file, "backups is not a number of backups to keep"),
             },
         }
+        config.file_history_off = value["file_history"].as_bool() == Some(false);
         let text = |name: &str| value[name].as_str().filter(|text| !text.is_empty());
         config.model = text("model").map(str::to_string);
         config.machine_name = text("machine_name").map(str::to_string);

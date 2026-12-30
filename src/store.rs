@@ -123,6 +123,10 @@ const FILES_SCHEMA: &str = "
 CREATE INDEX records_by_path ON records(lower(replace(path, '\\', '/')), at)
     WHERE path IS NOT NULL;
 CREATE INDEX summaries_by_session ON summaries(session_id, to_record);
+-- The files whose history a chat has been told of, by a hash of the path.
+CREATE TABLE history_shown(
+    session_id TEXT NOT NULL, path TEXT NOT NULL, at INTEGER NOT NULL,
+    PRIMARY KEY(session_id, path)) WITHOUT ROWID;
 PRAGMA user_version = 5;
 ";
 

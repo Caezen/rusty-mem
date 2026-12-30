@@ -75,8 +75,9 @@ pub fn install(options: &Options) -> Result<bool, String> {
     server::check_version(&places.data)?;
     let found = Settings::read(&places.claude)?;
     let was_on = !found.ours().is_empty();
+    let file_history = !config::load_for(&places.data, None).file_history_off;
     let mut wanted = found.clone();
-    wanted.add_hooks(&command);
+    wanted.add_hooks(&command, file_history);
     let model = match &options.model {
         Some(name) => set_model(&places.data, name)?,
         None => None,
@@ -99,7 +100,7 @@ pub fn install(options: &Options) -> Result<bool, String> {
     if wanted.changed() {
         changes.push(format!(
             "Add the hooks {} to {}",
-            settings::events().join(", "),
+            settings::events(file_history).join(", "),
             wanted.path.display()
         ));
     }
@@ -138,7 +139,9 @@ pub fn install(options: &Options) -> Result<bool, String> {
     }
     record.add(&places.claude);
     record.save(&places.data)?;
-    let written = settings::edit(&places.claude, |settings| settings.add_hooks(&command))?;
+    let written = settings::edit(&places.claude, |settings| {
+        settings.add_hooks(&command, file_history)
+    })?;
     if let Some(backup) = written.backup {
         changes.push(format!("Keep the old settings as {}", backup.display()));
     }
