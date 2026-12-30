@@ -13,8 +13,8 @@
 - `exclude_projects`, `exclude_tools` and `exclude_commands` in `config.json` leave folders,
   tools and commands out. Chats that claude-mem runs for itself are always left out.
 - `remember` hides private text too, and neither it nor `import` writes where capture is off.
-- Private tags in what was stored before are hidden when the database is brought up to date.
-- `system-reminder` and editor blocks are no longer stored as part of a prompt.
+- What was stored before the update stays as it was; `delete` removes it.
+- `system-reminder` and editor blocks at the start or end of a prompt are not stored as part of a prompt.
 - `status` lists what is excluded.
 - `delete --excluded` removes what is already stored from excluded folders.
 - While `config.json` cannot be understood, nothing is captured, not only unsummarised.

@@ -148,7 +148,8 @@ What this does not do: **Claude still reads private text**, and it is still in C
 transcripts. If Claude repeats it in a reply, a command or a file name without the tags, that is
 recorded. Only the tags as written count (not `&lt;private&gt;` or lookalike characters), and a
 closing tag written inside private text ends it there. Memory notes, including ones Claude
-writes with its own file tools, are copied as they are.
+writes with its own file tools, are copied as they are. Text stored before the update that added
+these tags stays as it was; `rusty-mem delete` removes it.
 
 **Excluding folders, tools and commands.** In `config.json` (see
 [settings](docs/how-it-works.md#profiles-and-settings)):

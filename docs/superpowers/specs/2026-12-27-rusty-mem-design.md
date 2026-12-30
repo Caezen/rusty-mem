@@ -199,7 +199,7 @@ Search covers the local database and the Markdown notes. Changed notes are re-in
 
 ### Private text and exclusions (added 30 December 2026)
 
-- What is between `<private>` and `</private>` becomes `[private]` before scrubbing, cutting to size and storing, and before it is given to a summary. An unclosed tag hides to the end of the text and leaves `[private]` stored, and a tag only mentioned hides too. `system-reminder` and editor blocks are taken out of prompts first **(call)**. `remember` follows the same rules, and schema 5 hides what was stored before.
+- What is between `<private>` and `</private>` becomes `[private]` before scrubbing, cutting to size and storing, and before it is given to a summary. An unclosed tag hides to the end of the text and leaves `[private]` stored, and a tag only mentioned hides too. Known `system-reminder` and editor blocks at the ends of a prompt are taken out first **(call)**. `remember` follows the same rules. What was stored before stays as it was, and `delete` removes it.
 - `config.json` may list `exclude_projects` (folders, with `*` and `**`), `exclude_tools` and `exclude_commands`. Chats that claude-mem runs for itself are always excluded **(call)**.
 - An excluded chat's lines are counted as read and their transcript IDs noted as deleted, so that removing the exclusion, or resuming the chat, does not bring them back **(call)**.
 - If `config.json` or one of those lists cannot be understood, nothing is captured, summarised or shown at chat start until it can **(call)**. Transcripts are left unread meanwhile, `remember` and `import` refuse, and the capture sweep runs afterwards even with summaries off.

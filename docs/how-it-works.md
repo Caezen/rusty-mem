@@ -23,12 +23,14 @@ what is given to the summary, what `remember` saves and what is imported. Tags m
 tag that is not closed hides to the end of that message, and so does a doubtful closing tag such
 as `</private x>`; the prompt is then kept as `[private]` even if nothing else is left of it.
 Escaped forms (`&lt;private&gt;`) and tags with zero-width or lookalike characters are not
-recognised, and a literal `</private>` inside private text ends the hiding there. Text stored by
-an earlier version with these tags is hidden when this version first opens the database.
+recognised, and a literal `</private>` inside private text ends the hiding there. Text stored
+before the update that added these tags stays as it was; `delete` removes it. It is still hidden
+from what is given to a summary.
 Tags are not told apart from text that only mentions them, in prose or code: too much is hidden
-rather than too little. Blocks that Claude Code and editors add to a prompt (`system-reminder`,
-`ide_opened_file`, `ide_selection` and other `ide_` blocks) are removed first and not stored, so
-that a file naming the tag does not hide what you typed. Claude reads private
+rather than too little. The blocks that Claude Code and editors are known to put at the start or
+end of a prompt (`system-reminder`, `ide_opened_file`, `ide_selection`, `ide_diagnostics`) are
+removed first and not stored, so that a file naming the tag does not hide what you typed. The
+same names further into a prompt, and any other name, are kept as your own words. Claude reads private
 text as usual, and if it repeats it without the tags, that is recorded. Memory notes are not
 changed or filtered.
 
@@ -37,9 +39,11 @@ started in one, or below it, is not captured, summarised or told anything at its
 whatever a chat says while it is in one is left out. `*` stands for part of one name and `**`
 for any number of folders (`~/clients/*`, `**/scratch`). On Windows case and the direction of
 slashes do not matter, nor does case on macOS. A path through a link or junction also excludes
-the folder it leads to. The names of these three settings may be in any case, spaces around an
+the folder it leads to; links below a `*` are not followed, so name those folders as they
+are reached. Links are not followed for a folder on a network share or mapped network drive,
+which is compared as it is written: list it in each form you open it by. The names of these three settings may be in any case, spaces around an
 entry are ignored, and an entry may be at most 1,000 characters. `status` lists them, and says if
-a listed folder is not there. It is the folder the chat is in that counts, so a git worktree of an
+a listed folder on this PC is not there. It is the folder the chat is in that counts, so a git worktree of an
 excluded repo that lies elsewhere needs its own entry.
 
 What is left out is counted as read and noted as deleted, by its transcript ID and without its
