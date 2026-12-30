@@ -48,22 +48,21 @@ of claude-mem.
 The same invented chat (6 prompts, 30 tool calls) was played to both, each with the same history
 of 35,000 items, on one older Windows laptop:
 
-| | claude-mem 17.21.0 | Rusty-Mem 0.1.0 |
+| | claude-mem 18.0.1 | Rusty-Mem 0.2.0 |
 |---|---|---|
-| Time Claude Code is kept waiting, whole chat | 8.1 s | **0.07 s** |
-| Processor time, whole chat | 37 s | **1.3 s** |
-| Peak memory | 700 MB | **209 MB** |
-| Memory just after a chat, nothing happening | 418 MB | **3 MB** (8 MB since parts were added) |
-| Memory with no chat open | 144 MB | **none** |
-| One search | 0.44 s | **0.04 s** |
+| Time Claude Code is kept waiting, whole chat | 7.8 s | **0.19 s** |
+| Processor time, whole chat | 36 s | **1.4 s** |
+| Peak memory | 713 MB | **213 MB** |
+| Memory just after a chat, nothing happening | 427 MB | **3 MB** |
+| Memory with no chat open | 145 MB | **none** |
+| One search | 0.15 s | **0.04 s** |
 | Program and models on disk | about 1 GB | **13 MB** |
 
-Processor time and memory include the `claude` processes each one starts. claude-mem stops its
-`claude` process after 3 minutes idle, which leaves about 245 MB. **claude-mem does more
-for its share**: it has Claude write notes after each thing it does, where the Rusty-Mem 0.1.0
-measured here had it read each chat once, at the end. Since then long chats are also read in
-parts, which these figures do not include. Quality was not compared. These are our own
-measurements: [how they were made](docs/comparison.md).
+Processor time and memory include the `claude` processes each one starts. **claude-mem does more
+for its share**: it has Claude write notes after each thing it does, where Rusty-Mem has it read
+a short chat like this one once, at the end, and a long one in parts. Once a day Rusty-Mem also
+copies its database, which took about 2 s more of processor time. Quality was not compared.
+These are our own measurements: [how they were made](docs/comparison.md).
 
 | | claude-mem | Rusty-Mem |
 |---|---|---|
@@ -71,6 +70,10 @@ measurements: [how they were made](docs/comparison.md).
 | Notes written by Claude | throughout the chat | when the chat ends or is compacted, and in parts while a long one goes on |
 | Where notes are kept | its database | Markdown files in Claude Code's memory folder, and its database |
 | Search by words and by meaning | yes | yes |
+| Timeline around an item, and what earlier chats did to a file | yes | yes |
+| To-do lists | yes | yes, one for each project |
+| Private text and excluded projects | yes | yes, and excluded tools and commands |
+| Backups of the database | yes | yes, daily |
 | Removes secrets by pattern | yes | yes |
 | Background service | yes | no |
 | Needs | Node and Bun | nothing else |
@@ -82,7 +85,8 @@ measurements: [how they were made](docs/comparison.md).
 | Licence | Apache 2.0 | MIT |
 
 Choose claude-mem if you want the wider set of features, or use other tools as well as Claude
-Code. Its side of this table is from its own documentation and version 17.21.0, in December 2026.
+Code. Its side of this table is from its own documentation and versions 17.21.0 and 18.0.1, in
+December 2026.
 
 ## Install
 
@@ -251,9 +255,10 @@ Measured on one older Windows laptop:
 | Program | about 13 MB |
 | Between chats | no service or resident process |
 | Helper, while a chat is open | 3 MB of memory, 8 MB once it has captured, about 12 MB after many searches |
-| Each hook | usually 40-60 ms |
+| Each hook | usually 20-60 ms; Claude Code waits for those at the start and end of a chat and before a file is read |
 | Search with 35,000 items | about 0.04 s |
-| Importing 35,000 items from claude-mem | about 20 s, giving a database of about 145 MB |
+| Importing 35,000 items from claude-mem | about 20 s, giving a database of about 160 MB |
+| Backups | up to seven copies of the database: about 1.1 GB with one that size. `"backups"` in [`config.json`](docs/how-it-works.md#profiles-and-settings) sets how many |
 | A summary | runs Claude Code briefly: about 5 s and 180 MB |
 
 On 60 questions over one real history, the right note was in the top ten 80% of the time when

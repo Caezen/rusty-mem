@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.2.0
 
 - Long chats are summarised in parts while they go on, not only when they end, so that a chat
   that is never closed properly loses little. `"as_it_goes": false` turns this off.
