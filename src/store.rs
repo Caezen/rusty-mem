@@ -15,7 +15,7 @@ use crate::paths::private_file;
 use crate::project::{ProjectRef, norm};
 use crate::transcript::{Kind, Record};
 
-pub(crate) const VERSION: i64 = 5;
+pub(crate) const VERSION: i64 = 7;
 const BUSY: Duration = Duration::from_secs(5);
 
 const SCHEMA: &str = "
@@ -123,13 +123,19 @@ const FILES_SCHEMA: &str = "
 CREATE INDEX records_by_path ON records(lower(replace(path, '\\', '/')), at, session_id)
     WHERE path IS NOT NULL AND kind = 'file_change';
 CREATE INDEX summaries_by_session ON summaries(session_id, to_record);
+PRAGMA user_version = 5;
+";
+
+/// Version 7 adds what file history and `restore` keep. Version 6 is left for another change,
+/// so this one may come to a database that has some of it already.
+const HISTORY_SCHEMA: &str = "
 -- The files whose history a chat has been told of, by a hash of the path.
-CREATE TABLE history_shown(
+CREATE TABLE IF NOT EXISTS history_shown(
     session_id TEXT NOT NULL, path TEXT NOT NULL, at INTEGER NOT NULL,
     PRIMARY KEY(session_id, path)) WITHOUT ROWID;
 -- Tells this database from another, whose numbers name other things.
-INSERT INTO meta(key, value) VALUES ('database_id', lower(hex(randomblob(16))));
-PRAGMA user_version = 5;
+INSERT OR IGNORE INTO meta(key, value) VALUES ('database_id', lower(hex(randomblob(16))));
+PRAGMA user_version = 7;
 ";
 
 pub mod deleted;
@@ -178,6 +184,9 @@ impl Store {
                 }
                 if found < 5 {
                     tx.execute_batch(FILES_SCHEMA)?;
+                }
+                if found < 7 {
+                    tx.execute_batch(HISTORY_SCHEMA)?;
                 }
                 Ok(())
             })?;

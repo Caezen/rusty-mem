@@ -247,19 +247,24 @@ fn a_deleted_item_is_gone_from_file_and_timeline() {
 }
 
 #[test]
-fn several_processes_can_upgrade_a_version_4_database_at_once() {
-    for _ in 0..5 {
+fn several_processes_can_upgrade_an_older_database_at_once() {
+    for round in 0..6 {
         let home = Home::new();
         home.text(&["pelican"]);
         let file = home.dir.path().join("data/rusty-mem.db");
-        // Version 5 only added these.
+        // Version 7 only added these, and version 5 these indexes.
+        let back = match round % 2 {
+            0 => {
+                "DROP INDEX records_by_path; DROP INDEX summaries_by_session;
+                  PRAGMA user_version = 4;"
+            }
+            _ => "PRAGMA user_version = 5;",
+        };
         rusqlite::Connection::open(&file)
             .unwrap()
-            .execute_batch(
-                "DROP INDEX records_by_path; DROP INDEX summaries_by_session; DROP TABLE history_shown;
-                 DELETE FROM meta WHERE key = 'database_id';
-                 PRAGMA user_version = 4;",
-            )
+            .execute_batch(&format!(
+                "DROP TABLE history_shown; DELETE FROM meta WHERE key = 'database_id'; {back}"
+            ))
             .unwrap();
         std::thread::scope(|scope| {
             let running: Vec<_> = (0..6)
@@ -275,6 +280,6 @@ fn several_processes_can_upgrade_a_version_4_database_at_once() {
             .unwrap()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 7);
     }
 }

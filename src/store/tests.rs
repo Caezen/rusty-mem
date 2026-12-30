@@ -61,7 +61,7 @@ fn migrates_a_version_1_database() {
     .unwrap();
     drop(old);
     let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 5);
+    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 7);
     assert_eq!(matching(&mut store, "lighthouse"), 1);
     let vectors = "SELECT count(*) FROM doc_vectors WHERE length(vec) = 256";
     assert_eq!(one::<i64>(&mut store, vectors), 1);
@@ -136,7 +136,7 @@ fn newer_schema_is_refused() {
     let file = dir.path().join("rusty-mem.db");
     Connection::open(&file)
         .unwrap()
-        .execute_batch("PRAGMA user_version = 6; CREATE TABLE later(x);")
+        .execute_batch("PRAGMA user_version = 8; CREATE TABLE later(x);")
         .unwrap();
     let before = std::fs::read(&file).unwrap();
     assert!(Store::open(dir.path()).is_err());
@@ -367,7 +367,7 @@ fn migrating_version_3_loses_nothing() {
     let before = contents(&old);
     drop(old);
     let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 5);
+    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 7);
     let conn = store.conn();
     assert_eq!(contents(conn), before);
     for (word, src, id) in [
@@ -425,25 +425,34 @@ fn migrating_version_4_adds_the_indexes_and_loses_nothing() {
     let before = contents(&old);
     drop(old);
     let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 5);
+    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 7);
     assert_eq!(contents(store.conn()), before);
     let indexes = "SELECT count(*) FROM sqlite_schema WHERE type = 'index'
         AND name IN ('records_by_path', 'summaries_by_session')";
     assert_eq!(one::<i64>(&mut store, indexes), 2);
 }
 
+/// From 4, and from 5 as released builds of main leave it.
 #[test]
-fn migrating_version_4_adds_what_files_and_restore_need() {
-    let [one_dir, other] = [(); 2].map(|()| tempfile::tempdir().unwrap());
-    version_3(one_dir.path())
-        .execute_batch(IMPORT_SCHEMA)
-        .unwrap();
-    let mut store = Store::open(one_dir.path()).unwrap();
-    let tables = "SELECT count(*) FROM sqlite_schema WHERE name = 'history_shown'";
-    assert_eq!(one::<i64>(&mut store, tables), 1);
-    let id = "SELECT value FROM meta WHERE key = 'database_id'";
-    let mine: String = one(&mut store, id);
-    assert_eq!(mine.len(), 32);
-    let mut theirs = Store::open(other.path()).unwrap();
-    assert_ne!(one::<String>(&mut theirs, id), mine);
+fn migrating_versions_4_and_5_adds_what_files_and_restore_need() {
+    let mut ids = Vec::new();
+    for steps in [&[IMPORT_SCHEMA][..], &[IMPORT_SCHEMA, FILES_SCHEMA]] {
+        let dir = tempfile::tempdir().unwrap();
+        let old = version_3(dir.path());
+        steps
+            .iter()
+            .for_each(|step| old.execute_batch(step).unwrap());
+        let before = contents(&old);
+        drop(old);
+        let mut store = Store::open(dir.path()).unwrap();
+        assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 7);
+        assert_eq!(contents(store.conn()), before);
+        let added = "SELECT count(*) FROM sqlite_schema
+            WHERE name IN ('records_by_path', 'summaries_by_session', 'history_shown')";
+        assert_eq!(one::<i64>(&mut store, added), 3);
+        let id = "SELECT value FROM meta WHERE key = 'database_id'";
+        ids.push(one::<String>(&mut store, id));
+    }
+    assert_eq!(ids[0].len(), 32);
+    assert_ne!(ids[0], ids[1]);
 }
