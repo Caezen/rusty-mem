@@ -47,7 +47,7 @@ of 35,000 items, on one older Windows laptop:
 | Time Claude Code is kept waiting, whole chat | 8.1 s | **0.07 s** |
 | Processor time, whole chat | 37 s | **1.3 s** |
 | Peak memory | 700 MB | **209 MB** |
-| Memory just after a chat, nothing happening | 418 MB | **3 MB** |
+| Memory just after a chat, nothing happening | 418 MB | **3 MB** (8 MB since parts were added) |
 | Memory with no chat open | 144 MB | **none** |
 | One search | 0.44 s | **0.04 s** |
 | Program and models on disk | about 1 GB | **13 MB** |
@@ -199,7 +199,7 @@ Measured on one older Windows laptop:
 |---|---|
 | Program | about 13 MB |
 | Between chats | no service or resident process |
-| Helper for search, while a chat is open | 3 MB of memory, about 12 MB after many searches |
+| Helper, while a chat is open | 3 MB of memory, 8 MB once it has captured, about 12 MB after many searches |
 | Each hook | usually 40-60 ms |
 | Search with 35,000 items | about 0.04 s |
 | Importing 35,000 items from claude-mem | about 20 s, giving a database of about 145 MB |
