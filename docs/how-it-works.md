@@ -44,8 +44,18 @@ file. Turning summaries back on does not send what was stored while they were of
 The process that does this outlives the chat for a short time: it takes up to ten chats that
 are waiting, one after another, and exits.
 
-It writes a summary to `chats-<year>-<month>-<PC>.md` and up to three `decision-*.md` or
-`lesson-*.md` notes in the project's memory folder. Notes that Rusty-Mem did not write,
+The one call returns:
+
+- a summary: a title, what was asked, what was done, what was learned and what comes next;
+- up to three decisions or lessons;
+- up to eight findings, often none: a bugfix, feature, refactor, change, discovery or security
+  matter, each with a title, a short text and, if there are any, facts, tags (such as `gotcha`
+  or `how-it-works`) and the changed files it is about.
+
+It writes the summary to `chats-<year>-<month>-<PC>.md` and the `decision-*.md` or
+`lesson-*.md` notes in the project's memory folder. Findings are kept only in the database, as
+the memory folder is one you may sync; so they stay on the PC that made them. A reply over a
+limit is cut to it, and a finding that cannot be used is left out by itself. Notes that Rusty-Mem did not write,
 `MEMORY.md` and `todo.md` are never changed. Claude Code itself may create a `MEMORY.md` in a
 memory folder that has notes and none.
 
@@ -62,8 +72,10 @@ summaries were off, are not caught up.
 ## Start of a chat
 
 At most 6,000 characters for the current project: current decisions, lessons and saved notes,
-one line each; the summaries of the last five chats, the parts of one chat counting once; and up to five open `- [ ]` items from the memory folder's
-`todo.md`, if it has one.
+one line each; the summaries of the last five chats, the parts of one chat counting once; up to
+five of the newest findings, one line each with the ID `get` takes; and up to five open `- [ ]`
+items from the memory folder's `todo.md`, if it has one. When the summaries do not all fit, what
+was learned is left out of them first.
 
 ## Search
 
@@ -82,8 +94,8 @@ rusty-mem timeline <id>|<words> [--project <name>] [--kind <kind>]... [--before 
 - `--sort newest` or `oldest` puts the matches of the question in date order: everything holding
   one of its words, and the closest by meaning. Items with no date come last.
 - `--offset` pages through the results, up to the 200th. The output says if there may be more.
-- `--file` keeps what is about one file: the changes to it, and the summaries of the chats that
-  changed it. Give its name or the end of its path (`search.rs`, `src/search.rs`), whole folder
+- `--file` keeps what is about one file: the changes to it, the summaries of the chats that
+  changed it and the findings that name it. Give its name or the end of its path (`search.rs`, `src/search.rs`), whole folder
   names only; the case of the letters A to Z and the direction of the slashes do not matter.
   Notes and imported history are not tied to files, so they are left out.
 - `timeline` shows one item among its project's items before and after it, from every chat, in
@@ -134,10 +146,11 @@ header, the note as it was is kept beside it as `<name>.md.original`.
 `delete` shows what will go and asks first; `--yes` skips the question and is needed where
 there is no terminal, and `--dry-run` only shows.
 
-- An ID is a record, a summary (with its entry in the chat file), an imported item or a
-  Rusty-Mem note (the file and the `.original` copies of it are removed). A chat file holds
+- An ID is a record, a summary (with its entry in the chat file), a finding, an imported item
+  or a Rusty-Mem note (the file and the `.original` copies of it are removed). A chat file holds
   every chat of a month, so it is not deleted by ID.
-- `--chat` is everything from one chat, including what is said in it later. Decisions and
+- `--chat` is everything from one chat, its findings and what is said in it later included.
+  Decisions and
   lessons noted in it are kept; delete those by their IDs.
 - `--project` is everything the database holds for a project. Its Markdown notes are listed,
   not deleted. If several projects have the name, they are listed with their folders; give the
