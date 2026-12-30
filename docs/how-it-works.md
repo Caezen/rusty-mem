@@ -21,6 +21,22 @@ MCP servers, settings or saved session. A chat with no file changes and fewer th
 prompts is skipped. A new chat also picks up earlier chats that were never summarised and have
 been idle for 30 minutes. `rusty-mem summarise` runs whatever is due.
 
+A long chat is also summarised in parts while it is open, so that little is lost if it is never
+closed properly. A part is due once what is new would be worth a summary and either comes to
+40 KB or its oldest item is 15 minutes old. Two things look:
+
+- `Stop`, after each reply.
+- The MCP server, which runs as long as the chat does, for one very long reply with no `Stop`.
+  Every 5 minutes it captures the transcripts changed in the last 10 and applies the same rule.
+  When the chat closes it has one last look taken by a short process of its own, if the system
+  lets it get that far.
+
+The rule is only looked at when something has been written, so a chat left open and idle may
+keep its last few minutes unsummarised until it ends, or until a new chat picks it up. A chat
+waiting after a failure, and any chat during a pause, is left to wait. Later parts are told what
+earlier ones said, so as not to repeat it. Each part has its own entry in the chat file.
+`"as_it_goes": false` in `config.json` leaves summaries to the end of a chat.
+
 The process that does this outlives the chat for a short time: it takes up to ten chats that
 are waiting, one after another, and exits.
 
@@ -42,7 +58,7 @@ summaries were off, are not caught up.
 ## Start of a chat
 
 At most 6,000 characters for the current project: current decisions and lessons, one line
-each; the last five chat summaries; and up to five open `- [ ]` items from the memory folder's
+each; the summaries of the last five chats, the parts of one chat counting once; and up to five open `- [ ]` items from the memory folder's
 `todo.md`, if it has one.
 
 ## Search
@@ -133,6 +149,7 @@ chat is told of that folder only. On Windows a running program cannot be deleted
 Settings are in `config.json` in the data folder:
 
 - `model`: `sonnet` unless set; `none` turns summaries off.
+- `as_it_goes`: `false` stops long chats being summarised before they end.
 - `claude_path`: where `claude` is, if it is not on the `PATH`.
 - `machine_name`: what this PC is called in chat file names.
 - `extra_note_folders`: other folders of Markdown notes to search, such as

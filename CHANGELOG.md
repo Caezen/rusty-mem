@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+- Long chats are summarised in parts while they go on, not only when they end, so that a chat
+  that is never closed properly loses little. `"as_it_goes": false` turns this off.
+- A new chat counts the parts of one chat as one of its last five.
+
 ## 0.1.0
 
 The first release. It is an early version.

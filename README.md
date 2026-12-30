@@ -16,8 +16,8 @@ of claude-mem.
 **Remembers**
 - Records each chat in a database on your PC: what you asked, what Claude replied, which files
   were changed and which commands were run.
-- When a chat ends, has Claude summarise it, and saves decisions and lessons as Markdown notes
-  in Claude Code's own memory folder.
+- Has Claude summarise each chat when it ends, and long chats in parts as they go, and saves
+  decisions and lessons as Markdown notes in Claude Code's own memory folder.
 - Removes keys, passwords and tokens that match known patterns before anything is stored.
 
 **Recalls**
@@ -34,8 +34,8 @@ of claude-mem.
 
 **Stays light**
 - One program of about 13 MB. No Node, Bun or Python, and nothing to download later.
-- Installs no service and leaves no resident process. When a chat ends, a short-lived process
-  summarises it, and up to ten chats that are waiting, using your allowance, then exits.
+- Installs no service and leaves no resident process. When there is something to summarise, a
+  short-lived process takes up to ten chats that are waiting, using your allowance, then exits.
 
 ## Compared with claude-mem
 
@@ -54,14 +54,15 @@ of 35,000 items, on one older Windows laptop:
 
 Processor time and memory include the `claude` processes each one starts. claude-mem stops its
 `claude` process after 3 minutes idle, which leaves about 245 MB. **claude-mem does more
-for its share**: it has Claude write notes throughout a chat, where Rusty-Mem has it read each
-chat once, at the end. Quality was not compared. These are our own measurements:
-[how they were made](docs/comparison.md).
+for its share**: it has Claude write notes after each thing it does, where the Rusty-Mem 0.1.0
+measured here had it read each chat once, at the end. Since then long chats are also read in
+parts, which these figures do not include. Quality was not compared. These are our own
+measurements: [how they were made](docs/comparison.md).
 
 | | claude-mem | Rusty-Mem |
 |---|---|---|
 | Captures | each tool call, as it happens | prompts, replies, commands and files changed, after each reply |
-| Notes written by Claude | throughout the chat | once, when the chat ends or is compacted |
+| Notes written by Claude | throughout the chat | when the chat ends or is compacted, and in parts while a long one goes on |
 | Where notes are kept | its database | Markdown files in Claude Code's memory folder, and its database |
 | Search by words and by meaning | yes | yes |
 | Removes secrets by pattern | yes | yes |
@@ -142,9 +143,11 @@ project's Claude Code memory folder, under `~/.claude/projects`. Neither is encr
 Anthropic through Claude Code, with your own login:
 
 - To summarise a chat, up to 100 KB of what is new in it (prompts, replies, commands and files
-  changed), with the names and descriptions of the decisions and lessons already saved for the
-  project, goes to the `sonnet` model. **This uses your Claude usage allowance.** If
-  `ANTHROPIC_API_KEY` is set, `claude` may bill that key instead.
+  changed), with what earlier parts of it were summarised as and the names and descriptions of
+  the decisions and lessons already saved for the project, goes to the `sonnet` model. This
+  happens when a chat ends or is compacted, and **while it is still open** once 40 KB is new or
+  something new is 15 minutes old. **This uses your Claude usage allowance**, more for long
+  chats than for short ones. If `ANTHROPIC_API_KEY` is set, `claude` may bill that key instead.
 - A new chat is started with the project's decisions and lessons, recent summaries and open
   items from its `todo.md`.
 - What Claude finds by searching becomes part of that chat.
@@ -154,6 +157,9 @@ bring in text from another, which then goes to Anthropic as part of that chat. T
 setting that stops this. **If you must keep clients or employers apart, do not count on
 Rusty-Mem to do it.** Separate Claude Code profiles do not help, because they share one
 database.
+
+**Summaries only at the end of a chat**: put `"as_it_goes": false` in
+[`config.json`](docs/how-it-works.md#profiles-and-settings).
 
 **Turning summaries off**: `rusty-mem install --model none`. Capture and search still work.
 Nothing is then sent for summarising, and no summaries or notes are written by themselves.

@@ -62,7 +62,7 @@ A trial summary call with a tiny input took 2.6 s, 0.8 s of CPU and 176 MB at pe
 | Approach | Trade-off |
 |---|---|
 | A. No AI; Claude saves notes itself | Lightest, but depends on Claude remembering |
-| **B. A, plus one cloud summary per chat (chosen)** | One short process per chat; catches what was not saved |
+| **B. A, plus one cloud summary per chat (chosen; since extended to parts of long chats)** | One short process per chat; catches what was not saved |
 | C. Condense throughout the chat | Most detail, but needs a background worker and creates noise |
 
 The owner's priority is low load on the PC, not model cost, so B uses Sonnet by default **(call)**.
@@ -108,6 +108,7 @@ Neither README describes per-chat summaries written as Claude Code memory notes,
 ```
 chat reply  -> Stop hook        -> read new transcript lines -> scrub -> local database
 chat ends / compacts            -> queue a summary -> detached run -> Sonnet -> notes
+long chat still open            -> the same, for what is new (Stop, or the MCP helper)
 chat starts -> SessionStart hook -> print recent context; start any overdue summary
 Claude asks -> MCP helper        -> search database and notes
 ```
@@ -132,6 +133,7 @@ On first install, existing transcripts are marked as already seen, so there is n
 ### Summaries
 
 - **When:** a chat ends or is compacted. `SessionStart` also picks up chats that have unsummarised activity and have been idle for 30 minutes, which covers crashes and chats left open. Chats with no file changes and fewer than three prompts are skipped **(call)**.
+- **As it goes (added 29 December 2026):** an open chat also gets a part summary once what is new passes the same test and either comes to 40 KB or has waited 15 minutes, so that a chat whose window is killed has lost little. `Stop` checks this; so does the MCP helper, every 5 minutes, for one long turn with no `Stop`, and once more as it closes, through a short process of its own. There is still no hook on each tool call and nothing runs between chats. A chat that is waiting out a failure or a pause is not queued again. Later parts are given what earlier ones said; at chat start the parts of one chat count as one. `"as_it_goes": false` turns this off.
 - **How:** a detached process runs `claude -p` with the user's existing login, no tools, no MCP servers, no settings and no saved session. It receives up to 100 KB of condensed new activity, with the main chat taking priority over subagents, plus the names and descriptions of the project's existing notes. If there is more, it keeps the start and the most recent part.
 - **Result:** JSON checked against a schema: a summary of at most six lines, and at most three decisions or lessons, each marked new or as replacing a named note.
 - **No loops:** the process sets `RUSTY_MEM_CHILD=1`, and every hook exits at once when that is set.
