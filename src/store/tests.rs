@@ -431,3 +431,19 @@ fn migrating_version_4_adds_the_indexes_and_loses_nothing() {
         AND name IN ('records_by_path', 'summaries_by_session')";
     assert_eq!(one::<i64>(&mut store, indexes), 2);
 }
+
+#[test]
+fn migrating_version_4_adds_what_files_and_restore_need() {
+    let [one_dir, other] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    version_3(one_dir.path())
+        .execute_batch(IMPORT_SCHEMA)
+        .unwrap();
+    let mut store = Store::open(one_dir.path()).unwrap();
+    let tables = "SELECT count(*) FROM sqlite_schema WHERE name = 'history_shown'";
+    assert_eq!(one::<i64>(&mut store, tables), 1);
+    let id = "SELECT value FROM meta WHERE key = 'database_id'";
+    let mine: String = one(&mut store, id);
+    assert_eq!(mine.len(), 32);
+    let mut theirs = Store::open(other.path()).unwrap();
+    assert_ne!(one::<String>(&mut theirs, id), mine);
+}

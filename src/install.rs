@@ -376,17 +376,25 @@ fn delete(data: &Path) -> Result<bool, String> {
     {
         failed.push(format!("{}: {e}", run.display()));
     }
+    // A copy being made or restored is waited for, so that none appears afterwards.
+    let guard = match data.is_dir() {
+        true => Some(backup::guard(data).map_err(|e| format!("{}: {e}", data.display()))?),
+        false => None,
+    };
     let (copies, kept) = backup::remove_all(data);
     any |= copies > 0;
     failed.extend(kept);
-    for name in DATA {
-        let file = data.join(name);
-        match fs::remove_file(&file) {
-            Ok(()) => any = true,
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => failed.push(format!("{}: {e}", file.display())),
-        }
-    }
+    let lock = data.join(backup::LOCK);
+    let others = DATA.iter().filter(|name| **name != backup::LOCK);
+    let mut remove = |file: &Path| match fs::remove_file(file) {
+        Ok(()) => any = true,
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => failed.push(format!("{}: {e}", file.display())),
+    };
+    others.for_each(|name| remove(&data.join(name)));
+    // Let go of last: Windows keeps a file that is open.
+    drop(guard);
+    remove(&lock);
     // Only if empty.
     let _ = fs::remove_dir(data);
     if failed.is_empty() {

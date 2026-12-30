@@ -47,6 +47,15 @@ pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, 
     if summary::uninstalled(store.conn(), projects)? {
         return Ok(None);
     }
+    if event == "PreCompact" {
+        // Claude will no longer have what it was told as it read files.
+        store.write(|tx| {
+            tx.execute(
+                "DELETE FROM history_shown WHERE session_id = ?1",
+                [session_id],
+            )
+        })?;
+    }
     baseline(&mut store, projects)?;
     capture_session(&mut store, session_id, transcript, cwd)?;
     if event == "Stop" {

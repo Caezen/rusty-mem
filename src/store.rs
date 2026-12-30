@@ -127,6 +127,8 @@ CREATE INDEX summaries_by_session ON summaries(session_id, to_record);
 CREATE TABLE history_shown(
     session_id TEXT NOT NULL, path TEXT NOT NULL, at INTEGER NOT NULL,
     PRIMARY KEY(session_id, path)) WITHOUT ROWID;
+-- Tells this database from another, whose numbers name other things.
+INSERT INTO meta(key, value) VALUES ('database_id', lower(hex(randomblob(16))));
 PRAGMA user_version = 5;
 ";
 

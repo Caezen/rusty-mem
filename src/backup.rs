@@ -15,6 +15,7 @@ use crate::manage::Outcome;
 use crate::paths::{self, create_private_dir, private_file};
 use crate::{detach, log, scrub};
 
+mod carry;
 mod restore;
 pub use restore::command as restore_command;
 
@@ -28,6 +29,8 @@ const PREFIX: &str = "rusty-mem-";
 const DAMAGED: &str = "damaged-";
 const STAGING: &str = "restore-staging";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How far ahead of now a time may be and still be taken as now.
+const SKEW: Duration = Duration::from_secs(60 * 60);
 const BUSY: Duration = Duration::from_secs(5);
 const USAGE: &str = "usage: rusty-mem backup [--list]";
 
@@ -46,20 +49,25 @@ pub struct Backup {
 
 /// The time in a name, `rusty-mem-YYYYMMDD-HHMMSS-mmm[-before-restore].db`.
 fn made_at(name: &str) -> Option<String> {
-    let stamp = name.strip_prefix(PREFIX)?.strip_suffix(".db")?.get(..15)?;
-    let digits = |from: usize, to: usize| {
-        stamp
-            .get(from..to)
-            .filter(|part| part.bytes().all(|b| b.is_ascii_digit()))
-    };
+    let rest = name.strip_prefix(PREFIX)?.strip_suffix(".db")?;
+    let stamp = rest.strip_suffix("-before-restore").unwrap_or(rest);
+    let shaped = stamp.len() == 19
+        && stamp.bytes().enumerate().all(|(at, b)| match at {
+            8 | 15 => b == b'-',
+            _ => b.is_ascii_digit(),
+        });
+    if !shaped {
+        return None;
+    }
+    let part = |from: usize, to: usize| &stamp[from..to];
     Some(format!(
         "{}-{}-{}T{}:{}:{}Z",
-        digits(0, 4)?,
-        digits(4, 6)?,
-        digits(6, 8)?,
-        digits(9, 11)?,
-        digits(11, 13)?,
-        digits(13, 15)?
+        part(0, 4),
+        part(4, 6),
+        part(6, 8),
+        part(9, 11),
+        part(11, 13),
+        part(13, 15)
     ))
 }
 
@@ -91,16 +99,17 @@ pub fn guard(data_dir: &Path) -> io::Result<File> {
     paths::lock(&data_dir.join(LOCK))
 }
 
-/// Whether the newest copy is old enough for another.
+/// Whether no copy was made in the last day. One dated well ahead of now, by a clock since
+/// set back, does not count.
 fn due(data_dir: &Path) -> bool {
-    let age = |backup: &Backup| {
-        let made = fs::metadata(&backup.path).and_then(|m| m.modified()).ok()?;
-        SystemTime::now().duration_since(made).ok()
+    let lately = |backup: &Backup| {
+        let made = fs::metadata(&backup.path).and_then(|m| m.modified());
+        made.is_ok_and(|made| match SystemTime::now().duration_since(made) {
+            Ok(age) => age < DAY,
+            Err(ahead) => ahead.duration() < SKEW,
+        })
     };
-    data_dir.join("rusty-mem.db").is_file()
-        && list(data_dir)
-            .first()
-            .is_none_or(|newest| age(newest).is_some_and(|age| age >= DAY))
+    data_dir.join("rusty-mem.db").is_file() && !list(data_dir).iter().any(lately)
 }
 
 /// Starts the day's copy, if it is due, in a process of its own: no chat waits for it.
@@ -119,13 +128,20 @@ pub fn start_if_due(data_dir: &Path, config: &Config) {
 /// `rusty-mem backup` with the arguments after it.
 pub fn command(data_dir: &Path, args: &[String]) -> Outcome {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let keep = config::load(data_dir).backups();
+    let config = config::load(data_dir);
+    // How many to keep, or none where nothing is to be removed: daily backups are off, or
+    // what was asked for cannot be read.
+    let unknown = config.config_unread || config.backups_unread;
+    let keep = if unknown { 0 } else { config.backups() };
     match args[..] {
         [] => {
             let _guard = guard(data_dir)?;
             let made = make(data_dir, "")?;
-            prune(data_dir, keep);
+            prune(data_dir, keep, &made);
             println!("Saved {}", made.display());
+            for problem in &config.problems {
+                eprintln!("rusty-mem: {problem}");
+            }
         }
         ["--list"] => {
             let found = list(data_dir);
@@ -139,14 +155,14 @@ pub fn command(data_dir: &Path, args: &[String]) -> Outcome {
             }
             println!("They are in {}.", folder(data_dir).display());
         }
-        ["--if-due"] => if_due(data_dir, keep),
+        ["--if-due"] => if_due(data_dir, config.backups(), keep),
         _ => return Err(USAGE.into()),
     }
     Ok(true)
 }
 
 /// The detached run: it says nothing, and leaves it to another that is already at it.
-fn if_due(data_dir: &Path, keep: usize) {
+fn if_due(data_dir: &Path, wanted: usize, keep: usize) {
     // So as not to hold open the folder of the chat whose hook started this.
     let _ = env::set_current_dir(data_dir);
     let Ok(lock) = private_file()
@@ -160,11 +176,13 @@ fn if_due(data_dir: &Path, keep: usize) {
     if lock.try_lock().is_err() {
         return;
     }
-    if keep == 0 || !due(data_dir) {
+    // Left by a restore that was cut off: one at work holds the lock.
+    let _ = fs::remove_dir_all(folder(data_dir).join(STAGING));
+    if wanted == 0 || !due(data_dir) {
         return;
     }
     match make(data_dir, "") {
-        Ok(_) => prune(data_dir, keep),
+        Ok(made) => prune(data_dir, keep, &made),
         Err(why) => log::write(data_dir, &scrub::scrub(&format!("backup: {why}"))),
     }
 }
@@ -248,12 +266,13 @@ fn check(file: &Path) -> Result<i64, String> {
     }
 }
 
-/// Removes all but the newest `keep`; none with 0, which is daily backups turned off.
-fn prune(data_dir: &Path, keep: usize) {
+/// Removes all but `made` and the newest others, `keep` in all; none with 0.
+fn prune(data_dir: &Path, keep: usize, made: &Path) {
     if keep == 0 {
         return;
     }
-    for old in list(data_dir).iter().skip(keep) {
+    let others = list(data_dir).into_iter().filter(|old| old.path != made);
+    for old in others.skip(keep - 1) {
         if let Err(e) = fs::remove_file(&old.path) {
             log::write(
                 data_dir,
@@ -279,11 +298,24 @@ fn remove_matching(folder: &Path, wanted: impl Fn(&str) -> bool) -> (usize, Vec<
     (removed, failed)
 }
 
+/// How many databases `remove_all` would remove: the copies and any damaged one moved aside.
+pub fn count(data_dir: &Path) -> usize {
+    fs::read_dir(folder(data_dir))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (name.starts_with(PREFIX) || name.starts_with(DAMAGED)) && name.ends_with(".db")
+        })
+        .count()
+}
+
 /// Removes every copy, finished or not, and the folder if that empties it. Returns how many
 /// finished ones went, and what could not be removed. The caller holds the lock.
 pub fn remove_all(data_dir: &Path) -> (usize, Vec<String>) {
     let folder = folder(data_dir);
-    let finished = list(data_dir).len();
+    let finished = count(data_dir);
     let (_, mut failed) = remove_matching(&folder, |_| true);
     let staging = folder.join(STAGING);
     if staging.is_dir()
@@ -293,7 +325,7 @@ pub fn remove_all(data_dir: &Path) -> (usize, Vec<String>) {
     }
     // Only if empty.
     let _ = fs::remove_dir(&folder);
-    (finished - list(data_dir).len(), failed)
+    (finished.saturating_sub(count(data_dir)), failed)
 }
 
 /// The bytes free where `folder` is, if that can be told.
@@ -335,13 +367,32 @@ fn measured(folder: &Path) -> Option<u64> {
         .arg(folder)
         .output()
         .ok()?;
-    let text = String::from_utf8(output.stdout).ok()?;
-    let free: u64 = text
-        .lines()
-        .nth(1)?
-        .split_whitespace()
-        .nth(3)?
-        .parse()
-        .ok()?;
-    free.checked_mul(1024)
+    df_free(&String::from_utf8(output.stdout).ok()?)
+}
+
+/// The bytes free by what `df -Pk` says. The figure is the one before the percentage, since
+/// the name of a filesystem may have spaces in it.
+#[cfg(any(unix, test))]
+fn df_free(text: &str) -> Option<u64> {
+    let words: Vec<&str> = text.lines().nth(1)?.split_whitespace().collect();
+    let number = |word: &str| word.parse::<u64>().ok();
+    let found = words.windows(4).find(|four| {
+        four[..3].iter().all(|word| number(word).is_some()) && four[3].ends_with('%')
+    })?;
+    number(found[2])?.checked_mul(1024)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn free_space_is_read_past_a_name_with_spaces() {
+        let head = "Filesystem 1024-blocks Used Available Capacity Mounted on\n";
+        for name in ["/dev/sda1", "//host/My Shared Folder", "map auto 2024"] {
+            let text = format!("{head}{name} 1000 600 400 60% /mnt/a b\n");
+            assert_eq!(df_free(&text), Some(400 * 1024), "{name}");
+        }
+        assert_eq!(df_free(head), None);
+    }
 }

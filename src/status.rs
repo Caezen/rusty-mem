@@ -60,8 +60,14 @@ pub fn report() -> Report {
         true => Vec::new(),
         false => missing_hooks(&hooks, &events),
     };
-    if !unread && events_without(&hooks, &events) {
-        attention.push("Hooks are not installed; run `rusty-mem install`.".to_string());
+    let without = events_without(&hooks, &events);
+    if !unread && !without.is_empty() {
+        let what = match &without[..] {
+            _ if hooks.is_empty() => "Hooks are".to_string(),
+            [one] => format!("The {one} hook is"),
+            several => format!("The {} hooks are", several.join(", ")),
+        };
+        attention.push(format!("{what} not installed; run `rusty-mem install`."));
     }
     if settings.as_ref().is_some_and(Settings::hooks_disabled) {
         attention.push(
@@ -145,11 +151,11 @@ fn missing_hooks(hooks: &[&Value], events: &[&'static str]) -> Vec<&'static str>
     missing
 }
 
-/// Whether some event has no hook of ours at all.
-fn events_without(hooks: &[&Value], events: &[&str]) -> bool {
-    !events
-        .iter()
-        .all(|event| hooks.iter().any(|hook| hook["args"][1] == *event))
+/// The events with no hook of ours at all.
+fn events_without(hooks: &[&Value], events: &[&'static str]) -> Vec<&'static str> {
+    let mut without = events.to_vec();
+    without.retain(|event| !hooks.iter().any(|hook| hook["args"][1] == *event));
+    without
 }
 
 /// The last lines of the log.

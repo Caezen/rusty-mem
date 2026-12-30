@@ -25,6 +25,8 @@ pub struct Config {
     pub machine_name: Option<String>,
     /// How many backups to keep, if not the default; see `backups`.
     pub backups: Option<usize>,
+    /// `backups` was not a number, so none is to be pruned.
+    pub backups_unread: bool,
     /// `file_history` is `false`: nothing is told as a file is read.
     pub file_history_off: bool,
     /// `as_it_goes` is `false`: a chat is summarised only when it ends or compacts.
@@ -76,10 +78,25 @@ fn load_from(data_dir: &Path, claude_dir: Option<&Path>, home: Option<&Path>) ->
             Value::Null => {}
             number => match number.as_u64() {
                 Some(number) => config.backups = Some(number as usize),
-                None => config.broken(&file, "backups is not a number of backups to keep"),
+                None => {
+                    let file = file.display();
+                    let why = format!("{file}: backups is not a number; none will be removed");
+                    config.problems.push(why);
+                    config.backups_unread = true;
+                }
             },
         }
-        config.file_history_off = value["file_history"].as_bool() == Some(false);
+        config.file_history_off = match &value["file_history"] {
+            Value::Null => false,
+            Value::Bool(on) => !on,
+            // Perhaps meant as off; less is told that way.
+            _ => {
+                let file = file.display();
+                let why = format!("{file}: file_history is not true or false; taken as false");
+                config.problems.push(why);
+                true
+            }
+        };
         let text = |name: &str| value[name].as_str().filter(|text| !text.is_empty());
         config.model = text("model").map(str::to_string);
         config.machine_name = text("machine_name").map(str::to_string);

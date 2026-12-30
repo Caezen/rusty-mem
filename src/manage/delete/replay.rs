@@ -7,38 +7,41 @@ use rusqlite::{Connection, OptionalExtension, Transaction};
 
 use super::{forget_chat, forget_import, forget_record, forget_row};
 use crate::store::Store;
-use crate::store::deleted::{CHAT, ID, IMPORT, RECORD, hash, mark};
+use crate::store::deleted::{CHAT, CHAT_OF, ID, IMPORT, RECORD, hash, mark};
+
+/// Whether two are copies of one database, so that a number means the same thing in both.
+pub fn same_database(one: &Connection, other: &Connection) -> rusqlite::Result<bool> {
+    let id = |conn: &Connection| {
+        conn.query_row(
+            "SELECT value FROM meta WHERE key = 'database_id'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+    };
+    Ok(id(one)?.is_some_and(|one| id(other).is_ok_and(|other| other == Some(one))))
+}
 
 /// Applies the deletions recorded in `from` to `to`, and takes over how far its numbers had
-/// got. With `current`, `from` is the database being replaced, whose written summaries carry
-/// over too.
-pub fn apply_deleted(
-    to: &mut Store,
-    from: &Connection,
-    current: bool,
-) -> Result<(), Box<dyn Error>> {
+/// got. What is named by a number is only applied within one database.
+pub fn apply_deleted(to: &mut Store, from: &Connection) -> Result<(), Box<dyn Error>> {
+    let same = same_database(to.conn(), from)?;
     let listed = from
         .prepare("SELECT kind, key, at FROM deleted")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<Vec<(String, String, String)>>>()?;
     let going = rows(
         from,
-        "SELECT key, value FROM meta WHERE key LIKE 'note_going:%'",
+        "SELECT key, value FROM meta WHERE key LIKE 'note_going:%' AND ?1",
+        same,
     )?;
     let numbers = from
         .prepare("SELECT name, seq FROM sqlite_sequence")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<Vec<(String, i64)>>>()?;
-    let unwritten = match current {
-        true => Some(
-            from.prepare("SELECT id FROM summaries WHERE NOT written")?
-                .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<Vec<i64>>>()?,
-        ),
-        false => None,
-    };
     to.write(|tx| -> rusqlite::Result<()> {
-        for (kind, key, at) in &listed {
+        let by_number = |kind: &str| kind == ID || kind == CHAT_OF;
+        for (kind, key, at) in listed.iter().filter(|(kind, ..)| same || !by_number(kind)) {
             tx.execute(
                 "INSERT OR IGNORE INTO deleted(kind, key, at) VALUES (?1, ?2, ?3)",
                 (kind, key, at),
@@ -63,24 +66,14 @@ pub fn apply_deleted(
                 )?;
             }
         }
-        // One that has had its notes written since, or has been deleted, is not written
-        // again: a note deleted afterwards would come back.
-        if let Some(unwritten) = &unwritten {
-            let ids: Vec<String> = unwritten.iter().map(i64::to_string).collect();
-            let sql = format!(
-                "UPDATE summaries SET written = 1 WHERE NOT written AND id NOT IN ({})",
-                ids.join(", ")
-            );
-            tx.execute(&sql, [])?;
-        }
         Ok(())
     })?;
     Ok(())
 }
 
-fn rows(conn: &Connection, sql: &str) -> rusqlite::Result<Vec<(String, String)>> {
+fn rows(conn: &Connection, sql: &str, same: bool) -> rusqlite::Result<Vec<(String, String)>> {
     conn.prepare(sql)?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map([same], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect()
 }
 

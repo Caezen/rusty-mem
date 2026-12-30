@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
 
-use super::{BUSY, DAMAGED, STAGING, check, folder, guard, list, make, stamp};
+use super::{BUSY, DAMAGED, STAGING, carry, check, folder, guard, list, make, stamp};
 use crate::manage::{Outcome, apply_deleted};
 use crate::paths::{create_private_dir, private_file};
 use crate::store::Store;
@@ -69,12 +69,21 @@ fn find(data_dir: &Path, written: &str) -> Result<PathBuf, String> {
         return Err(refused("there is no such file".to_string()));
     }
     let version = check(&file).map_err(refused)?;
-    if !(1..=store::VERSION).contains(&version) {
+    if !(1..=store::VERSION).contains(&version) || !ours(&file) {
         return Err(refused(format!(
             "it is not a Rusty-Mem database this version can read (version {version})"
         )));
     }
     Ok(file)
+}
+
+/// Whether it has the tables every version of ours has had.
+fn ours(file: &Path) -> bool {
+    let sql = "SELECT count(*) FROM sqlite_schema WHERE type = 'table'
+        AND name IN ('meta', 'projects', 'sessions', 'sources', 'records')";
+    open_to_read(file)
+        .and_then(|db| db.query_row(sql, [], |r| r.get::<_, i64>(0)))
+        .is_ok_and(|tables| tables == 5)
 }
 
 /// Asks at a terminal; anything but yes is no.
@@ -86,8 +95,8 @@ fn confirmed(file: &Path) -> Result<bool, Box<dyn std::error::Error>> {
     }
     println!(
         "The database will be replaced by {}. What has been stored since it was made will go, \
-         except what you have deleted, which stays deleted. The database as it is now is kept \
-         as one more backup.",
+         and is not read from the transcripts again; what you have deleted stays deleted. The \
+         database as it is now is kept as one more backup.",
         file.display()
     );
     print!("Restore it? [y/N] ");
@@ -128,23 +137,29 @@ fn restore(data_dir: &Path, chosen: &Path, staging: &Path) -> Outcome {
         let kept = make(data_dir, "-before-restore")?;
         println!("The database as it was is kept as {}", kept.display());
     }
-    // What has been deleted is listed in the database and in any copy made since. A sound
-    // database must be read, or nothing is changed.
-    let mut unread = false;
+    // What has been deleted is listed in the database and in any copy made since, and the
+    // database says what has been read and summarised. A sound one must be read, or nothing
+    // is changed.
+    let mut carried = false;
     if live.is_file() {
-        let applied = open_to_read(&live)
-            .map_err(Into::into)
-            .and_then(|conn| apply_deleted(&mut ready, &conn, true));
-        match applied {
+        let read = open_to_read(&live).map_err(Into::into).and_then(|conn| {
+            apply_deleted(&mut ready, &conn)?;
+            Ok::<_, Box<dyn std::error::Error>>(carry::carry(&mut ready, &conn)?)
+        });
+        match read {
             Err(e) if sound => return Err(format!("Nothing was changed: {e}").into()),
-            applied => unread = applied.is_err(),
+            read => carried = read.is_ok(),
         }
     }
+    let unread = live.is_file() && !carried;
     for backup in list(data_dir) {
         // One that cannot be read has nothing to add.
         let _ = open_to_read(&backup.path)
             .map_err(Into::into)
-            .and_then(|conn| apply_deleted(&mut ready, &conn, false));
+            .and_then(|conn| apply_deleted(&mut ready, &conn));
+    }
+    if !carried {
+        carry::nothing_again(&mut ready)?;
     }
     // The notes and chat files as they are now, not as they were.
     notes::refresh_configured(&mut ready, data_dir);

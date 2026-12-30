@@ -257,6 +257,7 @@ fn several_processes_can_upgrade_a_version_4_database_at_once() {
             .unwrap()
             .execute_batch(
                 "DROP INDEX records_by_path; DROP INDEX summaries_by_session; DROP TABLE history_shown;
+                 DELETE FROM meta WHERE key = 'database_id';
                  PRAGMA user_version = 4;",
             )
             .unwrap();

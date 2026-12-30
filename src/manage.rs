@@ -23,8 +23,8 @@ use crate::store::Store;
 mod delete;
 mod files;
 mod plan;
-pub(crate) use delete::apply_deleted;
 pub use delete::{Target, delete};
+pub(crate) use delete::{apply_deleted, same_database};
 use files::{memory_folders, own_note};
 
 /// An editor gone sooner than this, with nothing changed, has most likely only handed the

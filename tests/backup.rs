@@ -232,16 +232,14 @@ fn restore_brings_back_and_keeps_what_was_there() {
     let kept = copies(&home).pop().unwrap();
     assert!(name(&kept).contains("before-restore"), "{kept:?}");
     assert_eq!(count(&kept, "SELECT count(*) FROM records"), 2);
-    // What was lost is read from the transcript again, under a number never used before.
-    read_again(&home, "s1");
+    // What was said since is not read from the transcript again, and the number it had is
+    // not used for what comes next.
+    home.hook("Stop", "s1");
+    assert_eq!(records(&home), 1);
+    home.write("s1", None, &[prompt("third words")]);
+    home.hook("Stop", "s1");
     assert_eq!(records(&home), 2);
     assert!(home.number("SELECT max(id) FROM records") > 2);
-    assert_eq!(
-        ok(&home, &["search", "second"])
-            .matches("second words")
-            .count(),
-        1
-    );
 }
 
 #[test]
@@ -336,7 +334,9 @@ fn a_damaged_database_is_restored_over() {
     assert_eq!(records(&home), 1);
     // Numbers that a newer copy shows were used are not used again.
     assert!(newer.exists());
-    read_again(&home, "s1");
+    home.write("s1", None, &[prompt("third words")]);
+    home.hook("Stop", "s1");
+    assert_eq!(records(&home), 2);
     assert!(home.number("SELECT max(id) FROM records") > used);
 }
 
@@ -383,4 +383,128 @@ fn status_shows_the_backups() {
     home.config(json!({"backups": 0}));
     let text = said(&run(&home, &["status"]));
     assert!(text.contains("daily backups are off"), "{text}");
+}
+
+/// Fills the folder past what is kept, then says the setting and makes one more.
+fn three_then(home: &Home, config: &str) -> String {
+    for _ in 0..3 {
+        backup(home);
+    }
+    fs::write(home.data().join("config.json"), config).unwrap();
+    let output = run(home, &["backup"]);
+    assert!(output.status.success(), "{output:?}");
+    said(&output)
+}
+
+#[test]
+fn nothing_is_pruned_when_the_number_to_keep_is_not_known() {
+    for (config, named) in [
+        ("{ not json", "config.json"),
+        (r#"{"backups": "1"}"#, "backups"),
+        (r#"{"backups": -1}"#, "backups"),
+    ] {
+        let home = installed();
+        let text = three_then(&home, config);
+        assert!(text.contains(named), "{config}: {text}");
+        assert_eq!(copies(&home).len(), 4, "{config}");
+    }
+}
+
+#[test]
+fn only_files_named_as_ours_are_pruned() {
+    let home = installed();
+    backup(&home);
+    let others = [
+        "rusty-mem-20200101-000000-000 copy.db",
+        "rusty-mem-20200101-000000-000-mine.db",
+        "rusty-mem-20200101-000000.db",
+    ]
+    .map(|name| folder(&home).join(name));
+    for file in &others {
+        fs::write(file, "kept by hand").unwrap();
+    }
+    home.config(json!({"backups": 1}));
+    ok(&home, &["backup"]);
+    for file in &others {
+        assert!(file.exists(), "{file:?}");
+    }
+    assert_eq!(copies(&home).len(), 4);
+}
+
+#[test]
+fn a_backup_dated_in_the_future_does_not_stop_the_daily_one() {
+    let home = installed();
+    let copy = backup(&home);
+    let future = folder(&home).join("rusty-mem-20990101-000000-000.db");
+    fs::rename(copy, &future).unwrap();
+    let open = fs::File::options().append(true).open(&future).unwrap();
+    open.set_modified(SystemTime::now() + Duration::from_secs(30 * 24 * 3600))
+        .unwrap();
+    drop(open);
+    home.hook("SessionStart", "s1");
+    wait_for(&home, 2);
+    // And it does not crowd out the ones made after it.
+    home.config(json!({"backups": 1}));
+    let before = copies(&home);
+    ok(&home, &["backup"]);
+    assert!(copies(&home).iter().any(|copy| !before.contains(copy)));
+}
+
+#[test]
+fn the_daily_run_clears_what_a_restore_left() {
+    let home = installed();
+    let staging = folder(&home).join("restore-staging");
+    fs::create_dir_all(&staging).unwrap();
+    fs::write(staging.join("rusty-mem.db"), "half made").unwrap();
+    ok(&home, &["backup", "--if-due"]);
+    assert!(!staging.exists());
+}
+
+#[test]
+fn backups_are_not_removed_without_being_asked_about() {
+    let home = installed();
+    home.write("s1", None, &[prompt(&format!("{WORD} one")), prompt("two")]);
+    home.hook("Stop", "s1");
+    let item = id(&home, "prompt", WORD);
+    ok(&home, &["delete", &item, "--yes"]);
+    backup(&home);
+    backup(&home);
+    // Nothing is left to delete, and there is no terminal.
+    let refused = run(&home, &["delete", &item, "--backups"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(said(&refused).contains("--yes"), "{refused:?}");
+    assert!(said(&refused).contains("2 backups"), "{refused:?}");
+    let no = answer(&home, &["delete", &item, "--backups"], "n\n");
+    assert!(said(&no).contains("2 backups"), "{no:?}");
+    assert_eq!(copies(&home).len(), 2);
+    let yes = answer(&home, &["delete", &item, "--backups"], "y\n");
+    assert!(said(&yes).contains("Removed 2 backups"), "{yes:?}");
+    assert!(copies(&home).is_empty());
+    // And with something to delete, how many backups go is said before asking.
+    backup(&home);
+    let other = id(&home, "prompt", "two");
+    let no = answer(&home, &["delete", &other, "--backups"], "n\n");
+    let text = said(&no);
+    let at = |part: &str| text.find(part).unwrap_or_else(|| panic!("{part}: {text}"));
+    assert!(at("1 backup") < at("[y/N]"), "{text}");
+    assert_eq!(copies(&home).len(), 1);
+}
+
+#[test]
+fn delete_data_waits_for_a_copy_being_made() {
+    let home = installed();
+    let copy = backup(&home);
+    let lock = fs::File::create(home.data().join("backup.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut uninstall = home
+        .command(&["uninstall", "--delete-data"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_secs(2));
+    assert!(copy.exists() && home.data().join("rusty-mem.db").exists());
+    assert!(uninstall.try_wait().unwrap().is_none());
+    drop(lock);
+    assert!(uninstall.wait().unwrap().success());
+    assert!(!home.data().exists());
 }

@@ -4,8 +4,8 @@
 
 use std::env;
 use std::error::Error;
-use std::fs::{self, File, TryLockError};
-use std::io::{self, BufRead, ErrorKind, IsTerminal, Write};
+use std::fs::{self, TryLockError};
+use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::process;
 use std::time::Duration;
@@ -26,8 +26,10 @@ use crate::store::deleted::{
 };
 use crate::{index, notes, summary};
 
+mod asking;
 mod replay;
-pub(crate) use replay::apply_deleted;
+use asking::{confirmed, copies_left, remove_backups};
+pub(crate) use replay::{apply_deleted, same_database};
 
 /// How long emptying the log waits for another process to finish with it.
 const WAIT: Duration = Duration::from_secs(5);
@@ -64,10 +66,18 @@ pub fn delete(
             true => println!("Nothing left to delete."),
             false => println!("{}", log_left(data_dir)),
         }
-        let removed = match backups && !dry_run {
-            true => remove_backups(&backup::guard(data_dir)?, data_dir),
-            false => true,
-        };
+        let mut removed = true;
+        let copies = backup::count(data_dir);
+        if backups && copies > 0 {
+            println!("{}", copies_left(copies, true));
+        }
+        if backups && !dry_run {
+            if copies > 0 && !yes && !confirmed()? {
+                println!("Nothing was deleted.");
+                return Ok(false);
+            }
+            removed = remove_backups(&backup::guard(data_dir)?, data_dir);
+        }
         return Ok(emptied && removed);
     }
     print!("This will be deleted:\n{}", plan.shown);
@@ -77,13 +87,16 @@ pub fn delete(
             println!("  {problem}");
         }
     }
-    let copies = backup::list(data_dir).len();
+    let copies = backup::count(data_dir);
     if dry_run {
         if copies > 0 {
             println!("{}", copies_left(copies, backups));
         }
         println!("Dry run: nothing was deleted.");
         return Ok(plan.problems.is_empty());
+    }
+    if backups && copies > 0 {
+        println!("{}", copies_left(copies, true));
     }
     if !yes && !confirmed()? {
         println!("Nothing was deleted.");
@@ -116,44 +129,6 @@ pub fn delete(
         println!("{}", copies_left(copies, false));
     }
     Ok(problems.is_empty() && emptied && removed)
-}
-
-fn copies_left(copies: usize, going: bool) -> String {
-    let backups = if copies == 1 { "backup" } else { "backups" };
-    match going {
-        true => format!("{copies} {backups} of the database would be removed too."),
-        false => format!(
-            "Copies of it may remain in {copies} {backups} of the database until they age out; \
-             run the command again with `--backups` to remove them now. A restore does not \
-             bring back what was deleted."
-        ),
-    }
-}
-
-/// Removes every backup; false if one is left. The lock is held.
-fn remove_backups(_guard: &File, data_dir: &Path) -> bool {
-    let (removed, failed) = backup::remove_all(data_dir);
-    let backups = if removed == 1 { "backup" } else { "backups" };
-    println!("Removed {removed} {backups}.");
-    for problem in &failed {
-        eprintln!("rusty-mem: {problem}");
-    }
-    failed.is_empty()
-}
-
-/// Asks at a terminal; anything but yes is no.
-fn confirmed() -> Result<bool, Box<dyn Error>> {
-    // Tests have no terminal; a released program does not read the variable.
-    let pretend = cfg!(debug_assertions) && env::var_os("RUSTY_MEM_TEST_TERMINAL").is_some();
-    if !(pretend || io::stdin().is_terminal()) {
-        return Err("Nothing was deleted: there is no terminal to ask at, so add --yes.".into());
-    }
-    print!("Delete this? [y/N] ");
-    io::stdout().flush()?;
-    let mut answer = String::new();
-    io::stdin().lock().read_line(&mut answer)?;
-    let answer = answer.trim().to_ascii_lowercase();
-    Ok(answer == "y" || answer == "yes")
 }
 
 /// Removes everything in the plan, holding the database's write lock throughout, so that no

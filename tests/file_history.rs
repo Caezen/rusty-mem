@@ -385,3 +385,29 @@ fn doc(
         .execute((id, body))
         .unwrap();
 }
+
+#[test]
+fn after_compaction_a_file_is_told_of_again() {
+    let home = home();
+    chat(&home, "s1", "Mended the quay", &["quay.rs"]);
+    let path = file(&home, "quay.rs");
+    assert!(context(&read(&home, "s2", &path)).contains("quay"));
+    assert!(context(&read(&home, "s3", &path)).contains("quay"));
+    assert_eq!(read(&home, "s2", &path), "");
+    home.write("s2", None, &[prompt("Look at the quay")]);
+    home.hook("PreCompact", "s2");
+    assert!(context(&read(&home, "s2", &path)).contains("quay"));
+    // Only the chat that compacted forgets.
+    assert_eq!(read(&home, "s3", &path), "");
+}
+
+#[test]
+fn a_setting_that_is_not_true_or_false_is_reported_and_taken_as_off() {
+    let home = home();
+    chat(&home, "s1", "Mended the quay", &["quay.rs"]);
+    home.config(json!({"file_history": "false"}));
+    assert_eq!(read(&home, "s2", &file(&home, "quay.rs")), "");
+    let status = home.command(&["status"]).output().unwrap();
+    let said = String::from_utf8_lossy(&status.stdout);
+    assert!(said.contains("file_history is not true or false"), "{said}");
+}
