@@ -1,6 +1,7 @@
 //! What is kept of a row of claude-mem's: its kind, title, body and the text its meaning is
 //! taken from, all scrubbed.
 
+use crate::private::{hide, nothing_left};
 use crate::scrub::scrub;
 
 /// The most characters of a body, of a title and of a kind that are kept.
@@ -17,17 +18,31 @@ pub(super) struct Words {
     pub meaning: Option<String>,
 }
 
-/// What is kept of a row, scrubbed; `None` if it says nothing.
+/// What is kept of a row, scrubbed; `None` if it says nothing, or all it says is private.
 ///
 /// The meaning comes from the fields that tell what happened: with every field in it, search
 /// finds the right item less often. All of them are still found by word.
 pub(super) fn words(fields: &[String]) -> Option<Words> {
+    // A list is read before what is private in it is hidden, which could break it.
+    let fields: Vec<String> = fields
+        .iter()
+        .enumerate()
+        .map(|(at, field)| match (fields.len(), at) {
+            (7, 4) => hide(&list(field.trim(), "\n")),
+            (7, 5) => hide(&list(field.trim(), ", ")),
+            (1, _) => hide(&without_reminders(field)),
+            _ => hide(field),
+        })
+        .collect();
     let fields: Vec<&str> = fields.iter().map(|field| field.trim()).collect();
+    // An observation's first field is its type, which says nothing by itself.
+    let said = &fields[usize::from(fields.len() == 7)..];
+    if said.iter().all(|field| nothing_left(field)) {
+        return None;
+    }
     let (kind, title, body, meaning) = match fields[..] {
         [kind, title, subtitle, narrative, facts, files, text] => {
-            let facts = list(facts, "\n");
-            let files = list(files, ", ");
-            let mut parts = vec![subtitle, narrative, &facts];
+            let mut parts = vec![subtitle, narrative, facts];
             let modified = format!("Modified: {files}");
             if !files.is_empty() {
                 parts.push(&modified);
@@ -35,7 +50,7 @@ pub(super) fn words(fields: &[String]) -> Option<Words> {
             if narrative.is_empty() && facts.is_empty() {
                 parts.push(text);
             }
-            let told = match (narrative, facts.as_str()) {
+            let told = match (narrative, facts) {
                 ("", "") => text,
                 ("", facts) => facts,
                 (narrative, _) => narrative,
@@ -78,16 +93,12 @@ pub(super) fn words(fields: &[String]) -> Option<Words> {
                 Some(meaning),
             )
         }
-        [prompt] => {
-            let prompt = without_reminders(prompt);
-            let prompt = prompt.trim();
-            (
-                "prompt".to_string(),
-                prompt.to_string(),
-                prompt.to_string(),
-                None,
-            )
-        }
+        [prompt] => (
+            "prompt".to_string(),
+            prompt.to_string(),
+            prompt.to_string(),
+            None,
+        ),
         _ => return None,
     };
     let title = first_line(&scrub(&title), TITLE);

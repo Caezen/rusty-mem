@@ -7,6 +7,7 @@ use std::time::SystemTime;
 use rusqlite::Connection;
 
 use crate::notes::parse::parse;
+use crate::private::hide;
 use crate::scrub::scrub;
 
 /// The most one summary is given, in bytes.
@@ -43,7 +44,7 @@ pub(super) fn build(
     let earlier = earlier(conn, session, from)?;
     let mut listed = String::new();
     for (name, description) in notes {
-        let line = format!("- {name}: {}\n", scrub(description));
+        let line = format!("- {name}: {}\n", scrub(&hide(description)));
         if listed.len() + line.len() > NOTES {
             break;
         }
@@ -91,7 +92,7 @@ fn earlier(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<Strin
         for line in body.lines() {
             part += &format!("  - {line}\n");
         }
-        let part = scrub(&part);
+        let part = scrub(&hide(&part));
         used += part.len();
         if used > EARLIER {
             break;
@@ -117,7 +118,7 @@ fn read(conn: &Connection, session: i64, (from, to): (i64, i64)) -> rusqlite::Re
     let mut chat = Chat::default();
     while let Some(row) = rows.next()? {
         let subagent: bool = row.get(0)?;
-        let text = scrub(&row.get::<_, String>(2)?);
+        let text = scrub(&hide(&row.get::<_, String>(2)?));
         match row.get::<_, String>(1)?.as_str() {
             "prompt" if !subagent => chat.main += &format!("User: {text}\n"),
             "reply" if !subagent => chat.main += &format!("Claude: {text}\n"),

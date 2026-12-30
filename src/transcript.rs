@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
+use crate::private::{self, Hider};
 use crate::scrub::{is_secret_path, scrub};
 
 const MESSAGE_LIMIT: usize = 8000;
@@ -86,11 +87,12 @@ pub fn parse_line(line: &[u8]) -> Vec<Record> {
         at: value["timestamp"].as_str().unwrap_or_default().to_string(),
     };
     let content = &value["message"]["content"];
+    let mut hider = Hider::default();
     if let Some(text) = content.as_str() {
         let (kind, text) = if user {
-            (Kind::Prompt, prompt_text(text))
+            (Kind::Prompt, prompt_text(text, &mut hider))
         } else {
-            (Kind::Reply, reply_text(text))
+            (Kind::Reply, reply_text(text, &mut hider))
         };
         return text
             .map(|t| record(0, kind, t, None, None))
@@ -103,11 +105,11 @@ pub fn parse_line(line: &[u8]) -> Vec<Record> {
         .enumerate()
         .filter_map(|(i, block)| match (block["type"].as_str()?, user) {
             ("text", true) => {
-                let text = prompt_text(block["text"].as_str()?)?;
+                let text = prompt_text(block["text"].as_str()?, &mut hider)?;
                 Some(record(i, Kind::Prompt, text, None, None))
             }
             ("text", false) => {
-                let text = reply_text(block["text"].as_str()?)?;
+                let text = reply_text(block["text"].as_str()?, &mut hider)?;
                 Some(record(i, Kind::Reply, text, None, None))
             }
             ("tool_use", false) => {
@@ -142,6 +144,7 @@ fn queued_prompt(value: &Value) -> Vec<Record> {
             .collect(),
         None => prompt.as_str().map(|text| (0, text)).into_iter().collect(),
     };
+    let mut hider = Hider::default();
     texts
         .into_iter()
         .filter_map(|(i, text)| {
@@ -149,7 +152,7 @@ fn queued_prompt(value: &Value) -> Vec<Record> {
                 uid: format!("{id}:{i}:q"),
                 agent_id: None,
                 kind: Kind::Prompt,
-                text: prompt_text(text)?,
+                text: prompt_text(text, &mut hider)?,
                 tool: None,
                 path: None,
                 at: value["timestamp"].as_str().unwrap_or_default().to_string(),
@@ -166,17 +169,20 @@ fn is_typed_by_the_person(value: &Value) -> bool {
     !flagged && origin.is_none_or(|kind| kind == "human")
 }
 
-fn prompt_text(raw: &str) -> Option<String> {
+/// A reminder is taken out first: one that only mentions the private tags would otherwise
+/// hide the prompt after it.
+fn prompt_text(raw: &str, hider: &mut Hider) -> Option<String> {
     let text = REMINDER.replace_all(raw, "");
-    let text = text.trim();
-    if HARNESS_PREFIXES.iter().any(|p| text.starts_with(p)) {
-        return None;
-    }
-    reply_text(text)
+    let hidden = hider.hide(&text);
+    let typed = !HARNESS_PREFIXES.iter().any(|p| text.trim().starts_with(p));
+    // A prompt that is only private is not kept.
+    (typed && !private::nothing_left(&hidden))
+        .then(|| clean(hidden.trim(), MESSAGE_LIMIT))
 }
 
-fn reply_text(raw: &str) -> Option<String> {
-    let text = raw.trim();
+fn reply_text(raw: &str, hider: &mut Hider) -> Option<String> {
+    let hidden = hider.hide(raw);
+    let text = hidden.trim();
     (!text.is_empty()).then(|| clean(text, MESSAGE_LIMIT))
 }
 
@@ -189,7 +195,7 @@ fn tool_use(name: &str, input: &Value) -> Option<(Kind, String, Option<String>)>
         }
         "Bash" | "PowerShell" => {
             let command = input["command"].as_str()?;
-            (Kind::Command, clean(command, COMMAND_LIMIT), None)
+            (Kind::Command, clean(&private::hide(command), COMMAND_LIMIT), None)
         }
         _ => {
             let path = path("file_path").or_else(|| path("path"));
@@ -204,7 +210,7 @@ fn clean_path(path: &str) -> String {
     } else {
         path
     };
-    scrub(kept)
+    scrub(&private::hide(kept))
 }
 
 /// Scrubs, then shortens to `limit` characters: a secret cut in half would escape scrubbing.

@@ -16,6 +16,7 @@ pub mod mcp;
 pub mod note_writer;
 pub mod notes;
 pub mod paths;
+pub mod private;
 pub mod project;
 pub mod scrub;
 pub mod search;
