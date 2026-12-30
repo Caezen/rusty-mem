@@ -25,8 +25,9 @@ const SHORT: [&str; 17] = [
 /// The fewest characters before a full stop that ends a sentence.
 const LEAST: usize = 8;
 
-/// The arguments of `remember`, checked. Only `body` must be there.
-fn new_note(arguments: &Map<String, Value>) -> Result<NewNote, String> {
+/// The arguments of `remember`, checked, and whether private text was taken out of them.
+/// Only `body` must be there.
+fn new_note(arguments: &Map<String, Value>) -> Result<(NewNote, bool), String> {
     let part = |name: &str, limit: usize| match arguments.get(name) {
         None | Some(Value::Null) => Ok(String::new()),
         Some(value) => match value.as_str() {
@@ -54,8 +55,14 @@ fn new_note(arguments: &Map<String, Value>) -> Result<NewNote, String> {
     // Hidden before a title is made of the body. A tag left open in one part is still open
     // in the next.
     let mut hider = Hider::default();
-    let mut shown = |name: &str, limit: usize| {
-        let text = hider.hide(&part(name, limit)?);
+    let mut left_out = false;
+    // The part with the tag that is still open.
+    let mut open_in = None;
+    let mut shown = |name: &'static str, limit: usize| {
+        let written = part(name, limit)?;
+        let text = hider.hide(&written);
+        left_out |= text != written;
+        open_in = hider.is_open().then(|| open_in.unwrap_or(name));
         Ok::<_, String>(match nothing_left(&text) {
             true => String::new(),
             false => text,
@@ -65,9 +72,13 @@ fn new_note(arguments: &Map<String, Value>) -> Result<NewNote, String> {
     let description = shown("description", MAX_DESCRIPTION)?;
     let body = shown("body", MAX_PART)?;
     if body.is_empty() {
-        return Err(match part("body", MAX_PART)?.is_empty() {
-            true => "body is required, as text".to_string(),
-            false => "Not saved: nothing is left of the body once private text is out.".into(),
+        return Err(match open_in {
+            _ if part("body", MAX_PART)?.is_empty() => "body is required, as text".to_string(),
+            Some(name) if name != "body" => format!(
+                "Not saved: a <private> tag in the {name} is never closed, so it hides all \
+                 that follows. Close it, or write the word without the angle brackets."
+            ),
+            _ => "Not saved: nothing is left of the body once private text is out.".into(),
         });
     }
     let mut note = NewNote {
@@ -88,7 +99,7 @@ fn new_note(arguments: &Map<String, Value>) -> Result<NewNote, String> {
             note.description = shortened(&first, MAX_DESCRIPTION);
         }
     }
-    Ok(note)
+    Ok((note, left_out))
 }
 
 /// The first sentence, or line, of the first line that says anything, without the marks
@@ -159,7 +170,7 @@ pub(super) fn run_remember(
     data_dir: &Path,
     arguments: &Map<String, Value>,
 ) -> Result<String, String> {
-    let note = new_note(arguments)?;
+    let (note, left_out) = new_note(arguments)?;
     let projects = paths::projects_dir().ok_or("no home folder")?;
     let cwd = env::var_os("CLAUDE_PROJECT_DIR")
         .map(PathBuf::from)
@@ -194,6 +205,9 @@ pub(super) fn run_remember(
         .map_err(|e| format!("not saved: {e}"))?;
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
     let mut text = format!("Saved as {name}.");
+    if left_out {
+        text += " Private text was left out.";
+    }
     if replaces == Some(false) {
         text += " No note of that name was found, so nothing was replaced.";
     }

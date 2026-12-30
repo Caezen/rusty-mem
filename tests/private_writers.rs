@@ -102,3 +102,32 @@ fn import_writes_nothing_while_the_config_cannot_be_understood() {
     assert!(deleting::said(&out).contains("config.json"), "{out:?}");
     assert_eq!(held(&home.data(), WORD), Vec::<PathBuf>::new());
 }
+
+#[test]
+fn remember_says_when_something_was_left_out() {
+    let (mut server, _) = project();
+    let (text, error) = server.call(
+        "remember",
+        json!({"body": format!("Tides <private>{WORD}</private>")}),
+    );
+    assert!(
+        !error && text.contains("Private text was left out"),
+        "{text}"
+    );
+    let (text, error) = server.call("remember", json!({"body": "Tides turn."}));
+    assert!(!error && !text.contains("rivate"), "{text}");
+}
+
+#[test]
+fn an_open_tag_is_blamed_on_the_part_it_is_in() {
+    let (mut server, memory) = project();
+    let (text, error) = server.call(
+        "remember",
+        json!({"title": "<private>", "body": "The harbour closes at noon."}),
+    );
+    assert!(
+        error && text.contains("title") && !text.contains("body"),
+        "{text}"
+    );
+    assert_eq!(notes(&memory), 0);
+}
