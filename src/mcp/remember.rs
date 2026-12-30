@@ -1,7 +1,6 @@
 //! The `remember` tool: saves a memory note straight away.
 
-use std::env;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Map, Value};
 
@@ -10,6 +9,7 @@ use crate::note_writer::{self, NewNote, NoteKind, new_id, write_note};
 use crate::paths;
 use crate::project::{identify_in, notes_dir};
 use crate::scrub::scrub;
+use crate::todo::project_dir;
 
 /// The most characters `remember` takes for each part of a note.
 pub(super) const MAX_TITLE: usize = 80;
@@ -32,7 +32,8 @@ fn new_note(arguments: &Map<String, Value>) -> Result<NewNote, String> {
         Some(value) => match value.as_str() {
             Some("decision") => NoteKind::Decision,
             Some("lesson") => NoteKind::Lesson,
-            _ => return Err("kind must be decision or lesson, or left out".to_string()),
+            Some("note") => NoteKind::Note,
+            _ => return Err("kind must be decision, lesson or note".to_string()),
         },
     };
     let supersedes = match arguments.get("supersedes") {
@@ -102,11 +103,7 @@ pub(super) fn run_remember(
 ) -> Result<String, String> {
     let note = new_note(arguments)?;
     let projects = paths::projects_dir().ok_or("no home folder")?;
-    let cwd = env::var_os("CLAUDE_PROJECT_DIR")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .map_or_else(env::current_dir, Ok)
-        .map_err(|e| format!("the project folder is not known: {e}"))?;
+    let cwd = project_dir()?;
     let project = identify_in(&projects, &cwd);
     let dir = notes_dir(&projects, &project)
         .map_err(|e| format!("not saved: {e}"))?

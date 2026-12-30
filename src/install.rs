@@ -22,13 +22,14 @@ use settings::Settings;
 
 /// What `uninstall --delete-data` removes from the data folder. Nothing else is touched:
 /// the folder may have been put anywhere.
-const DATA: [&str; 7] = [
+const DATA: [&str; 8] = [
     "rusty-mem.db",
     "rusty-mem.db-wal",
     "rusty-mem.db-shm",
     "rusty-mem.log",
     "config.json",
     "summarise.lock",
+    "todo.lock",
     record::FILE,
 ];
 

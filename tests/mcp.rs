@@ -30,8 +30,9 @@ fn handshake_and_tool_list() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["search", "get", "timeline", "remember"]);
+    assert_eq!(names, ["search", "get", "timeline", "remember", "todo"]);
     assert_eq!(tools[3]["inputSchema"]["required"], json!(["body"]));
+    assert_eq!(tools[4]["inputSchema"]["required"], json!(["action"]));
     assert_eq!(tools[0]["inputSchema"]["required"], json!(["query"]));
     assert_eq!(tools[1]["inputSchema"]["required"], json!(["ids"]));
 }
@@ -263,7 +264,7 @@ fn remember_refuses_what_it_cannot_keep() {
     let mut server = Server::start();
     let memory = server.open_project();
     for (field, value) in [
-        ("kind", json!("note")),
+        ("kind", json!("rumour")),
         ("title", json!(7)),
         ("body", Value::Null),
         ("why", json!(3)),

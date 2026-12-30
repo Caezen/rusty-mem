@@ -10,9 +10,11 @@ use crate::store::Store;
 
 mod read;
 mod remember;
+mod todo;
 mod tools;
 use read::{run_get, run_search, run_timeline};
 use remember::run_remember;
+use todo::run_todo;
 use tools::tools;
 
 /// Longer requests are refused.
@@ -118,6 +120,7 @@ fn call(data_dir: &Path, params: &Value) -> Result<Value, (i64, &'static str)> {
         Some("get") => run_get,
         Some("timeline") => run_timeline,
         Some("remember") => run_remember,
+        Some("todo") => run_todo,
         _ => return Err((INVALID_PARAMS, "unknown tool")),
     };
     let outcome = arguments

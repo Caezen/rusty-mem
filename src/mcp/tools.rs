@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use super::read::{MAX_AROUND, MAX_IDS, MAX_KINDS, MAX_SPAN, SPAN};
 use super::remember::{MAX_DESCRIPTION, MAX_PART, MAX_TITLE};
 use crate::search::MAX_PAGE;
+use crate::todo::MAX_ITEM;
 
 pub(super) fn tools() -> Value {
     let text = |description: &str| json!({"type": "string", "description": description});
@@ -83,8 +84,8 @@ pub(super) fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "body": up_to(MAX_PART),
-                    "kind": {"type": "string", "enum": ["decision", "lesson"],
-                        "description": "Left out for a plain note."},
+                    "kind": {"type": "string", "enum": ["decision", "lesson", "note"],
+                        "description": "note if left out."},
                     "title": up_to(MAX_TITLE),
                     "description": up_to(MAX_DESCRIPTION),
                     "why": up_to(MAX_PART),
@@ -92,6 +93,22 @@ pub(super) fn tools() -> Value {
                     "supersedes": text("Name of the earlier note this replaces."),
                 },
                 "required": ["body"],
+            },
+        },
+        {
+            "name": "todo",
+            "description": "Read or change this project's to-do list (todo.md). Name an item \
+                by its text or an unambiguous part. Parked items are waiting.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "add", "done", "reopen",
+                        "edit", "park", "unpark", "drop"]},
+                    "item": text("Which item, for all but list and add."),
+                    "text": up_to(MAX_ITEM),
+                    "reason": up_to(MAX_ITEM),
+                },
+                "required": ["action"],
             },
         },
     ])

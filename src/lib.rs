@@ -22,4 +22,5 @@ pub mod search;
 pub mod status;
 pub mod store;
 pub mod summary;
+pub mod todo;
 pub mod transcript;

@@ -7,7 +7,9 @@ use std::slice;
 
 use rusty_mem::search::{self, Query, Sort};
 use rusty_mem::store::Store;
-use rusty_mem::{hook, import, install, log, manage, mcp, notes, paths, scrub, status, summary};
+use rusty_mem::{
+    hook, import, install, log, manage, mcp, notes, paths, scrub, status, summary, todo,
+};
 
 const USAGE: &str = "usage: rusty-mem hook <event>
        rusty-mem search <words> [--also <words>]... [--project <name>] [--kind <kind>]...
@@ -21,6 +23,7 @@ const USAGE: &str = "usage: rusty-mem hook <event>
        rusty-mem edit <id>
        rusty-mem delete <id>... | --chat <session or record id> | --project <name>
                  [--yes] [--dry-run]
+       rusty-mem todo [list|add|done|reopen|edit|park|unpark|drop] [<words>]...
        rusty-mem mcp
        rusty-mem summarise [--retry] [--projects <folder>]
        rusty-mem install [--model <name|none>] [--dry-run]
@@ -44,6 +47,7 @@ fn main() -> ExitCode {
         Some("edit") => return run_edit(&args[1..]),
         Some("delete") => return run_delete(&args[1..]),
         Some("mcp") => return run_mcp(),
+        Some("todo") => return managed(|dir| todo::cli::command(dir, &args[1..])),
         Some("summarise") => return run_summarise(&args[1..]),
         Some("install") => return run_install(&args[1..]),
         Some("uninstall") => return run_uninstall(&args[1..]),
