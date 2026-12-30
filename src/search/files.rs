@@ -1,5 +1,5 @@
-//! What is about a file: the records with its path, and the summaries of the chats that
-//! changed it.
+//! What is about a file: the records with its path, the summaries of the chats that
+//! changed it and the findings that name it.
 
 use rusqlite::Connection;
 
@@ -54,22 +54,31 @@ pub(super) const ABOUT: &str = concat!(
     covering!(),
     changes!(),
     ends!(),
+    ") OR d.src = 'finding' AND d.src_id IN
+          (SELECT r.finding_id FROM finding_files r WHERE ",
+    ends!(),
     "))"
 );
 
-/// The newest items about a full path, looked up in `records_by_path`.
+/// The items about a full path, looked up in `records_by_path` and `finding_files_by_path`:
+/// findings first, since they say what the changes were about, then newest first.
 pub(super) const HISTORY: &str = concat!(
-    "SELECT d.id, d.at FROM records r CROSS JOIN docs d ON d.src = 'record' AND d.src_id = r.id
+    "SELECT d.id, d.at, 1 FROM records r CROSS JOIN docs d ON d.src = 'record' AND d.src_id = r.id
      WHERE ",
     changes!(),
     path!(),
     " = ?1
-     UNION SELECT d.id, d.at FROM (SELECT m.id ",
+     UNION SELECT d.id, d.at, 1 FROM (SELECT m.id ",
     covering!(),
     changes!(),
     path!(),
     " = ?1) found CROSS JOIN docs d ON d.src = 'summary' AND d.src_id = found.id
-     ORDER BY 2 DESC, 1 DESC LIMIT ?2"
+     UNION SELECT d.id, d.at, 0 FROM finding_files r
+     CROSS JOIN docs d ON d.src = 'finding' AND d.src_id = r.finding_id
+     WHERE ",
+    path!(),
+    " = ?1
+     ORDER BY 3, 2 DESC, 1 DESC LIMIT ?2"
 );
 
 /// A file as it was asked for, in the form stored paths are compared in: forward slashes and
@@ -87,10 +96,10 @@ pub fn wanted_file(file: &str) -> Option<String> {
 pub(super) fn about_values(wanted: &str) -> Vec<String> {
     let end = format!("/{}", wanted.trim_start_matches('/'));
     let one = [wanted.to_string(), end.clone(), end];
-    one.iter().chain(&one).cloned().collect()
+    one.iter().chain(&one).chain(&one).cloned().collect()
 }
 
-/// The newest items about the file at this full path, newest first.
+/// The items about the file at this full path: findings first, then newest first.
 pub fn file_history(conn: &Connection, path: &str, limit: usize) -> rusqlite::Result<Vec<Hit>> {
     let Some(path) = wanted_file(path) else {
         return Ok(Vec::new());

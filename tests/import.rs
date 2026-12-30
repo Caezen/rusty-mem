@@ -18,7 +18,7 @@ CREATE TABLE observations(id INTEGER PRIMARY KEY, memory_session_id TEXT,
     project TEXT NOT NULL, text TEXT,
     type TEXT NOT NULL, title TEXT, subtitle TEXT, facts TEXT, narrative TEXT,
     files_modified TEXT, created_at TEXT NOT NULL, merged_into_project TEXT,
-    origin_device_id TEXT, origin_local_id TEXT);
+    concepts TEXT, files_read TEXT, origin_device_id TEXT, origin_local_id TEXT);
 CREATE TABLE session_summaries(id INTEGER PRIMARY KEY, memory_session_id TEXT,
     project TEXT NOT NULL, request TEXT,
     investigated TEXT, learned TEXT, completed TEXT, next_steps TEXT, notes TEXT,
@@ -65,12 +65,14 @@ fn one_of_each(file: &Path) {
     let db = Connection::open(file).unwrap();
     db.execute(
         "INSERT INTO observations(project, type, title, subtitle, narrative, facts,
-             files_modified, text, created_at)
+             files_modified, concepts, files_read, text, created_at)
          VALUES ('harbour', 'bugfix', 'Tide table fixed', 'Off by one hour',
-             'The pelican report used local time.', ?1, ?2, 'unused text', ?3)",
+             'The pelican report used local time.', ?1, ?2, ?3, ?4, 'unused text', ?5)",
         (
             json!(["Times are stored in UTC", "The report converts them"]).to_string(),
             json!(["/work/harbour/tides.rs"]).to_string(),
+            json!(["gotcha", "problem-solution"]).to_string(),
+            json!(["/work/harbour/report.rs", "/work/harbour/tides.rs"]).to_string(),
             AT,
         ),
     )
@@ -150,7 +152,8 @@ fn imports_each_type() {
     assert_eq!(
         body,
         "Off by one hour\n\nThe pelican report used local time.\n\nTimes are stored in UTC\n\
-         The report converts them\n\nModified: /work/harbour/tides.rs"
+         The report converts them\n\nTags: gotcha, problem-solution\n\n\
+         Read: /work/harbour/report.rs, /work/harbour/tides.rs\n\nModified: /work/harbour/tides.rs"
     );
     let (_, kind, title, body) = &all[1];
     assert_eq!(
@@ -625,4 +628,31 @@ fn the_default_file_is_claude_mems() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(count(&home), 3);
+}
+
+#[test]
+fn private_concepts_and_file_paths_of_an_observation_are_hidden() {
+    let home = Home::new();
+    let file = source(&home, "mem");
+    let db = Connection::open(&file).unwrap();
+    db.execute(
+        "INSERT INTO observations(project, type, title, narrative, concepts, files_read,
+             files_modified, created_at)
+         VALUES ('harbour', 'bugfix', 'Tide table fixed', 'Off by one', ?1, ?2, ?3, ?4)",
+        (
+            json!(["gotcha", "<private>pelicanword</private>"]).to_string(),
+            json!(["/work/<private>puffinword</private>/a.rs", "/work/b.rs"]).to_string(),
+            json!(["/work/<private>gannetword.rs", "/work/c.rs"]).to_string(),
+            AT,
+        ),
+    )
+    .unwrap();
+    drop(db);
+    ok(&home, &file);
+    let body = imported(&home).remove(0).3;
+    for hidden in ["pelicanword", "puffinword", "gannetword", "c.rs"] {
+        assert!(!body.contains(hidden), "{body}");
+    }
+    assert!(body.contains("Tags: gotcha, [private]"), "{body}");
+    assert!(body.contains("/work/b.rs"), "{body}");
 }

@@ -18,6 +18,9 @@ pub(super) struct Words {
     pub meaning: Option<String>,
 }
 
+/// How many fields are read of an observation.
+const OBSERVATION: usize = 9;
+
 /// What is kept of a row, scrubbed; `None` if it says nothing, or all it says is private.
 ///
 /// The meaning comes from the fields that tell what happened: with every field in it, search
@@ -30,8 +33,9 @@ pub(super) fn words(fields: &[String]) -> Option<Words> {
         .iter()
         .enumerate()
         .map(|(at, field)| match (fields.len(), at) {
-            (7, 4) => hide(&list(field.trim(), "\n")),
-            (7, 5) => hide(&list(field.trim(), ", ")),
+            // An observation's facts, then its concepts, files read and files modified.
+            (OBSERVATION, 4) => hide(&list(field.trim(), "\n")),
+            (OBSERVATION, 5..=7) => hide(&list(field.trim(), ", ")),
             (1, _) => {
                 let mut hider = Hider::default();
                 // Hidden before the other reminders go, so that none takes a tag with it.
@@ -44,17 +48,31 @@ pub(super) fn words(fields: &[String]) -> Option<Words> {
         .collect();
     let fields: Vec<&str> = fields.iter().map(|field| field.trim()).collect();
     // An observation's first field is its type, which says nothing by itself.
-    let said = &fields[usize::from(fields.len() == 7)..];
+    let said = &fields[usize::from(fields.len() == OBSERVATION)..];
     if !open && said.iter().all(|field| nothing_left(field)) {
         return None;
     }
     let (kind, title, body, meaning) = match fields[..] {
-        [kind, title, subtitle, narrative, facts, files, text] => {
+        [
+            kind,
+            title,
+            subtitle,
+            narrative,
+            facts,
+            concepts,
+            read,
+            modified,
+            text,
+        ] => {
+            // Labelled as a finding's are.
+            let labelled: Vec<String> =
+                [("Tags", concepts), ("Read", read), ("Modified", modified)]
+                    .into_iter()
+                    .filter(|(_, entries)| !entries.is_empty())
+                    .map(|(label, entries)| format!("{label}: {entries}"))
+                    .collect();
             let mut parts = vec![subtitle, narrative, facts];
-            let modified = format!("Modified: {files}");
-            if !files.is_empty() {
-                parts.push(&modified);
-            }
+            parts.extend(labelled.iter().map(String::as_str));
             if narrative.is_empty() && facts.is_empty() {
                 parts.push(text);
             }

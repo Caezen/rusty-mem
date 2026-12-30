@@ -252,11 +252,12 @@ fn several_processes_can_upgrade_a_version_4_database_at_once() {
         let home = Home::new();
         home.text(&["pelican"]);
         let file = home.dir.path().join("data/rusty-mem.db");
-        // Version 5 only added these.
+        // Versions 5 and 6 only added these.
         rusqlite::Connection::open(&file)
             .unwrap()
             .execute_batch(
                 "DROP INDEX records_by_path; DROP INDEX summaries_by_session;
+                 DROP TABLE findings; DROP TABLE finding_files;
                  PRAGMA user_version = 4;",
             )
             .unwrap();
@@ -274,6 +275,6 @@ fn several_processes_can_upgrade_a_version_4_database_at_once() {
             .unwrap()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
     }
 }

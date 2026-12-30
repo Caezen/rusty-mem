@@ -1,4 +1,5 @@
 //! Works out what a `delete` would remove, and how to show it, before anything is asked.
+// long-file: ok: one plan for each way of choosing what to delete, shown alike.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -36,6 +37,7 @@ pub(super) struct Plan {
     pub(super) records: Vec<i64>,
     pub(super) summaries: Vec<i64>,
     pub(super) imports: Vec<i64>,
+    pub(super) findings: Vec<i64>,
     pub(super) projects: Vec<i64>,
     pub(super) notes: Vec<Note>,
     /// The chats are those of excluded folders.
@@ -58,6 +60,7 @@ impl Plan {
             && self.records.is_empty()
             && self.summaries.is_empty()
             && self.imports.is_empty()
+            && self.findings.is_empty()
             && self.projects.is_empty()
             && self.notes.is_empty()
     }
@@ -135,6 +138,7 @@ pub(super) fn by_ids(
                 plan.entries.extend(summary_key(conn, row)?);
             }
             "import" => plan.imports.push(row),
+            "finding" => plan.findings.push(row),
             _ => {
                 let stored = note_path(conn, id)?.ok_or("the note has gone")?;
                 let file = own_note(folders, Path::new(&stored))?;
@@ -156,6 +160,17 @@ pub(super) fn by_ids(
         }
         for Item { hit, .. } in search::get(store, &[id], 0)? {
             plan.shown += &format!("  {}\n      {}\n", search::label(&hit), hit.snippet);
+        }
+        if src == "summary" {
+            let made: i64 = conn.query_row(
+                "SELECT count(*) FROM findings WHERE summary_id = ?1",
+                [row],
+                |r| r.get(0),
+            )?;
+            if made > 0 {
+                let made = counted(made, "finding", "findings");
+                plan.shown += &format!("      and {made} made with it\n");
+            }
         }
         if let Some(note) = note {
             plan.shown += &format!("      the file {}\n", shown(&note.file));
@@ -191,6 +206,7 @@ fn chat_holding(conn: &Connection, id: i64) -> Result<String, Box<dyn Error>> {
     let table = match src.as_str() {
         "record" => "records",
         "summary" => "summaries",
+        "finding" => "findings",
         _ => return Err(format!("{id} is a {kind}, not part of a captured chat.").into()),
     };
     Ok(conn.query_row(
@@ -228,6 +244,10 @@ pub(super) fn by_chat(
         )
     };
     let (records, summaries) = (count("records")?, count("summaries")?);
+    let findings = match count("findings")? {
+        0 => String::new(),
+        found => format!(" {},", counted(found, "finding", "findings")),
+    };
     let known = conn
         .query_row(
             "SELECT p.name FROM sessions s JOIN projects p ON p.id = s.project_id
@@ -260,7 +280,7 @@ pub(super) fn by_chat(
     };
     plan.problems = problems;
     plan.shown = format!(
-        "  chat {session} ({}): {}, {}, and whatever is said in it later\n",
+        "  chat {session} ({}): {}, {},{findings} and whatever is said in it later\n",
         known.unwrap_or_else(|| unknown.to_string()),
         counted(records, "record", "records"),
         counted(summaries, "summary", "summaries")
@@ -305,12 +325,13 @@ pub(super) fn by_excluded(
     let mut statement = conn.prepare(
         "SELECT session_id, cwd,
              (SELECT count(*) FROM records r WHERE r.session_id = s.id),
-             (SELECT count(*) FROM summaries m WHERE m.session_id = s.id)
+             (SELECT count(*) FROM summaries m WHERE m.session_id = s.id),
+             (SELECT count(*) FROM findings f WHERE f.session_id = s.id)
          FROM sessions s ORDER BY cwd, id",
     )?;
     let mut rows = statement.query([])?;
-    // Chats, records and summaries, by folder.
-    let mut found: BTreeMap<String, [i64; 3]> = BTreeMap::new();
+    // Chats, records, summaries and findings, by folder.
+    let mut found: BTreeMap<String, [i64; 4]> = BTreeMap::new();
     while let Some(row) = rows.next()? {
         let cwd: String = row.get(1)?;
         if !config.exclude.folder(Path::new(&cwd)) {
@@ -321,10 +342,15 @@ pub(super) fn by_excluded(
         counts[0] += 1;
         counts[1] += row.get::<_, i64>(2)?;
         counts[2] += row.get::<_, i64>(3)?;
+        counts[3] += row.get::<_, i64>(4)?;
     }
-    for (folder, [chats, records, summaries]) in found {
+    for (folder, [chats, records, summaries, findings]) in found {
+        let findings = match findings {
+            0 => String::new(),
+            found => format!(" {},", counted(found, "finding", "findings")),
+        };
         plan.shown += &format!(
-            "  {folder}: {}, {}, {}, and whatever is said in them later\n",
+            "  {folder}: {}, {}, {},{findings} and whatever is said in them later\n",
             counted(chats, "chat", "chats"),
             counted(records, "record", "records"),
             counted(summaries, "summary", "summaries")
@@ -439,7 +465,7 @@ pub(super) fn by_project(store: &Store, name: &str) -> Result<Plan, Box<dyn Erro
         plan.shown += &described(conn, project)?;
         plan.shown += &format!(
             "    chats: {}, records: {}, summaries: {}, \
-             imported items: {}\n",
+             imported items: {}, findings: {}\n",
             number("SELECT count(*) FROM sessions WHERE project_id = ?1")?,
             number(
                 "SELECT count(*) FROM records r JOIN sessions s ON s.id = r.session_id
@@ -450,6 +476,7 @@ pub(super) fn by_project(store: &Store, name: &str) -> Result<Plan, Box<dyn Erro
                  WHERE s.project_id = ?1"
             )?,
             number("SELECT count(*) FROM imports WHERE project_id = ?1")?,
+            number("SELECT count(*) FROM findings WHERE project_id = ?1")?,
         );
         let mut statement =
             conn.prepare("SELECT path FROM notes WHERE project_id = ?1 ORDER BY path")?;

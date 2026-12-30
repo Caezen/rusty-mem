@@ -87,7 +87,7 @@ fn main() -> ExitCode {
 
     let reply = match var("FAKE_CLAUDE_REPLY") {
         Some(reply) => serde_json::from_str::<Value>(&reply).unwrap(),
-        None => json!({"title": "Added a CSV export", "summary": ["Added the export."],
+        None => json!({"title": "Added a CSV export", "done": ["Added the export."],
             "notes": []}),
     };
     let result = |is_error: bool, structured: Value| {
@@ -105,7 +105,7 @@ fn main() -> ExitCode {
     match var("FAKE_CLAUDE_MODE").as_deref() {
         None | Some("good") => result(false, reply),
         Some("badjson") => println!("Sorry, I cannot do that."),
-        Some("schema") => result(false, json!({"title": "x", "summary": "not a list"})),
+        Some("schema") => result(false, json!({"title": "x", "done": "not a list"})),
         Some("error") => result(true, reply),
         // Claude Code gave up getting the model to keep to the schema.
         Some("structure") => println!(

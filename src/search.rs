@@ -240,8 +240,9 @@ struct Found {
 
 fn load(conn: &Connection, id: i64, terms: &[String]) -> rusqlite::Result<Option<Found>> {
     let mut statement = conn.prepare_cached(
-        "SELECT d.kind, coalesce(p.name, ''), d.at, coalesce(n.name, r.tool, m.title, i.title, ''),
-             d.superseded, coalesce(r.text, n.body, m.body, i.body, ''),
+        "SELECT d.kind, coalesce(p.name, ''), d.at, 
+             coalesce(n.name, r.tool, m.title, f.title, i.title, ''),
+             d.superseded, coalesce(r.text, n.body, m.body, f.body, i.body, ''),
              coalesce(n.description, ''),
              d.session_id, d.src_id, d.project_id
          FROM docs d
@@ -249,6 +250,7 @@ fn load(conn: &Connection, id: i64, terms: &[String]) -> rusqlite::Result<Option
          LEFT JOIN records r ON d.src = 'record' AND r.id = d.src_id
          LEFT JOIN notes n ON d.src = 'note' AND n.id = d.src_id
          LEFT JOIN summaries m ON d.src = 'summary' AND m.id = d.src_id
+         LEFT JOIN findings f ON d.src = 'finding' AND f.id = d.src_id
          LEFT JOIN imports i ON d.src = 'import' AND i.id = d.src_id
          WHERE d.id = ?1",
     )?;
