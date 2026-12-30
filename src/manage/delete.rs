@@ -1,11 +1,12 @@
 //! `delete`: shows what will go, asks, and removes it from the database and from the files
 //! Rusty-Mem wrote. What is deleted is listed, without its text, so that it stays deleted.
 //! Where a file cannot be changed or checked, the same command finishes later.
+// long-file: ok: one transaction removes each kind of thing, in an order that matters.
 
 use std::env;
 use std::error::Error;
 use std::fs::{self, TryLockError};
-use std::io::{self, BufRead, ErrorKind, IsTerminal, Write};
+use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::process;
 use std::time::Duration;
@@ -15,6 +16,7 @@ use rusqlite::{OptionalExtension, Transaction};
 use super::files::{Folders, chat_files, copies, memory_folders, own_note};
 use super::plan::{Note, Plan, by_chat, by_excluded, by_ids, by_project};
 use super::{Outcome, open};
+use crate::backup;
 use crate::note_writer::replace;
 use crate::paths::private_file;
 use crate::project::norm;
@@ -24,6 +26,11 @@ use crate::store::deleted::{
     import_key, log_pending, mark, mark_record, note_done, note_going,
 };
 use crate::{config, index, notes, summary};
+
+mod asking;
+mod replay;
+use asking::{confirmed, copies_left, remove_backups};
+pub(crate) use replay::apply_deleted;
 
 /// How long emptying the log waits for another process to finish with it.
 const WAIT: Duration = Duration::from_secs(5);
@@ -38,7 +45,14 @@ pub enum Target {
     Excluded,
 }
 
-pub fn delete(data_dir: &Path, target: &Target, yes: bool, dry_run: bool) -> Outcome {
+/// With `backups`, the backups of the database go too.
+pub fn delete(
+    data_dir: &Path,
+    target: &Target,
+    yes: bool,
+    dry_run: bool,
+    backups: bool,
+) -> Outcome {
     let mut store = open(data_dir)?;
     // What an earlier delete left in the log, whatever becomes of this one.
     empty_log(store.conn(), Duration::ZERO, true)?;
@@ -56,7 +70,19 @@ pub fn delete(data_dir: &Path, target: &Target, yes: bool, dry_run: bool) -> Out
             true => println!("Nothing left to delete."),
             false => println!("{}", log_left(data_dir)),
         }
-        return Ok(emptied);
+        let mut removed = true;
+        let copies = backup::count(data_dir);
+        if backups && copies > 0 {
+            println!("{}", copies_left(data_dir, true));
+        }
+        if backups && !dry_run {
+            if copies > 0 && !yes && !confirmed()? {
+                println!("Nothing was deleted.");
+                return Ok(false);
+            }
+            removed = remove_backups(&backup::guard(data_dir)?, data_dir);
+        }
+        return Ok(emptied && removed);
     }
     print!("This will be deleted:\n{}", plan.shown);
     if !plan.problems.is_empty() {
@@ -65,14 +91,23 @@ pub fn delete(data_dir: &Path, target: &Target, yes: bool, dry_run: bool) -> Out
             println!("  {problem}");
         }
     }
+    let copies = backup::count(data_dir);
     if dry_run {
+        if copies > 0 {
+            println!("{}", copies_left(data_dir, backups));
+        }
         println!("Dry run: nothing was deleted.");
         return Ok(plan.problems.is_empty());
+    }
+    if backups && copies > 0 {
+        println!("{}", copies_left(data_dir, true));
     }
     if !yes && !confirmed()? {
         println!("Nothing was deleted.");
         return Ok(false);
     }
+    // No copy is made while this is half done, and no restore.
+    let guard = backup::guard(data_dir)?;
     // On record before any note's file is touched, in case this is cut off.
     store.write(|tx| {
         plan.notes
@@ -91,22 +126,13 @@ pub fn delete(data_dir: &Path, target: &Target, yes: bool, dry_run: bool) -> Out
     for problem in &problems {
         eprintln!("rusty-mem: {problem}");
     }
-    Ok(problems.is_empty() && emptied)
-}
-
-/// Asks at a terminal; anything but yes is no.
-fn confirmed() -> Result<bool, Box<dyn Error>> {
-    // Tests have no terminal; a released program does not read the variable.
-    let pretend = cfg!(debug_assertions) && env::var_os("RUSTY_MEM_TEST_TERMINAL").is_some();
-    if !(pretend || io::stdin().is_terminal()) {
-        return Err("Nothing was deleted: there is no terminal to ask at, so add --yes.".into());
+    let mut removed = true;
+    if backups {
+        removed = remove_backups(&guard, data_dir);
+    } else if copies > 0 {
+        println!("{}", copies_left(data_dir, false));
     }
-    print!("Delete this? [y/N] ");
-    io::stdout().flush()?;
-    let mut answer = String::new();
-    io::stdin().lock().read_line(&mut answer)?;
-    let answer = answer.trim().to_ascii_lowercase();
-    Ok(answer == "y" || answer == "yes")
+    Ok(problems.is_empty() && emptied && removed)
 }
 
 /// Removes everything in the plan, holding the database's write lock throughout, so that no
@@ -359,6 +385,10 @@ fn forget_chat(tx: &Transaction, session_id: &str) -> rusqlite::Result<()> {
         forget_row(tx, "finding", "findings", finding)?;
     }
     tx.execute("DELETE FROM jobs WHERE session_id = ?1", [session])?;
+    tx.execute(
+        "DELETE FROM history_shown WHERE session_id = ?1",
+        [session_id],
+    )?;
     tx.execute("DELETE FROM sessions WHERE id = ?1", [session])?;
     Ok(())
 }

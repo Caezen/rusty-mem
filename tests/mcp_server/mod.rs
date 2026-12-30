@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
@@ -117,10 +117,12 @@ impl Server {
     /// The memory folder of the project the server is run for, once Claude Code has a
     /// folder for that project.
     pub fn open_project(&self) -> PathBuf {
-        let name: String = self
-            .home
-            .path()
-            .join("work")
+        self.open_project_of(&self.home.path().join("work"))
+    }
+
+    /// The same for the project of a chat started in `work`.
+    pub fn open_project_of(&self, work: &Path) -> PathBuf {
+        let name: String = work
             .to_string_lossy()
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })

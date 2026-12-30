@@ -171,7 +171,7 @@ fn settings_keep_their_numbers_and_indentation() {
         fs::write(settings(&home), theirs).unwrap();
         ok(&home, &["install"]);
         let installed = fs::read_to_string(settings(&home)).unwrap();
-        assert_eq!(ours(&home).len(), 4, "{installed}");
+        assert_eq!(ours(&home).len(), 5, "{installed}");
         match theirs.lines().count() {
             1 => assert_eq!(installed.lines().count(), 1, "{installed}"),
             _ => {
@@ -301,4 +301,25 @@ fn a_claude_without_exec_hooks_is_refused() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn status_names_the_one_hook_that_is_not_there() {
+    let home = Home::new();
+    ok(&home, &["install"]);
+    // As 0.1.0 left the settings, before there was a hook on reading a file.
+    let mut value = read_json(&settings(&home));
+    value["hooks"].as_object_mut().unwrap().remove("PreToolUse");
+    fs::write(settings(&home), value.to_string()).unwrap();
+    let (code, value) = status(&home);
+    assert_eq!(code, 1, "{value}");
+    let attention = value["attention"].to_string();
+    assert!(
+        attention.contains("PreToolUse hook is not installed"),
+        "{attention}"
+    );
+    assert!(
+        !attention.contains("Hooks are not installed"),
+        "{attention}"
+    );
 }

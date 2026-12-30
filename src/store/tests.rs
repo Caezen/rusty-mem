@@ -61,7 +61,7 @@ fn migrates_a_version_1_database() {
     .unwrap();
     drop(old);
     let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 6);
+    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 7);
     assert_eq!(matching(&mut store, "lighthouse"), 1);
     let vectors = "SELECT count(*) FROM doc_vectors WHERE length(vec) = 256";
     assert_eq!(one::<i64>(&mut store, vectors), 1);
@@ -136,7 +136,7 @@ fn newer_schema_is_refused() {
     let file = dir.path().join("rusty-mem.db");
     Connection::open(&file)
         .unwrap()
-        .execute_batch("PRAGMA user_version = 7; CREATE TABLE later(x);")
+        .execute_batch("PRAGMA user_version = 8; CREATE TABLE later(x);")
         .unwrap();
     let before = std::fs::read(&file).unwrap();
     assert!(Store::open(dir.path()).is_err());
@@ -228,6 +228,51 @@ fn linking_later_keeps_the_id() {
     );
     let alias = "SELECT value FROM project_aliases WHERE kind = 'path'";
     assert_eq!(one::<String>(&mut store, alias), norm(&after.root));
+}
+
+/// 0.1.0 stored the unresolved path while there was no memory folder, and a folder that is
+/// not named for the root has no other way to be known again.
+#[test]
+fn a_project_stored_through_a_link_before_it_had_notes_is_found() {
+    let home = tempfile::tempdir().unwrap();
+    let (real, linked) = (home.path().join("real"), home.path().join("linked"));
+    std::fs::create_dir_all(real.join("shortened-abc123")).unwrap();
+    link_dir(&real, &linked);
+    let folder = linked.join("shortened-abc123");
+    let found = identify(&folder.join("s1.jsonl"), &home.path().join("work"));
+    assert!(!found.own_root);
+    let old = norm(&folder.join("memory"));
+    assert_ne!(old, found.key);
+    let mut store = Store::open(&home.path().join("data")).unwrap();
+    let first = store
+        .write(|tx| project_id(tx, &project(&old, "/elsewhere")))
+        .unwrap();
+    assert_eq!(store.write(|tx| project_id(tx, &found)).unwrap(), first);
+    assert_eq!(one::<i64>(&mut store, "SELECT count(*) FROM projects"), 1);
+    assert_eq!(
+        one::<String>(&mut store, "SELECT key FROM projects"),
+        found.key
+    );
+}
+
+/// Resolving a path on a share that cannot be reached takes half a minute, under the write
+/// lock.
+#[test]
+fn only_a_key_that_could_be_the_same_folder_is_resolved() {
+    let here = std::env::temp_dir();
+    let at = |path: &str| norm(&here.join(path));
+    let new = at("real/shortened-abc123/memory");
+    assert!(may_be(&at("linked/shortened-abc123/memory"), &new));
+    assert!(!may_be(&at("linked/another/memory"), &new));
+    assert!(!may_be(&at("linked/shortened-abc123/notes"), &new));
+    assert!(!may_be(&new, &new));
+    assert!(!may_be("shortened-abc123/memory", &new));
+    #[cfg(windows)]
+    {
+        let share = "//rusty-mem-test.invalid/share/shortened-abc123/memory";
+        assert!(!may_be(share, &new), "a stored key on a share");
+        assert!(!may_be(&new, share), "the new chat on a share");
+    }
 }
 
 #[test]
@@ -367,7 +412,7 @@ fn migrating_version_3_loses_nothing() {
     let before = contents(&old);
     drop(old);
     let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 6);
+    assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 7);
     let conn = store.conn();
     assert_eq!(contents(conn), before);
     for (word, src, id) in [
@@ -432,7 +477,7 @@ fn migrating_versions_4_and_5_adds_findings_and_loses_nothing() {
         let mut store = Store::open(dir.path()).unwrap();
         assert_eq!(
             one::<i64>(&mut store, "PRAGMA user_version"),
-            6,
+            7,
             "{version}"
         );
         assert_eq!(contents(store.conn()), before, "{version}");
@@ -462,4 +507,33 @@ fn check_findings_tables(store: &mut Store) {
     store.conn().execute_batch("DELETE FROM findings").unwrap();
     let files = "SELECT count(*) FROM finding_files";
     assert_eq!(one::<i64>(store, files), 0);
+}
+
+/// From 4, and from 5 and 6 as builds of main leave it.
+#[test]
+fn migrating_versions_4_to_6_adds_what_files_and_restore_need() {
+    let mut ids = Vec::new();
+    for steps in [
+        &[IMPORT_SCHEMA][..],
+        &[IMPORT_SCHEMA, FILES_SCHEMA],
+        &[IMPORT_SCHEMA, FILES_SCHEMA, FINDINGS_SCHEMA],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let old = version_3(dir.path());
+        steps
+            .iter()
+            .for_each(|step| old.execute_batch(step).unwrap());
+        let before = contents(&old);
+        drop(old);
+        let mut store = Store::open(dir.path()).unwrap();
+        assert_eq!(one::<i64>(&mut store, "PRAGMA user_version"), 7);
+        assert_eq!(contents(store.conn()), before);
+        let added = "SELECT count(*) FROM sqlite_schema
+            WHERE name IN ('records_by_path', 'summaries_by_session', 'history_shown')";
+        assert_eq!(one::<i64>(&mut store, added), 3);
+        let id = "SELECT value FROM meta WHERE key = 'database_id'";
+        ids.push(one::<String>(&mut store, id));
+    }
+    assert_eq!(ids[0].len(), 32);
+    assert_ne!(ids[0], ids[1]);
 }

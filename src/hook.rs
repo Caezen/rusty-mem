@@ -11,13 +11,17 @@ use crate::config::{self, Config};
 use crate::project::{ProjectRef, identify, is_own_folder, memory_dir, memory_path};
 use crate::store::deleted::empty_log;
 use crate::store::{Store, find_session, project_id, project_ref};
-use crate::{context, detach, log, notes, scrub, summary};
+use crate::{backup, context, detach, file_history, log, notes, scrub, summary};
 
 /// All four capture what is new.
 const EVENTS: [&str; 4] = ["SessionStart", "Stop", "PreCompact", "SessionEnd"];
 
 /// Handles one hook event, keeping data in `data_dir`, and returns what to print.
 pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, Box<dyn Error>> {
+    // Waited for before a file is read: it captures nothing, and fails in silence.
+    if event == "PreToolUse" {
+        return Ok(file_history::run(input, data_dir));
+    }
     if !EVENTS.contains(&event) {
         return Err(format!("unknown event {event:?}").into());
     }
@@ -42,6 +46,15 @@ pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, 
     // A chat still open may run the hooks it started with.
     if summary::uninstalled(store.conn(), projects)? {
         return Ok(None);
+    }
+    if event == "PreCompact" {
+        // Claude will no longer have what it was told as it read files.
+        store.write(|tx| {
+            tx.execute(
+                "DELETE FROM history_shown WHERE session_id = ?1",
+                [session_id],
+            )
+        })?;
     }
     baseline(&mut store, projects)?;
     let config = config::load_for(data_dir, Some(projects));
@@ -94,6 +107,7 @@ pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, 
         let problem = format!("SessionStart: the summariser was not started: {e}");
         log::write(data_dir, &scrub::scrub(&problem));
     }
+    backup::start_if_due(data_dir, &config);
     text
 }
 

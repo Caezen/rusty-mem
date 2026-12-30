@@ -24,6 +24,12 @@ pub struct Config {
     pub claude_path: Option<PathBuf>,
     /// What this PC is called in the names of its chat files.
     pub machine_name: Option<String>,
+    /// How many backups to keep, if not the default; see `backups`.
+    pub backups: Option<usize>,
+    /// `backups` was not a number, so none is to be pruned.
+    pub backups_unread: bool,
+    /// `file_history` is `false`: nothing is told as a file is read.
+    pub file_history_off: bool,
     /// `as_it_goes` is `false`: a chat is summarised only when it ends or compacts.
     pub as_it_goes_off: bool,
     /// What is not to be recorded.
@@ -75,6 +81,29 @@ fn load_from(data_dir: &Path, claude_dir: Option<&Path>, home: Option<&Path>) ->
             }
             _ => config.broken(&file, "extra_note_folders is not a list of folders"),
         }
+        match &value["backups"] {
+            Value::Null => {}
+            number => match number.as_u64() {
+                Some(number) => config.backups = Some(number as usize),
+                None => {
+                    let file = file.display();
+                    let why = format!("{file}: backups is not a number; none will be removed");
+                    config.problems.push(why);
+                    config.backups_unread = true;
+                }
+            },
+        }
+        config.file_history_off = match &value["file_history"] {
+            Value::Null => false,
+            Value::Bool(on) => !on,
+            // Perhaps meant as off; less is told that way.
+            _ => {
+                let file = file.display();
+                let why = format!("{file}: file_history is not true or false; taken as false");
+                config.problems.push(why);
+                true
+            }
+        };
         let text = |name: &str| value[name].as_str().filter(|text| !text.is_empty());
         config.model = text("model").map(str::to_string);
         config.machine_name = text("machine_name").map(str::to_string);
@@ -107,6 +136,11 @@ pub fn claude_only(claude_dir: &Path) -> Config {
 }
 
 impl Config {
+    /// The number of backups kept; 0 turns the daily one off.
+    pub fn backups(&self) -> usize {
+        self.backups.unwrap_or(7)
+    }
+
     pub fn model(&self) -> &str {
         self.model.as_deref().unwrap_or("sonnet")
     }

@@ -113,6 +113,19 @@ fn decisions_and_lessons_need_no_reason() {
 }
 
 #[test]
+fn a_note_may_be_asked_for_by_its_kind() {
+    let (mut server, memory) = project();
+    let name = remember(
+        &mut server,
+        json!({"kind": "note", "body": "Pelicans nest in May."}),
+    );
+    assert!(name.starts_with("note-pelicans-nest-in-may-"), "{name}");
+    assert!(read(&memory, &name).contains("type: project"));
+    let (text, error) = server.call("remember", json!({"kind": "rumour", "body": "x"}));
+    assert!(error && text.contains("note"), "{text}");
+}
+
+#[test]
 fn odd_bodies_make_sound_notes() {
     let (mut server, memory) = project();
     let long = "pelican ".repeat(400);

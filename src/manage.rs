@@ -23,6 +23,7 @@ use crate::store::Store;
 mod delete;
 mod files;
 mod plan;
+pub(crate) use delete::apply_deleted;
 pub use delete::{Target, delete};
 use files::{memory_folders, own_note};
 

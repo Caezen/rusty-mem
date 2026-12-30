@@ -10,7 +10,8 @@ use std::slice;
 use rusty_mem::search::{self, Query, Sort};
 use rusty_mem::store::Store;
 use rusty_mem::{
-    hook, import, install, log, manage, mcp, notes, paths, scrub, status, summary, watch,
+    backup, hook, import, install, log, manage, mcp, notes, paths, scrub, status, summary, todo,
+    watch,
 };
 
 const USAGE: &str = "usage: rusty-mem hook <event>
@@ -24,7 +25,11 @@ const USAGE: &str = "usage: rusty-mem hook <event>
        rusty-mem show <id>... [--around <n>] [--json]
        rusty-mem edit <id>
        rusty-mem delete <id>... | --chat <session or record id> | --project <name>
-                 | --excluded [--yes] [--dry-run]
+                 [--yes] [--dry-run] [--backups]
+                 | --excluded [--yes] [--dry-run] [--backups]
+       rusty-mem todo [list|add|done|reopen|edit|park|unpark|drop] [<words>]...
+       rusty-mem backup [--list]
+       rusty-mem restore <backup file> [--yes]
        rusty-mem mcp
        rusty-mem summarise [--retry] [--projects <folder>]
        rusty-mem install [--model <name|none>] [--dry-run]
@@ -47,7 +52,10 @@ fn main() -> ExitCode {
         Some("show") => return run_show(&args[1..]),
         Some("edit") => return run_edit(&args[1..]),
         Some("delete") => return run_delete(&args[1..]),
+        Some("backup") => return managed(|dir| backup::command(dir, &args[1..])),
+        Some("restore") => return managed(|dir| backup::restore_command(dir, &args[1..])),
         Some("mcp") => return run_mcp(),
+        Some("todo") => return managed(|dir| todo::cli::command(dir, &args[1..])),
         Some("summarise") => return run_summarise(&args[1..]),
         // Started by the MCP helper as it closes; not for people.
         Some("check") => return run_check(&args[1..]),
@@ -366,11 +374,13 @@ fn run_edit(args: &[String]) -> ExitCode {
 
 fn run_delete(args: &[String]) -> ExitCode {
     let (mut ids, mut named, mut yes, mut dry_run) = (Vec::new(), Vec::new(), false, false);
+    let mut backups = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--yes" => yes = true,
             "--dry-run" => dry_run = true,
+            "--backups" => backups = true,
             "--excluded" => named.push(manage::Target::Excluded),
             "--chat" => match args.next() {
                 Some(chat) => named.push(manage::Target::Chat(chat.clone())),
@@ -391,7 +401,7 @@ fn run_delete(args: &[String]) -> ExitCode {
     }
     // One kind of thing at a time.
     match &named[..] {
-        [target] => managed(|dir| manage::delete(dir, target, yes, dry_run)),
+        [target] => managed(|dir| manage::delete(dir, target, yes, dry_run, backups)),
         _ => usage(),
     }
 }

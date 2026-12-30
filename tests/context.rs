@@ -222,6 +222,21 @@ fn parked_and_done_todos_are_left_out() {
 }
 
 #[test]
+fn todos_in_code_blocks_are_not_told() {
+    let home = quiet();
+    todo(
+        &home,
+        "```\n- [ ] an example only\n```\n\n- [ ] a real one\n  ~~~\n  parked: in a block\n  ~~~\n\
+         - [ ] held back\n  - inner\n    parked: the inner one's\n",
+    );
+    let text = context(&home);
+    assert!(!text.contains("an example only"), "{text}");
+    // Neither `parked:` line is the item's own.
+    assert!(text.contains("a real one"), "{text}");
+    assert!(text.contains("held back"), "{text}");
+}
+
+#[test]
 fn empty_project_prints_nothing() {
     let home = quiet();
     assert_eq!(home.hook("SessionStart", "new"), "");

@@ -25,7 +25,7 @@ Rusty-Mem gives Claude Code a memory between chats: what was done, what was deci
 - Neural network or language models running on the PC. The search model is a lookup table, not a neural network.
 - A sync service, server, web page or dashboard.
 - Tools other than Claude Code.
-- Changing to-do lists. They are searchable only.
+- A to-do system of its own. It changes the `todo.md` that is already there, and no other list.
 
 ## Anti-goals
 
@@ -115,14 +115,14 @@ Claude asks -> MCP helper        -> search database and notes
 
 ### Program
 
-One executable, `rusty-mem`, with these commands: `hook <event>`, `mcp`, `summarise`, `search`, `timeline`, `import claude-mem <file>`, `install`, `uninstall`, `status`. Later: `list`, `show`, `edit`, `delete`.
+One executable, `rusty-mem`, with these commands: `hook <event>`, `mcp`, `summarise`, `search`, `timeline`, `todo`, `backup`, `restore`, `import claude-mem <file>`, `install`, `uninstall`, `status`. Later: `list`, `show`, `edit`, `delete`.
 
 - SQLite is compiled in through `rusqlite` with `bundled`, which includes FTS5.
 - The MCP server is written by hand over stdin/stdout **(call)**. It needs only `initialize`, `ping`, `tools/list` and `tools/call`; the official SDK would bring in an async runtime.
 
 ### Capture
 
-Hooks: `SessionStart`, `Stop`, `PreCompact`, `SessionEnd`. There is no per-tool hook.
+Hooks: `SessionStart`, `Stop`, `PreCompact`, `SessionEnd`. Nothing is captured per tool call. A fifth hook, `PreToolUse` on `Read`, only tells of a file's history (below).
 
 `Stop` reads the transcript from the last saved byte offset, up to the last complete line. It keeps prompts, Claude's replies, tool names, file paths and shortened commands. It does not keep tool output. Unknown line types are skipped. If the file is shorter than the saved offset, it is read again from the start, and records already stored are recognised by their transcript ID.
 
@@ -163,7 +163,7 @@ Findings are not written here: many of them would flood a synced folder. They ar
 - The short random ID in each decision and lesson name stops two PCs creating the same file.
 - Rusty-Mem never edits a decision or lesson automatically. A changed decision is a new note with `supersedes: <name>`, and superseded notes are left out at chat start and ranked lower in search. Only the owner's own `edit` and `delete` commands change existing notes.
 - It never writes to `MEMORY.md` **(call)**. Two PCs adding lines there would cause sync conflicts, and Claude Code loads only its first 200 lines or 25 KB. Rusty-Mem lists its own notes at chat start instead.
-- Notes it did not create, and `todo.md`, are never changed.
+- Notes it did not create are never changed. `todo.md` is changed only when asked (below).
 - Files are written to a temporary file and then renamed.
 
 If the project folder cannot be identified, the summary stays in the local database and `status` reports it.
@@ -188,7 +188,7 @@ At most 6,000 characters **(call)**, below Claude Code's 10,000 limit, for the c
 - `search`: a question, up to three rewordings, and optional project, kinds, file and dates. Order is best (default), newest or oldest, and `offset` pages up to the 200th result. Returns short results with IDs, so full text is loaded only when needed. The tool description tells Claude to supply the rewordings.
 - `get`: full text for chosen IDs, with neighbouring activity from the same chat when asked.
 - `timeline`: around one item, given by ID or by a question, the project's items from every chat in date order; five each side, at most 20. Commands are left out unless asked for **(call)**.
-- `remember`: saves a note straight away. Only the text is required. Kind (decision or lesson; otherwise a plain note), title, description, why and how to apply are optional; title and description come from the first sentence **(call)**.
+- `remember`: saves a note straight away. Only the text is required. Kind (decision, lesson or note; a plain note if left out), title, description, why and how to apply are optional; title and description come from the first sentence **(call)**.
 
 **Files.** A file is matched by the end of its path on whole segments, ignoring ASCII case and slash direction. What is about it is its change records, the summaries whose stretch of chat changed it and the findings that name it; in a file's history the findings come first. Indexes on the records' paths let the newest items for a full path be looked up directly.
 
@@ -200,6 +200,30 @@ At most 6,000 characters **(call)**, below Claude Code's 10,000 limit, for the c
 
 Search covers the local database and the Markdown notes. Changed notes are re-indexed by modified time when a search runs. Extra note folders can be listed in the settings.
 
+### To-do list
+
+`todo` (tool and command) lists, adds, ticks off, reopens, edits, parks, unparks and drops items of the project's `todo.md`, in the format chat start already reads: top-level `- [ ]` and `- [x]`, with an indented `parked:` line under a parked item.
+
+The file is hand-written, used by other tools and synced, so only the lines concerned change and every other byte is kept. An item is chosen by its exact text or an unambiguous part, among those the action can be done to; otherwise it is refused and the items listed **(call)**. Exact text never falls back to a longer item, and of identical items the first is used. Lines in ``` and ~~~ blocks are never items, and only a `parked:` line that is not further in than the item's earlier lines counts, here and at chat start. A new item goes after the last open one, or at the end **(call)**. Done does not remove a `parked:` line **(call)**. Writing goes through a temporary file and a rename; a lock in the data folder keeps this PC's processes apart, and a file changed since it was read is read again.
+
+### File history
+
+Before Claude reads a whole file, a `PreToolUse` hook adds at most five lines, newest first, 800 characters at most: the summaries of earlier chats that changed it, with their IDs. Claude Code waits for it, so the target is under 50 ms with 100,000 records.
+
+- Only `additionalContext` is returned, never a permission decision (Claude Code 2.1.9 or later, [hooks](https://code.claude.com/docs/en/hooks#pretooluse-decision-control)).
+- Only summaries are told: a change record by itself says nothing, and notes are not tied to files **(call)**.
+- Only the file's newest 300 changes are looked back over **(call)**: reading all 2,000 of a much-changed file took the hook past its target.
+- Passed over: secret files, files outside the chat's folder and every known project, reads with an `offset`, subagents, and `RUSTY_MEM_CHILD`.
+- A file is told once per chat, and again after a compaction, remembered in the database by a hash of its path for 30 days **(call)**.
+- The database is never migrated or created here, and is waited for at most 50 ms. Any failure is silence.
+- `file_history: false` in `config.json` turns it off.
+
+### Backups
+
+A copy a day, made at a chat start by a detached process, with `VACUUM INTO` to a temporary name, checked, then renamed. The newest `backups` (default 7, `0` off) are kept, private like the database, and none is made with under twice the database's size free.
+
+A restore brings back what was stored, and nothing is read from a transcript or sent to a model again because of it. So `restore` prepares the chosen backup apart, applies every deletion recorded in the present database and in the other backups (those named by number only from a copy of the same database, told by a random ID in `meta`), carries over the numbers already used so that none is used twice, takes from the present database how far transcripts are read and what is off (where it cannot be read, transcripts count as read), counts every restored chat as summarised up to its newest record with no job waiting and no reply left to write, so that a chat waiting when the backup was made gets no summary, drops summaries made since the backup with the rest of what is newer, keeps the present database as a further backup, and then copies the result in with SQLite's backup API in one step, so that processes holding the database open see it. `delete` says that older backups still hold the item and takes `--backups` to remove them; `uninstall --delete-data` removes them.
+
 ### Private text and exclusions (added 30 December 2026)
 
 - What is between `<private>` and `</private>` becomes `[private]` before scrubbing, cutting to size and storing, and before it is given to a summary. An unclosed tag hides to the end of the text and leaves `[private]` stored, and a tag only mentioned hides too. Known `system-reminder` and editor blocks at the ends of a prompt are taken out first **(call)**. `remember` follows the same rules. What was stored before stays as it was, and `delete` removes it.
@@ -207,6 +231,7 @@ Search covers the local database and the Markdown notes. Changed notes are re-in
 - An excluded chat's lines are counted as read and their transcript IDs noted as deleted, so that removing the exclusion, or resuming the chat, does not bring them back **(call)**.
 - If `config.json` or one of those lists cannot be understood, nothing is captured, summarised or shown at chat start until it can **(call)**. Transcripts are left unread meanwhile, `remember` and `import` refuse, and the capture sweep runs afterwards even with summaries off.
 - `delete --excluded` removes what was stored from folders excluded since.
+- `todo` follows `remember`: private text is left out of what it writes, and it changes nothing in an excluded folder or while what is excluded is not known. File history tells nothing to such a chat, and nothing about chats from folders excluded since. No backup is pruned while the settings cannot be understood.
 
 ### Secret scrubbing
 

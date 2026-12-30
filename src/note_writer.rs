@@ -296,7 +296,7 @@ fn slug(text: &str, empty: &str) -> String {
 }
 
 /// Scrubbed, on one line, and at most `limit` characters.
-fn one_line(text: &str, limit: usize) -> String {
+pub(crate) fn one_line(text: &str, limit: usize) -> String {
     let flat: Vec<&str> = text
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty())
@@ -343,7 +343,7 @@ pub(crate) fn ours(dir: &Path, written: &str) -> Option<String> {
 }
 
 /// A file beside `path`, holding `bytes`, that is not yet a note.
-fn temporary(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+pub(crate) fn temporary(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let temp = path.with_file_name(format!(".rusty-mem-{}.tmp", new_id()));
     let mut file = OpenOptions::new()
         .write(true)

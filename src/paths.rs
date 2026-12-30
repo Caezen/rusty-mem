@@ -2,7 +2,7 @@
 
 use std::env;
 use std::ffi::OsString;
-use std::fs::{DirBuilder, OpenOptions};
+use std::fs::{DirBuilder, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -89,6 +89,25 @@ pub fn private_file() -> OpenOptions {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options
+}
+
+/// The folder Claude Code started this helper for, or the one a command is run in.
+pub fn project_dir() -> io::Result<PathBuf> {
+    env::var_os("CLAUDE_PROJECT_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .map_or_else(env::current_dir, Ok)
+}
+
+/// The lock file at `path`, held until the file is dropped. Waits for whoever has it.
+pub fn lock(path: &Path) -> io::Result<File> {
+    let file = private_file()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path)?;
+    file.lock()?;
+    Ok(file)
 }
 
 fn claude_dir_from(read: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {

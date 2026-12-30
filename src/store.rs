@@ -1,4 +1,5 @@
 //! The local database. One per PC; it is not synced.
+// long-file: ok: the schema of every version and the migration between them belong together.
 
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -8,14 +9,15 @@ use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
 };
 
+use crate::exclude::local;
 use crate::index;
 use crate::paths::create_private_dir;
 #[cfg(unix)]
 use crate::paths::private_file;
-use crate::project::{ProjectRef, norm};
+use crate::project::{ProjectRef, norm, resolved};
 use crate::transcript::{Kind, Record};
 
-const VERSION: i64 = 6;
+pub(crate) const VERSION: i64 = 7;
 const BUSY: Duration = Duration::from_secs(5);
 
 const SCHEMA: &str = "
@@ -149,6 +151,17 @@ CREATE TRIGGER finding_gone AFTER DELETE ON findings
 PRAGMA user_version = 6;
 ";
 
+/// Version 7 adds what file history and `restore` keep.
+const HISTORY_SCHEMA: &str = "
+-- The files whose history a chat has been told of, by a hash of the path.
+CREATE TABLE IF NOT EXISTS history_shown(
+    session_id TEXT NOT NULL, path TEXT NOT NULL, at INTEGER NOT NULL,
+    PRIMARY KEY(session_id, path)) WITHOUT ROWID;
+-- Tells this database from another, whose numbers name other things.
+INSERT OR IGNORE INTO meta(key, value) VALUES ('database_id', lower(hex(randomblob(16))));
+PRAGMA user_version = 7;
+";
+
 pub mod deleted;
 
 pub struct Store {
@@ -199,6 +212,9 @@ impl Store {
                 if found < 6 {
                     tx.execute_batch(FINDINGS_SCHEMA)?;
                 }
+                if found < 7 {
+                    tx.execute_batch(HISTORY_SCHEMA)?;
+                }
                 Ok(())
             })?;
         }
@@ -228,6 +244,11 @@ impl Store {
     /// For reading outside a transaction.
     pub fn conn(&self) -> &Connection {
         &self.conn
+    }
+
+    /// For copying a whole database in.
+    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
     }
 
     /// Where the database is, for `reader`.
@@ -329,10 +350,14 @@ pub fn project_id(tx: &Transaction, p: &ProjectRef) -> rusqlite::Result<i64> {
                     .optional()?,
                 None => None,
             };
-            if let Some(id) = by_root {
+            let known = match by_root {
+                Some(id) => Some(id),
+                None => by_unresolved_key(tx, &p.key)?,
+            };
+            if let Some(id) = known {
                 tx.execute("UPDATE projects SET key = ?1 WHERE id = ?2", (&p.key, id))?;
             }
-            by_root
+            known
         }
     };
     let id = match found {
@@ -359,6 +384,32 @@ pub fn project_id(tx: &Transaction, p: &ProjectRef) -> rusqlite::Result<i64> {
         alias.execute((id, "folder", &p.name))?;
     }
     Ok(id)
+}
+
+/// The project stored under a path to this memory folder that goes through a link, as older
+/// versions did while the folder was not there. Only looked for when a project is new.
+fn by_unresolved_key(tx: &Transaction, key: &str) -> rusqlite::Result<Option<i64>> {
+    let mut statement = tx.prepare("SELECT id, key FROM projects ORDER BY id")?;
+    // It holds the write lock, so only what could matter is looked at.
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let stored: String = row.get(1)?;
+        if may_be(&stored, key) && norm(&resolved(Path::new(&stored))) == key {
+            return Ok(Some(row.get(0)?));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a stored key could be another path to the memory folder `key`, and looking would
+/// stay on this PC.
+fn may_be(stored: &str, key: &str) -> bool {
+    let project = |key| str::strip_suffix(key, "/memory").and_then(|k| k.rsplit('/').next());
+    stored != key
+        && project(stored).is_some_and(|name| Some(name) == project(key))
+        && local(stored)
+        && local(key)
+        && Path::new(stored).is_absolute()
 }
 
 /// The project with this ID, as far as the database knows it: where its memory folder is

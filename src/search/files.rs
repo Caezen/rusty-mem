@@ -115,3 +115,70 @@ pub fn file_history(conn: &Connection, path: &str, limit: usize) -> rusqlite::Re
     }
     Ok(hits)
 }
+
+/// What earlier chats, other than the chat `session`, have to say of the file at this full
+/// path: the findings that name it, then the summaries of the chats that changed it, each
+/// newest first. A change record says nothing by itself; these do. A summary is left out
+/// where a finding made with it is listed. Only the file's newest changes are looked at for
+/// summaries, so that a much-changed file costs no more.
+pub fn file_summaries(
+    conn: &Connection,
+    path: &str,
+    session: &str,
+    limit: usize,
+    mut keep: impl FnMut(&str) -> bool,
+) -> rusqlite::Result<Vec<Hit>> {
+    let Some(path) = wanted_file(path) else {
+        return Ok(Vec::new());
+    };
+    let mut ids: Vec<i64> = Vec::new();
+    // The summaries the findings listed were made with.
+    let mut covered: Vec<i64> = Vec::new();
+    for (sql, findings) in [(FINDINGS, true), (SUMMARIES, false)] {
+        // Looked at one by one, so that those passed over leave room for older ones.
+        let mut statement = conn.prepare_cached(sql)?;
+        let mut rows = statement.query((&path, session))?;
+        while ids.len() < limit
+            && let Some(row) = rows.next()?
+        {
+            let (id, summary) = (row.get(0)?, row.get(2)?);
+            let said = ids.contains(&id) || !findings && covered.contains(&summary);
+            if !said && keep(&row.get::<_, String>(1)?) {
+                ids.push(id);
+                covered.push(summary);
+            }
+        }
+    }
+    let mut hits = Vec::new();
+    for id in ids {
+        hits.extend(load(conn, id, &[])?.map(|found| found.hit));
+    }
+    Ok(hits)
+}
+
+/// Each row is an item, the folder of its chat and the summary it is or was made with.
+const FINDINGS: &str = concat!(
+    "SELECT d.id, s.cwd, f.summary_id FROM finding_files r
+     CROSS JOIN findings f ON f.id = r.finding_id
+     CROSS JOIN sessions s ON s.id = f.session_id
+     CROSS JOIN docs d ON d.src = 'finding' AND d.src_id = f.id
+     WHERE ",
+    path!(),
+    " = ?1 AND s.session_id IS NOT ?2
+     ORDER BY d.at DESC, d.id DESC"
+);
+
+/// Looks back over the newest 300 changes.
+const SUMMARIES: &str = concat!(
+    "SELECT d.id, s.cwd, found.id FROM (SELECT DISTINCT m.id, m.session_id FROM
+         (SELECT r.session_id, r.id FROM records r
+          WHERE r.path IS NOT NULL AND r.kind = 'file_change' AND ",
+    path!(),
+    " = ?1 AND r.session_id IS NOT (SELECT id FROM sessions WHERE session_id = ?2)
+          ORDER BY r.at DESC LIMIT 300) r
+         CROSS JOIN summaries m ON m.session_id = r.session_id
+             AND m.to_record >= r.id AND m.from_record < r.id) found
+     CROSS JOIN docs d ON d.src = 'summary' AND d.src_id = found.id
+     CROSS JOIN sessions s ON s.id = found.session_id
+     ORDER BY d.at DESC, d.id DESC"
+);

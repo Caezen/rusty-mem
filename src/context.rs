@@ -13,6 +13,7 @@ use crate::notes::parse::parse;
 use crate::project::{ProjectRef, folder_key, is_own_folder, norm};
 use crate::scrub::scrub;
 use crate::store::{Store, projects_called};
+use crate::todo::{fences, parked_reason};
 
 /// The most characters a chat is started with.
 const LIMIT: usize = 6000;
@@ -448,19 +449,27 @@ fn chats_stored(store: &Store, project: i64, projects: &str) -> rusqlite::Result
     Ok(grouped(parts))
 }
 
-/// The open items of the folder's `todo.md`: top-level `- [ ]` lines, except those with an
-/// indented `parked:` line beneath them.
+/// The open items of the folder's `todo.md`: top-level `- [ ]` lines outside code blocks,
+/// except those with an indented `parked:` line of their own.
 fn todos(dir: &Path) -> Vec<String> {
     let text = read(&dir.join("todo.md")).unwrap_or_default();
     let mut items: Vec<(&str, bool)> = Vec::new();
     let mut inside = false;
-    for line in text.lines() {
-        if let Some(item) = line.strip_prefix("- [ ] ") {
+    // The least indented line so far under the item.
+    let mut least = usize::MAX;
+    let block = fences(text.lines()).block;
+    for (at, line) in text.lines().enumerate() {
+        if let Some(from) = block[at] {
+            // A code block that is not indented ends the item before it.
+            inside &= from != at || line.starts_with([' ', '\t']);
+        } else if let Some(item) = line.strip_prefix("- [ ] ") {
             items.push((item.trim(), false));
             inside = true;
+            least = usize::MAX;
         } else if line.starts_with([' ', '\t']) {
             if inside
-                && line.trim_start().starts_with("parked:")
+                && !line.trim().is_empty()
+                && parked_reason(line, &mut least).is_some()
                 && let Some(last) = items.last_mut()
             {
                 last.1 = true;

@@ -15,7 +15,13 @@ use serde_json::{Value, json};
 
 use crate::common::Home;
 
-pub const EVENTS: [&str; 4] = ["SessionStart", "Stop", "PreCompact", "SessionEnd"];
+pub const EVENTS: [&str; 5] = [
+    "SessionStart",
+    "Stop",
+    "PreCompact",
+    "SessionEnd",
+    "PreToolUse",
+];
 
 pub fn bin(home: &Home) -> PathBuf {
     home.dir.path().join("bin")

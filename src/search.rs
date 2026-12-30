@@ -9,7 +9,7 @@ mod filter;
 mod rank;
 mod render;
 mod timeline;
-pub use files::{file_history, wanted_file};
+pub use files::{file_history, file_summaries, wanted_file};
 use filter::{Filter, filter};
 use rank::Asked;
 use render::snippet;

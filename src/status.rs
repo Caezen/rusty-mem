@@ -8,6 +8,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
+use crate::backup;
 use crate::config;
 use crate::install::settings::Settings;
 use crate::install::{self, server, settings};
@@ -51,12 +52,22 @@ pub fn report() -> Report {
             "The hooks name a program that is not there: {gone}"
         ));
     }
+    let file_history = data
+        .as_deref()
+        .is_none_or(|data| !config::load_for(data, None).file_history_off);
+    let events = settings::events(file_history);
     let missing = match unread {
         true => Vec::new(),
-        false => missing_hooks(&hooks),
+        false => missing_hooks(&hooks, &events),
     };
-    if !unread && events_without(&hooks) {
-        attention.push("Hooks are not installed; run `rusty-mem install`.".to_string());
+    let without = events_without(&hooks, &events);
+    if !unread && !without.is_empty() {
+        let what = match &without[..] {
+            _ if hooks.is_empty() => "Hooks are".to_string(),
+            [one] => format!("The {one} hook is"),
+            several => format!("The {} hooks are", several.join(", ")),
+        };
+        attention.push(format!("{what} not installed; run `rusty-mem install`."));
     }
     if settings.as_ref().is_some_and(Settings::hooks_disabled) {
         attention.push(
@@ -85,6 +96,7 @@ pub fn report() -> Report {
         "hooks": {"installed": (!unread).then_some(missing.is_empty()), "missing": missing},
         "mcp": mcp,
         "database": Value::Null,
+        "backups": Value::Null,
         "waiting": 0,
         "paused": false,
         "last_summary": Value::Null,
@@ -114,6 +126,9 @@ pub fn report() -> Report {
             ));
         }
         value["log"] = json!(tail(data));
+        let copies = backup::list(data);
+        value["backups"] = json!({"count": copies.len(),
+            "newest": copies.first().map(|backup| &backup.at), "keep": config.backups()});
         let file = data.join("rusty-mem.db");
         if file.is_file() {
             let read = Store::open(data).and_then(|store| {
@@ -138,8 +153,8 @@ pub fn report() -> Report {
 }
 
 /// The events with no hook of ours that runs a program that is there.
-fn missing_hooks(hooks: &[&Value]) -> Vec<&'static str> {
-    let mut missing = settings::events().to_vec();
+fn missing_hooks(hooks: &[&Value], events: &[&'static str]) -> Vec<&'static str> {
+    let mut missing = events.to_vec();
     missing.retain(|event| {
         !hooks.iter().any(|hook| {
             hook["args"][1] == *event
@@ -151,12 +166,11 @@ fn missing_hooks(hooks: &[&Value]) -> Vec<&'static str> {
     missing
 }
 
-/// Whether some event has no hook of ours at all.
-fn events_without(hooks: &[&Value]) -> bool {
-    let events = settings::events();
-    !events
-        .iter()
-        .all(|event| hooks.iter().any(|hook| hook["args"][1] == *event))
+/// The events with no hook of ours at all.
+fn events_without(hooks: &[&Value], events: &[&'static str]) -> Vec<&'static str> {
+    let mut without = events.to_vec();
+    without.retain(|event| !hooks.iter().any(|hook| hook["args"][1] == *event));
+    without
 }
 
 /// The last lines of the log.
@@ -313,6 +327,21 @@ impl Report {
             .map(|name| format!("{} {name}", database[name]))
             .collect();
             out += &format!("Stored: {}\n", counts.join(", "));
+        }
+        let backups = &value["backups"];
+        if !backups.is_null() {
+            let newest = backups["newest"]
+                .as_str()
+                .map(|at| format!(", newest {}", at.replace('T', " ").replace('Z', " UTC")));
+            let off = match backups["keep"] == 0 {
+                true => " (daily backups are off)",
+                false => "",
+            };
+            out += &format!(
+                "Backups: {}{}{off}\n",
+                backups["count"],
+                newest.unwrap_or_default()
+            );
         }
         if let Some(model) = value["model"].as_str() {
             out += &format!("Summary model: {model}\n");

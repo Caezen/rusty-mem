@@ -20,6 +20,7 @@ of claude-mem.
   decisions and lessons as Markdown notes in Claude Code's own memory folder. The same call
   notes findings, such as a bug and its cause, which stay in the database.
 - Removes keys, passwords and tokens that match known patterns before anything is stored.
+- Keeps a daily backup of the database, the newest seven of them.
 
 **Recalls**
 - Starts each new chat with the current decisions, lessons and saved notes, the last five
@@ -28,6 +29,8 @@ of claude-mem.
   full, see what happened around it, and save something to remember straight away.
 - Searches from the command line too, by project, kind, file and date, best match, newest or
   oldest first.
+- When Claude reads a whole file, tells it which earlier chats changed it.
+- Reads and changes the project's to-do list, `todo.md`: add, tick off, park and more.
 
 **Stays in your control**
 - Lists, shows, edits and deletes what is kept. What you delete stays deleted.
@@ -103,7 +106,8 @@ and read it first. It downloads the release, compares it with the published chec
 `rusty-mem install`, which:
 
 - copies the program to `%LOCALAPPDATA%\rusty-mem\bin` on Windows, or `~/.local/bin`;
-- adds four hooks to Claude Code's `settings.json`, after saving a copy of the file beside it;
+- adds five hooks to Claude Code's `settings.json`, after saving a copy of the file beside it:
+  four that capture chats and one that runs before Claude reads a file;
 - registers an MCP server named `rusty-mem` with Claude Code.
 
 Run the same command again to update. There is no automatic update. Chats that already exist
@@ -173,6 +177,13 @@ excluded. Chats that claude-mem runs for itself are always left out.
 `~/Library/Application Support/rusty-mem` or `~/.local/share/rusty-mem`; and as notes in the
 project's Claude Code memory folder, under `~/.claude/projects`. Neither is encrypted.
 
+**Backups**: a copy of the database is made once a day, when a chat starts, in `backups` inside
+that folder. The newest seven are kept. **Something you delete stays in the backups made before
+until they age out**; `delete` says so, and `delete --backups` removes them at once. A restore
+brings back what was stored in the backup: what was said or summarised since is not read
+again, and nothing restored is sent to be summarised. See
+[backups](docs/how-it-works.md#backups).
+
 **What is sent to Anthropic.** Rusty-Mem itself makes no network connections. Text reaches
 Anthropic through Claude Code, with your own login:
 
@@ -186,6 +197,9 @@ Anthropic through Claude Code, with your own login:
   chats than for short ones. If `ANTHROPIC_API_KEY` is set, `claude` may bill that key instead.
 - A new chat is started with the project's decisions, lessons and saved notes, recent summaries,
   the titles of its newest findings and open items from its `todo.md`.
+- When Claude reads a file that earlier chats changed, the dates and titles of up to five of
+  their findings
+  and summaries.
 - What Claude finds by searching becomes part of that chat.
 
 **Search covers every project** unless it is told to keep to one. A chat in one project can
@@ -252,8 +266,8 @@ rusty-mem uninstall
 ```
 
 It removes the hooks, the MCP server and the program, and keeps your data.
-`uninstall --delete-data` removes the database, log and settings too. Notes in memory folders
-are always kept, as are the copies of `settings.json` made beside it. On Windows a program
+`uninstall --delete-data` removes the database, its backups, log and settings too. Notes and
+to-do lists in memory folders are always kept, as are the copies of `settings.json` made beside it. On Windows a program
 that is still running is moved to the temporary folder, and may be left there.
 
 ## If something goes wrong

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::capture::{baseline, skip_existing};
 use crate::config::{self, NO_MODEL};
 use crate::store::Store;
-use crate::{paths, summary};
+use crate::{backup, paths, summary};
 
 mod program;
 mod record;
@@ -22,13 +22,15 @@ use settings::Settings;
 
 /// What `uninstall --delete-data` removes from the data folder. Nothing else is touched:
 /// the folder may have been put anywhere.
-const DATA: [&str; 7] = [
+const DATA: [&str; 9] = [
     "rusty-mem.db",
     "rusty-mem.db-wal",
     "rusty-mem.db-shm",
     "rusty-mem.log",
     "config.json",
     "summarise.lock",
+    "todo.lock",
+    backup::LOCK,
     record::FILE,
 ];
 
@@ -73,8 +75,9 @@ pub fn install(options: &Options) -> Result<bool, String> {
     server::check_version(&places.data)?;
     let found = Settings::read(&places.claude)?;
     let was_on = !found.ours().is_empty();
+    let file_history = !config::load_for(&places.data, None).file_history_off;
     let mut wanted = found.clone();
-    wanted.add_hooks(&command);
+    wanted.add_hooks(&command, file_history);
     let model = match &options.model {
         Some(name) => set_model(&places.data, name)?,
         None => None,
@@ -97,7 +100,7 @@ pub fn install(options: &Options) -> Result<bool, String> {
     if wanted.changed() {
         changes.push(format!(
             "Add the hooks {} to {}",
-            settings::events().join(", "),
+            settings::events(file_history).join(", "),
             wanted.path.display()
         ));
     }
@@ -138,7 +141,9 @@ pub fn install(options: &Options) -> Result<bool, String> {
     }
     record.add(&places.claude);
     record.save(&places.data)?;
-    let written = settings::edit(&places.claude, |settings| settings.add_hooks(&command))?;
+    let written = settings::edit(&places.claude, |settings| {
+        settings.add_hooks(&command, file_history)
+    })?;
     if let Some(backup) = written.backup {
         changes.push(format!("Keep the old settings as {}", backup.display()));
     }
@@ -371,14 +376,25 @@ fn delete(data: &Path) -> Result<bool, String> {
     {
         failed.push(format!("{}: {e}", run.display()));
     }
-    for name in DATA {
-        let file = data.join(name);
-        match fs::remove_file(&file) {
-            Ok(()) => any = true,
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => failed.push(format!("{}: {e}", file.display())),
-        }
-    }
+    // A copy being made or restored is waited for, so that none appears afterwards.
+    let guard = match data.is_dir() {
+        true => Some(backup::guard(data).map_err(|e| format!("{}: {e}", data.display()))?),
+        false => None,
+    };
+    let (copies, kept) = backup::remove_all(data);
+    any |= copies > 0;
+    failed.extend(kept);
+    let lock = data.join(backup::LOCK);
+    let others = DATA.iter().filter(|name| **name != backup::LOCK);
+    let mut remove = |file: &Path| match fs::remove_file(file) {
+        Ok(()) => any = true,
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => failed.push(format!("{}: {e}", file.display())),
+    };
+    others.for_each(|name| remove(&data.join(name)));
+    // Let go of last: Windows keeps a file that is open.
+    drop(guard);
+    remove(&lock);
     // Only if empty.
     let _ = fs::remove_dir(data);
     if failed.is_empty() {

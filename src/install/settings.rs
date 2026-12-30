@@ -1,5 +1,6 @@
 //! Claude Code's `settings.json`: adds and removes our hooks and leaves the rest as it was,
 //! in the same order, with the same numbers and, where it is plain, the same indentation.
+//! long-file: ok, the tests of the careful writing sit beside it.
 
 use std::collections::HashSet;
 use std::fs;
@@ -12,18 +13,26 @@ use serde_json::{Map, Value, json};
 use crate::paths::private_file;
 
 /// The hooks Rusty-Mem needs, with the seconds Claude Code gives each.
-const HOOKS: [(&str, u64); 4] = [
+const HOOKS: [(&str, u64); 5] = [
     ("SessionStart", 10),
     ("Stop", 30),
     ("PreCompact", 30),
     ("SessionEnd", 10),
+    (ON_READ, 5),
 ];
+
+/// The hook for file history, which can be turned off. It runs for `Read` alone.
+const ON_READ: &str = "PreToolUse";
 
 /// How often a change is tried again when the file is written by someone else meanwhile.
 const TRIES: usize = 5;
 
-pub fn events() -> [&'static str; 4] {
-    HOOKS.map(|(event, _)| event)
+/// The events hooked, with or without file history.
+pub fn events(file_history: bool) -> Vec<&'static str> {
+    let events = HOOKS.iter().map(|(event, _)| *event);
+    events
+        .filter(|event| file_history || *event != ON_READ)
+        .collect()
 }
 
 #[derive(Clone)]
@@ -92,7 +101,7 @@ impl Settings {
         if value.get("hooks").is_some_and(|hooks| !hooks.is_object()) {
             return Err(wrong("\"hooks\" is not an object"));
         }
-        for event in events() {
+        for event in events(true) {
             let groups = value.get("hooks").and_then(|hooks| hooks.get(event));
             if groups.is_some_and(|groups| !groups.is_array()) {
                 return Err(wrong(&format!("hooks.{event} is not a list")));
@@ -107,11 +116,17 @@ impl Settings {
     }
 
     /// Puts each of our hooks in place, once. One already there is brought up to date where
-    /// it is.
-    pub fn add_hooks(&mut self, program: &str) {
+    /// it is. Without `file_history`, its hook is taken out.
+    pub fn add_hooks(&mut self, program: &str, file_history: bool) {
+        if !file_history {
+            self.remove_under(Some(ON_READ));
+        }
         // `read` has checked that these are what they are taken to be.
         let hooks = self.value.entry("hooks").or_insert_with(|| json!({}));
         for (event, timeout) in HOOKS {
+            if event == ON_READ && !file_history {
+                continue;
+            }
             let mut wanted = json!({"type": "command", "command": program,
                 "args": ["hook", event], "timeout": timeout});
             if event == "Stop" {
@@ -136,18 +151,29 @@ impl Settings {
                 first
             });
             if !found {
-                groups.push(json!({"hooks": [wanted]}));
+                groups.push(match event {
+                    ON_READ => json!({"matcher": "Read", "hooks": [wanted]}),
+                    _ => json!({"hooks": [wanted]}),
+                });
             }
         }
     }
 
     /// Takes out our hooks, wherever they are, and any group or event that leaves empty.
     pub fn remove_hooks(&mut self) {
+        self.remove_under(None);
+    }
+
+    /// Takes out our hooks under one event, or under all.
+    fn remove_under(&mut self, only: Option<&str>) {
         let Some(hooks) = self.value.get_mut("hooks").and_then(Value::as_object_mut) else {
             return;
         };
         let mut removed = false;
-        hooks.retain(|_, groups| {
+        hooks.retain(|event, groups| {
+            if only.is_some_and(|only| only != event) {
+                return true;
+            }
             let Some(groups) = groups.as_array_mut() else {
                 return true;
             };
@@ -433,7 +459,7 @@ mod tests {
     }
 
     fn add(settings: &mut Settings) {
-        settings.add_hooks("/opt/rusty-mem");
+        settings.add_hooks("/opt/rusty-mem", true);
     }
 
     #[test]
