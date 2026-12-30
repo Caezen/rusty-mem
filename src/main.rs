@@ -5,17 +5,20 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::slice;
 
-use rusty_mem::search::{self, Query};
+use rusty_mem::search::{self, Query, Sort};
 use rusty_mem::store::Store;
 use rusty_mem::{
     hook, import, install, log, manage, mcp, notes, paths, scrub, status, summary, watch,
 };
 
 const USAGE: &str = "usage: rusty-mem hook <event>
-       rusty-mem search <words> [--also <words>]... [--project <name>] [--kind <kind>]
+       rusty-mem search <words> [--also <words>]... [--project <name>] [--kind <kind>]...
+                 [--file <path>] [--sort best|newest|oldest] [--since <date>]
+                 [--until <date>] [--limit <n>] [--offset <n>] [--json]
+       rusty-mem timeline <id>|<words> [--project <name>] [--kind <kind>]...
+                 [--before <n>] [--after <n>] [--json]
+       rusty-mem list [--project <name>] [--kind <kind>]... [--file <path>]
                  [--since <date>] [--until <date>] [--limit <n>] [--json]
-       rusty-mem list [--project <name>] [--kind <kind>] [--since <date>]
-                 [--until <date>] [--limit <n>] [--json]
        rusty-mem show <id>... [--around <n>] [--json]
        rusty-mem edit <id>
        rusty-mem delete <id>... | --chat <session or record id> | --project <name>
@@ -37,6 +40,7 @@ fn main() -> ExitCode {
         Some("--version") => println!("rusty-mem {}", env!("CARGO_PKG_VERSION")),
         Some("hook") => run_hook(args.get(1).map_or("", String::as_str)),
         Some("search") => return run_search(&args[1..]),
+        Some("timeline") => return run_timeline(&args[1..]),
         Some("list") => return run_list(&args[1..]),
         Some("show") => return run_show(&args[1..]),
         Some("edit") => return run_edit(&args[1..]),
@@ -236,16 +240,22 @@ fn run_search(args: &[String]) -> ExitCode {
             Some(name) => search::unknown_project(&store, name)?,
             None => None,
         };
-        Ok((search::search(&store, &query)?, unknown))
+        Ok((search::search_page(&store, &query)?, unknown))
     });
     match found {
-        Ok((hits, Some(unknown))) if json => {
+        Ok((page, Some(unknown))) if json => {
             eprintln!("rusty-mem: {unknown}");
-            println!("{:#}", search::to_json(&hits));
+            println!("{:#}", search::to_json(&page.hits));
         }
         Ok((_, Some(unknown))) => println!("{unknown}"),
-        Ok((hits, _)) if json => println!("{:#}", search::to_json(&hits)),
-        Ok((hits, _)) => print!("{}", search::list(&hits)),
+        Ok((page, _)) if json => println!("{:#}", search::to_json(&page.hits)),
+        Ok((page, _)) => {
+            print!("{}", search::list(&page.hits));
+            let next = query.offset + query.limit.clamp(1, 50);
+            if page.more && next < search::MAX_PAGE {
+                println!("There may be more: --offset {next}.");
+            }
+        }
         Err(e) => {
             eprintln!("rusty-mem: {e}");
             return ExitCode::FAILURE;
@@ -254,9 +264,63 @@ fn run_search(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Prints what happened around an item, given by its ID or by words that find it.
+fn run_timeline(args: &[String]) -> ExitCode {
+    let (mut before, mut after, mut rest) = (5, 5, Vec::new());
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let span = match arg.as_str() {
+            "--before" => &mut before,
+            "--after" => &mut after,
+            // A timeline is bounded by the two above.
+            "--limit" => return usage(),
+            "--" => {
+                rest.push(arg.clone());
+                rest.extend(args.by_ref().cloned());
+                continue;
+            }
+            _ => {
+                rest.push(arg.clone());
+                continue;
+            }
+        };
+        match args.next().and_then(|n| n.parse::<usize>().ok()) {
+            Some(n) => *span = n.min(20),
+            None => return usage(),
+        }
+    }
+    let (query, json) = match parse_search(&rest) {
+        // The options of `search` that mean nothing here are refused.
+        Ok((query, json))
+            if query.rewordings.is_empty()
+                && query.file.is_none()
+                && query.since.is_none()
+                && query.until.is_none()
+                && query.sort == Sort::Best
+                && query.offset == 0 =>
+        {
+            (query, json)
+        }
+        Ok(_) => return usage(),
+        Err(problem) => {
+            eprintln!("rusty-mem: {problem}");
+            return usage();
+        }
+    };
+    managed(|dir| manage::timeline(dir, &query, (before, after), json))
+}
+
 fn run_list(args: &[String]) -> ExitCode {
     let (query, json) = match parse_query(args) {
-        Ok((query, json)) if query.text.is_empty() && query.rewordings.is_empty() => (query, json),
+        // `list` is always newest first, from the start.
+        Ok((query, json))
+            if query.text.is_empty()
+                && query.rewordings.is_empty()
+                && query.sort == Sort::Best
+                && query.offset == 0 =>
+        {
+            (query, json)
+        }
         Ok(_) => return usage(),
         Err(problem) => {
             eprintln!("rusty-mem: {problem}");
@@ -376,7 +440,30 @@ fn parse_query(args: &[String]) -> Result<(Query, bool), String> {
         match arg.as_str() {
             "--also" => query.rewordings.push(value(&mut args, arg)?),
             "--project" => query.project = Some(value(&mut args, arg)?),
-            "--kind" => query.kind = Some(value(&mut args, arg)?),
+            "--kind" => {
+                let kinds = value(&mut args, arg)?;
+                let kinds = kinds.split(',').map(str::trim).filter(|k| !k.is_empty());
+                query.kinds.extend(kinds.map(String::from));
+            }
+            "--file" => {
+                let file = value(&mut args, arg)?;
+                if search::wanted_file(&file).is_none() {
+                    return Err("--file needs a file's name or path".to_string());
+                }
+                query.file = Some(file);
+            }
+            "--sort" => {
+                let sort = value(&mut args, arg)?;
+                query.sort = Sort::parse(&sort).ok_or("--sort needs best, newest or oldest")?;
+            }
+            "--offset" => {
+                let offset = value(&mut args, arg)?;
+                query.offset = offset
+                    .parse()
+                    .ok()
+                    .filter(|offset| *offset < search::MAX_PAGE)
+                    .ok_or_else(|| format!("--offset needs a number below {}", search::MAX_PAGE))?;
+            }
             "--since" => query.since = Some(date(&mut args, arg)?),
             "--until" => query.until = Some(date(&mut args, arg)?),
             "--limit" => {

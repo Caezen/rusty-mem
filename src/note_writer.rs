@@ -1,4 +1,4 @@
-//! Writes decisions, lessons and chat summaries as Claude Code memory notes.
+//! Writes decisions, lessons, notes and chat summaries as Claude Code memory notes.
 
 use std::fs::{self, OpenOptions};
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -14,6 +14,8 @@ use crate::search::is_date;
 pub enum NoteKind {
     Decision,
     Lesson,
+    /// Something to remember that is neither.
+    Note,
 }
 
 #[derive(Debug, Clone)]
@@ -32,8 +34,17 @@ impl NoteKind {
         match self {
             NoteKind::Decision => "decision",
             NoteKind::Lesson => "lesson",
+            NoteKind::Note => "note",
         }
     }
+}
+
+/// True if a file of this name may be a note of ours that says one fact; its header's
+/// `source` says whether it is.
+pub(crate) fn is_fact_name(name: &str) -> bool {
+    ["decision-", "lesson-", "note-"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
 }
 
 /// A new chat file part is started when the last one is over this size.
@@ -77,7 +88,7 @@ pub(crate) fn note_name(n: &NewNote, id: &str) -> String {
     format!("{}-{title}-{id}", n.kind.as_str())
 }
 
-/// Writes one decision or lesson. A file that is already there is left as it is, and
+/// Writes one decision, lesson or note. A file that is already there is left as it is, and
 /// reported as `AlreadyExists`.
 pub fn write_note(
     dir: &Path,
@@ -95,7 +106,7 @@ pub fn write_note(
         description = one_line(&n.title, MAX_DESCRIPTION);
     }
     let kind = match n.kind {
-        NoteKind::Decision => "project",
+        NoteKind::Decision | NoteKind::Note => "project",
         NoteKind::Lesson => "feedback",
     };
     let mut text = header(&name, &description, kind, project, at);
@@ -318,13 +329,13 @@ fn header(name: &str, description: &str, kind: &str, project: &str, at: &str) ->
     )
 }
 
-/// The name of the decision or lesson of ours that `written` means, if there is one.
+/// The name of the decision, lesson or note of ours that `written` means, if there is one.
 pub(crate) fn ours(dir: &Path, written: &str) -> Option<String> {
     let name = written.trim().trim_end_matches(".md");
     let plain = name
         .bytes()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    if !plain || !(name.starts_with("decision-") || name.starts_with("lesson-")) {
+    if !plain || !is_fact_name(name) {
         return None;
     }
     let text = fs::read_to_string(dir.join(format!("{name}.md"))).ok()?;

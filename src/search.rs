@@ -1,45 +1,57 @@
-//! Finds items by keyword and by meaning, and merges the two rankings.
-
-use std::cmp::Reverse;
-use std::collections::HashMap;
-use std::thread;
+//! Finds items by keyword and by meaning.
 
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
 
-use crate::embed::{self, Vector};
-use crate::store::{self, Store, projects_called};
+use crate::store::{Store, projects_called};
 
+mod files;
+mod filter;
+mod rank;
 mod render;
+mod timeline;
+pub use files::{file_history, wanted_file};
+use filter::{Filter, filter};
+use rank::Asked;
 use render::snippet;
 pub use render::{full, label, list, to_json};
+pub use timeline::{Timeline, anchor_for, project_holds, timeline, timeline_text};
 
 /// The most items one listing shows.
 const LISTED: usize = 1000;
-/// The most wordings of one question that are searched.
-const WORDINGS: usize = 4;
-/// How far down each ranking is read.
-const DEPTH: i64 = 50;
-/// How many keyword matches are looked up to order equal ones by date.
-const LEADING: i64 = 4 * DEPTH;
-/// How alike two vectors must be to count as a match by meaning.
-const ALIKE: f32 = 0.25;
-/// The most words of one wording that are searched.
-const TERMS: usize = 64;
+/// How far into the results of a search its pages go.
+pub const MAX_PAGE: usize = 200;
 /// How many project names are offered when one is not known.
 const NAMES: usize = 20;
-/// The most a recent item gains: enough to settle a close result and no more.
-const RECENCY: f64 = 0.0005;
-/// Words too common to search for.
-const COMMON: &str = "a about an and any are as at be been but by can could did do does for from \
-    had has have how i if in is it its me my of on or our should so some than that the their \
-    them then there these they this those to us was we were what when where which who why will \
-    with would you your";
+/// The order of a search's results.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Sort {
+    #[default]
+    Best,
+    Newest,
+    Oldest,
+}
+
+impl Sort {
+    pub fn parse(name: &str) -> Option<Sort> {
+        match name {
+            "best" => Some(Sort::Best),
+            "newest" => Some(Sort::Newest),
+            "oldest" => Some(Sort::Oldest),
+            _ => None,
+        }
+    }
+}
 
 pub struct Query {
     pub text: String,
     pub rewordings: Vec<String>,
     pub project: Option<String>,
-    pub kind: Option<String>,
+    /// Any of these kinds; every kind if empty.
+    pub kinds: Vec<String>,
+    /// Only what is about this file: the end of its path, on whole segments.
+    pub file: Option<String>,
+    pub sort: Sort,
+    pub offset: usize,
     pub since: Option<String>,
     pub until: Option<String>,
     pub limit: usize,
@@ -51,7 +63,10 @@ impl Default for Query {
             text: String::new(),
             rewordings: Vec::new(),
             project: None,
-            kind: None,
+            kinds: Vec::new(),
+            file: None,
+            sort: Sort::Best,
+            offset: 0,
             since: None,
             until: None,
             limit: 10,
@@ -76,83 +91,46 @@ pub struct Item {
     pub after: Vec<Hit>,
 }
 
+/// Results, and whether there are others after them.
+pub struct Page {
+    pub hits: Vec<Hit>,
+    pub more: bool,
+}
+
 /// The best matches for a question and its rewordings, best first.
 pub fn search(store: &Store, q: &Query) -> rusqlite::Result<Vec<Hit>> {
-    let conn = store.conn();
-    let Some(filter) = filter(conn, q)? else {
-        return Ok(Vec::new());
-    };
-    let wordings: Vec<&str> = std::iter::once(&q.text)
-        .chain(&q.rewordings)
-        .take(WORDINGS)
-        .map(String::as_str)
-        .collect();
-    let terms: Vec<Vec<String>> = wordings.iter().map(|text| terms(text)).collect();
-    let vectors: Vec<Vector> = wordings.iter().filter_map(|t| embed::embed(t)).collect();
-    // Scoring every match takes tens of milliseconds a wording over many records, so each
-    // wording has its own thread and connection while this one compares the vectors.
-    let lists = thread::scope(|scope| -> rusqlite::Result<_> {
-        let filter = &filter;
-        let keywords: Vec<_> = terms
-            .iter()
-            .filter(|words| !words.is_empty())
-            .map(|words| {
-                let file = store.file();
-                scope.spawn(move || by_keyword(&store::reader(file)?, words, filter))
-            })
-            .collect();
-        let mut lists = by_meaning(conn, &vectors, filter)?;
-        for keyword in keywords {
-            match keyword.join() {
-                Ok(list) => lists.push(list?),
-                Err(panic) => std::panic::resume_unwind(panic),
-            }
-        }
-        Ok(lists)
-    })?;
+    Ok(search_page(store, q)?.hits)
+}
 
-    let mut scores: HashMap<i64, f64> = HashMap::new();
-    for list in &lists {
-        for (position, id) in list.iter().enumerate() {
-            *scores.entry(*id).or_default() += 1.0 / (60.0 + position as f64);
-        }
+/// The matches from `offset` on, in the order asked for.
+pub fn search_page(store: &Store, q: &Query) -> rusqlite::Result<Page> {
+    let conn = store.conn();
+    let mut page = Page {
+        hits: Vec::new(),
+        more: false,
+    };
+    let offset = q.offset.min(MAX_PAGE);
+    let end = offset + q.limit.clamp(1, 50).min(MAX_PAGE - offset);
+    let Some(filter) = filter(conn, q)? else {
+        return Ok(page);
+    };
+    if offset == end {
+        return Ok(page);
     }
-    let mut weigh = conn.prepare(
-        "SELECT superseded, julianday('now') - julianday(at), at FROM docs WHERE id = ?1",
-    )?;
-    let mut ranked = Vec::new();
-    for (id, mut score) in scores {
-        let found = weigh.query_row([id], |r| {
-            Ok((
-                r.get::<_, bool>(0)?,
-                r.get::<_, Option<f64>>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        });
-        // Another process may have dropped it since it was ranked.
-        let Some((superseded, age, at)) = found.optional()? else {
-            continue;
-        };
-        if superseded {
-            score *= 0.5;
-        }
-        // An item with no date gains nothing.
-        score += age.map_or(0.0, |days| RECENCY * (-days.max(0.0) / 90.0).exp2());
-        ranked.push((score, at, id));
-    }
-    ranked.sort_by(|a, b| {
-        b.0.total_cmp(&a.0)
-            .then_with(|| (&b.1, b.2).cmp(&(&a.1, a.2)))
-    });
-    ranked.truncate(q.limit.clamp(1, 50));
-    let terms = terms.concat();
-    let mut hits = Vec::new();
-    for (_, _, id) in ranked {
+    let asked = Asked::new(q);
+    let (ids, cut) = match q.sort {
+        Sort::Best => rank::best(store, &asked, &filter, end)?,
+        Sort::Newest => (rank::by_date(store, &asked, &filter, end, true)?, false),
+        Sort::Oldest => (rank::by_date(store, &asked, &filter, end, false)?, false),
+    };
+    page.more = cut || ids.len() > end;
+    let terms = asked.terms.concat();
+    for &id in ids.iter().take(end).skip(offset) {
         if let Some(found) = load(conn, id, &terms)? {
-            hits.push(found.hit);
+            page.hits.push(found.hit);
         }
     }
-    Ok(hits)
+    Ok(page)
 }
 
 /// The newest items that pass the query's filters, newest first. Its words are not used.
@@ -257,6 +235,7 @@ struct Found {
     text: String,
     session: Option<i64>,
     src_id: i64,
+    project_id: i64,
 }
 
 fn load(conn: &Connection, id: i64, terms: &[String]) -> rusqlite::Result<Option<Found>> {
@@ -264,7 +243,7 @@ fn load(conn: &Connection, id: i64, terms: &[String]) -> rusqlite::Result<Option
         "SELECT d.kind, coalesce(p.name, ''), d.at, coalesce(n.name, r.tool, m.title, i.title, ''),
              d.superseded, coalesce(r.text, n.body, m.body, i.body, ''),
              coalesce(n.description, ''),
-             d.session_id, d.src_id
+             d.session_id, d.src_id, d.project_id
          FROM docs d
          LEFT JOIN projects p ON p.id = d.project_id
          LEFT JOIN records r ON d.src = 'record' AND r.id = d.src_id
@@ -293,135 +272,10 @@ fn load(conn: &Connection, id: i64, terms: &[String]) -> rusqlite::Result<Option
             text,
             session: r.get(7)?,
             src_id: r.get(8)?,
+            project_id: r.get(9)?,
         })
     });
     found.optional()
-}
-
-/// SQL conditions on `docs d`, with their values.
-struct Filter {
-    sql: String,
-    values: Vec<String>,
-}
-
-/// `None` when nothing could match.
-fn filter(conn: &Connection, q: &Query) -> rusqlite::Result<Option<Filter>> {
-    let mut sql = String::new();
-    let mut values = Vec::new();
-    if let Some(project) = &q.project {
-        let ids = projects_called(conn, project)?;
-        if ids.is_empty() {
-            return Ok(None);
-        }
-        let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
-        sql += &format!(" AND d.project_id IN ({})", ids.join(", "));
-    }
-    let conditions = [
-        (&q.kind, " AND d.kind = ?"),
-        (&q.since, " AND substr(d.at, 1, 10) >= ?"),
-        (&q.until, " AND d.at != '' AND substr(d.at, 1, 10) <= ?"),
-    ];
-    for (value, condition) in conditions {
-        if let Some(value) = value {
-            sql += condition;
-            values.push(value.clone());
-        }
-    }
-    Ok(Some(Filter { sql, values }))
-}
-
-/// The words worth searching for: lower-case, without the common ones.
-fn terms(text: &str) -> Vec<String> {
-    let mut terms: Vec<String> = Vec::new();
-    for word in text.split(|c: char| !c.is_alphanumeric()) {
-        let word = word.to_lowercase();
-        if word.is_empty() || COMMON.split_whitespace().any(|common| common == word) {
-            continue;
-        }
-        if !terms.contains(&word) {
-            terms.push(word);
-            if terms.len() == TERMS {
-                break;
-            }
-        }
-    }
-    terms
-}
-
-/// IDs holding any of the words, best first; equal matches newest first.
-fn by_keyword(conn: &Connection, words: &[String], filter: &Filter) -> rusqlite::Result<Vec<i64>> {
-    // Words hold letters and digits only, so quoting them leaves no query syntax.
-    let quoted: Vec<String> = words.iter().map(|word| format!("\"{word}\"")).collect();
-    let score = "bm25(docs_fts, 3.0, 1.0)";
-    // `docs` rows are large and there can be a match in most of them. Without filters only
-    // the leading matches are looked up; with them every match must be.
-    let sql = if filter.sql.is_empty() {
-        format!(
-            "SELECT d.id FROM (SELECT rowid AS id, {score} AS score FROM docs_fts
-                 WHERE docs_fts MATCH ? ORDER BY score, rowid DESC LIMIT {LEADING}) found
-             CROSS JOIN docs d ON d.id = found.id
-             ORDER BY found.score, d.at DESC, d.id DESC LIMIT {DEPTH}"
-        )
-    } else {
-        format!(
-            "SELECT d.id FROM docs_fts CROSS JOIN docs d ON d.id = docs_fts.rowid
-             WHERE docs_fts MATCH ?{}
-             ORDER BY {score}, d.at DESC, d.id DESC LIMIT {DEPTH}",
-            filter.sql
-        )
-    };
-    let mut statement = conn.prepare(&sql)?;
-    let values = std::iter::once(quoted.join(" OR ")).chain(filter.values.iter().cloned());
-    statement
-        .query_map(params_from_iter(values), |r| r.get(0))?
-        .collect()
-}
-
-/// A match by meaning, ordered best last: likeness, then date, then ID.
-type Likeness = (i32, [u8; 24], i64);
-
-/// For each vector, the IDs alike enough, best first. Every vector is read once.
-fn by_meaning(
-    conn: &Connection,
-    vectors: &[Vector],
-    filter: &Filter,
-) -> rusqlite::Result<Vec<Vec<i64>>> {
-    if vectors.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut lists: Vec<Vec<Likeness>> = vec![Vec::new(); vectors.len()];
-    let mut statement = conn.prepare(&format!(
-        "SELECT d.id, v.vec, d.at FROM doc_vectors v CROSS JOIN docs d ON d.id = v.doc_id
-         WHERE 1{}",
-        filter.sql
-    ))?;
-    let mut rows = statement.query(params_from_iter(&filter.values))?;
-    while let Some(row) = rows.next()? {
-        let stored = row.get_ref(1)?.as_blob()?;
-        let mut date = [0; 24];
-        for (to, from) in date.iter_mut().zip(row.get_ref(2)?.as_str()?.bytes()) {
-            *to = from;
-        }
-        let id = row.get(0)?;
-        for (list, vector) in lists.iter_mut().zip(vectors) {
-            let alike = embed::similarity(vector, stored);
-            if alike >= ALIKE {
-                list.push(((alike * 1e6) as i32, date, id));
-                if list.len() == 4 * DEPTH as usize {
-                    list.select_nth_unstable_by_key(DEPTH as usize, |found| Reverse(*found));
-                    list.truncate(DEPTH as usize);
-                }
-            }
-        }
-    }
-    Ok(lists
-        .into_iter()
-        .map(|mut list| {
-            list.sort_unstable_by_key(|found| Reverse(*found));
-            list.truncate(DEPTH as usize);
-            list.into_iter().map(|(_, _, id)| id).collect()
-        })
-        .collect())
 }
 
 /// True for a date there is, written `YYYY-MM-DD`.
