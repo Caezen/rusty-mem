@@ -3,7 +3,6 @@
 
 use crate::private::{self, Hider, hide, nothing_left};
 use crate::scrub::scrub;
-use crate::transcript::BLOCKS;
 
 /// The most characters of a body, of a title and of a kind that are kept.
 const BODY: usize = 20_000;
@@ -35,10 +34,10 @@ pub(super) fn words(fields: &[String]) -> Option<Words> {
             (7, 5) => hide(&list(field.trim(), ", ")),
             (1, _) => {
                 let mut hider = Hider::default();
-                let text = private::strip(field, &BLOCKS);
-                let hidden = hider.hide(&without_reminders(&text));
+                // Hidden before the other reminders go, so that none takes a tag with it.
+                let hidden = hider.hide(&private::strip(field));
                 open = hider.is_open();
-                hidden
+                without_reminders(&hidden)
             }
             _ => hide(field),
         })

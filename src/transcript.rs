@@ -2,9 +2,7 @@
 //! Fields are looked up one by one, so new or missing fields never fail a line.
 
 use std::path::Path;
-use std::sync::LazyLock;
 
-use regex::Regex;
 use serde_json::Value;
 
 use crate::exclude::Exclusions;
@@ -24,15 +22,6 @@ const HARNESS_PREFIXES: [&str; 5] = [
     "<task-notification>",
     "<bash-",
 ];
-
-/// Blocks Claude Code and editors put in a prompt.
-pub(crate) static BLOCKS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"<system-reminder>(?s:.)*?</system-reminder>",
-        r"|<ide_[a-z_]+>(?s:.)*?</ide_[a-z_]+>",
-    ))
-    .expect("built-in pattern")
-});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -192,7 +181,7 @@ fn is_typed_by_the_person(value: &Value) -> bool {
 
 /// What a prompt has to say, with what is private hidden. See `keep_prompts`.
 fn prompt_text(raw: &str, hider: &mut Hider) -> Option<String> {
-    let text = private::strip(raw, &BLOCKS);
+    let text = private::strip(raw);
     // Looked at before hiding, so that a tag in a harness line opens nothing.
     if HARNESS_PREFIXES.iter().any(|p| text.trim().starts_with(p)) {
         return None;

@@ -1,5 +1,6 @@
 //! What the model is given: the new part of a chat, condensed, and the notes there are.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::time::SystemTime;
@@ -8,7 +9,7 @@ use rusqlite::Connection;
 
 use crate::note_writer::is_fact_name;
 use crate::notes::parse::parse;
-use crate::private::hide;
+use crate::private::{Hider, hide};
 use crate::scrub::scrub;
 
 /// The most one summary is given, in bytes.
@@ -112,14 +113,20 @@ fn earlier(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<Strin
 
 fn read(conn: &Connection, session: i64, (from, to): (i64, i64)) -> rusqlite::Result<Chat> {
     let mut statement = conn.prepare(
-        "SELECT agent_id IS NOT NULL, kind, text FROM records
+        "SELECT agent_id IS NOT NULL, kind, text, uid FROM records
          WHERE session_id = ?1 AND id > ?2 AND id <= ?3 ORDER BY at, id",
     )?;
     let mut rows = statement.query((session, from, to))?;
     let mut chat = Chat::default();
+    // For records stored before tags were known. A message's records share the start of
+    // their IDs, and a tag left open in one is open in the next.
+    let mut messages: HashMap<String, Hider> = HashMap::new();
     while let Some(row) = rows.next()? {
         let subagent: bool = row.get(0)?;
-        let text = scrub(&hide(&row.get::<_, String>(2)?));
+        let uid: String = row.get(3)?;
+        let message = uid.rsplit_once(':').map_or(&*uid, |(message, _)| message);
+        let hider = messages.entry(message.to_string()).or_default();
+        let text = scrub(&hider.hide(&row.get::<_, String>(2)?));
         match row.get::<_, String>(1)?.as_str() {
             "prompt" if !subagent => chat.main += &format!("User: {text}\n"),
             "reply" if !subagent => chat.main += &format!("Claude: {text}\n"),
@@ -189,4 +196,58 @@ pub(super) fn existing_notes(dir: &Path, project: Option<&str>) -> Vec<(String, 
         .take(MAX_NOTES)
         .map(|note| (note.1, note.2.replace('\n', " ")))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::ProjectRef;
+    use crate::store::{Store, insert, project_id, session_row};
+    use crate::transcript::{Kind, Record};
+
+    #[test]
+    fn a_tag_left_open_hides_the_rest_of_its_message_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        // As stored before tags were known.
+        let session = store
+            .write(|tx| -> rusqlite::Result<i64> {
+                let project = ProjectRef {
+                    key: "k".into(),
+                    name: "harbour".into(),
+                    root: Default::default(),
+                    own_root: false,
+                };
+                let project = project_id(tx, &project)?;
+                let session = session_row(tx, "s1", project, "/work")?;
+                for (uid, text) in [
+                    ("u1:0", "tide <private>pelican"),
+                    ("u1:1", "cormorant"),
+                    ("u1:2", "gannet</private> table"),
+                    ("u2:0", "ring <private>puffin"),
+                    ("u3:0", "the bell"),
+                ] {
+                    let record = Record {
+                        uid: uid.into(),
+                        agent_id: None,
+                        kind: Kind::Prompt,
+                        text: text.into(),
+                        tool: None,
+                        path: None,
+                        at: "2026-03-04T10:00:00Z".into(),
+                    };
+                    insert(tx, session, &record)?;
+                }
+                Ok(session)
+            })
+            .unwrap();
+        let input = build(store.conn(), session, (0, i64::MAX), &[]).unwrap();
+        for hidden in ["pelican", "cormorant", "gannet", "puffin"] {
+            assert!(!input.contains(hidden), "{input}");
+        }
+        assert!(
+            input.contains("table") && input.contains("the bell"),
+            "{input}"
+        );
+    }
 }

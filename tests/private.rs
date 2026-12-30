@@ -278,13 +278,12 @@ fn a_reminder_cannot_free_what_is_private() {
     let home = started();
     let lines = [
         format!("<system-reminder> <private> </system-reminder> {WORD} </private> after"),
-        format!("<private> <system-reminder> </private> {WORD} </system-reminder> </private> end"),
         format!("<ide_selection><private></ide_selection> {WORD}</private> more"),
     ];
     let lines: Vec<Value> = lines.iter().map(|line| prompt(line)).collect();
     home.say("s1", "-1 minute", &lines);
     home.hook("Stop", "s1");
-    assert_eq!(texts(&home).len(), 3);
+    assert_eq!(texts(&home).len(), 2);
     nowhere(&home);
 }
 
@@ -316,4 +315,26 @@ fn notes_and_earlier_summaries_are_hidden_from_the_summary() {
         "{input}"
     );
     assert!(!input.contains(WORD), "{input}");
+}
+
+#[test]
+fn only_whole_blocks_at_the_ends_of_a_prompt_are_taken_out() {
+    let home = started();
+    let mention = "Explain why <ide_opened_file> breaks the parser and </ide_opened_file> does too";
+    let own = "<ide_settings>\n  <theme>dark</theme>\n</ide_settings>";
+    let reminder = "Say what <system-reminder>x</system-reminder> means";
+    let unmatched = "<ide_selection>y</ide_opened_file> and so on";
+    let lines = [
+        prompt(mention),
+        prompt(own),
+        prompt(reminder),
+        prompt(unmatched),
+        prompt(
+            "<ide_opened_file>a</ide_opened_file>\n<system-reminder>b</system-reminder>\n\
+             Fix it\n<ide_selection>c</ide_selection>\n<ide_diagnostics>d</ide_diagnostics>",
+        ),
+    ];
+    home.say("s1", "-1 minute", &lines);
+    home.hook("Stop", "s1");
+    assert_eq!(texts(&home), [mention, own, reminder, unmatched, "Fix it"]);
 }

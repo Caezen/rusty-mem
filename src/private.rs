@@ -5,7 +5,7 @@
 
 use std::sync::LazyLock;
 
-use regex::{Captures, Regex};
+use regex::Regex;
 
 /// What stands where private text was.
 const MARK: &str = "[private]";
@@ -62,21 +62,50 @@ pub fn hide(text: &str) -> String {
     Hider::default().hide(text)
 }
 
-/// Takes out the blocks that match, which others than the person write, before anything is
-/// hidden: one that only mentions the tags must hide nothing. If such a block held an
-/// opening tag and its closing one is left behind, everything up to that is hidden too.
-pub fn strip(text: &str, blocks: &Regex) -> String {
+/// What Claude Code and editors are known to put at either end of a prompt. Other names, and
+/// these further in, are the person's own words.
+const BLOCKS: [&str; 4] = [
+    "system-reminder",
+    "ide_opened_file",
+    "ide_selection",
+    "ide_diagnostics",
+];
+
+/// Takes those blocks off the ends of a prompt before anything is hidden: one that only
+/// mentions the tags must hide nothing. If such a block held an opening tag and its closing
+/// one is left behind, everything up to that is hidden too.
+pub fn strip(text: &str) -> String {
+    let mut kept = text;
     let mut opened = false;
-    let out = blocks.replace_all(text, |block: &Captures| {
+    while let Some((block, rest)) = outer_block(kept.trim()) {
         opened |= TAG
-            .captures_iter(&block[0])
+            .captures_iter(block)
             .any(|tag| tag.name("close").is_none());
-        ""
-    });
-    match opened && closes_nothing(&out) {
-        true => format!("<private>{out}"),
-        false => out.into_owned(),
+        kept = rest;
     }
+    match opened && closes_nothing(kept) {
+        true => format!("<private>{kept}"),
+        false => kept.to_string(),
+    }
+}
+
+/// A block that `text` starts or ends with, and what is left without it.
+fn outer_block(text: &str) -> Option<(&str, &str)> {
+    BLOCKS.iter().find_map(|name| {
+        let (open, close) = (format!("<{name}>"), format!("</{name}>"));
+        if text.starts_with(&open)
+            && let Some(at) = text.find(&close)
+        {
+            return Some(text.split_at(at + close.len()));
+        }
+        if text.ends_with(&close)
+            && let Some(at) = text.rfind(&open)
+        {
+            let (rest, block) = text.split_at(at);
+            return Some((block, rest));
+        }
+        None
+    })
 }
 
 /// Whether there is a closing tag with no opening one before it.
