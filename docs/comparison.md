@@ -7,11 +7,11 @@ How the figures in the [README](../README.md#compared-with-claude-mem) were meas
 
 | | |
 |---|---|
-| Rusty-Mem | 0.2.0, built from its source just before release |
+| Rusty-Mem | 0.2.0, built from its source just before release (its model is `sonnet`) |
 | claude-mem | 18.0.1, with the author's settings (its model is `haiku`) |
 | Claude Code | 2.1.358 |
 | PC | laptop with an Intel Core i7-6820HQ (4 cores, 2015), 32 GB of memory, Windows 10 |
-| History | the same 35,000 items in both: claude-mem's database, and that database imported |
+| History | the same 36,469 items in both: claude-mem's database, and that database imported |
 
 ## The test
 
@@ -50,11 +50,13 @@ the middle one of the three, or the median of all the timings.
 | Memory, no chat open | 145 MB | none |
 | Processor time a minute, no chat open | 0.3 s | 0 s |
 | One search, median | 0.15 s | 0.04 s |
-| One search, 95% were quicker than | 0.61 s | 0.06 s |
+| One search, 95% were quicker than | 0.63 s | 0.06 s |
 | Processor time for one search | 0.65 s | 0.05 s |
 | Program and models on disk | about 1 GB | 13 MB |
 
-"Just after" is the minute that followed, with the search helper still connected.
+"Just after" is the minute that followed, with the search helper still connected. claude-mem stops
+its `claude` process after 3 minutes idle, which leaves about 245 MB. Rusty-Mem's helper first looks
+at the transcripts after 5 minutes, and then settles at about 8 MB; that was measured separately.
 
 The processor time was 35.5 to 36.3 s for claude-mem and 1.1 to 3.1 s for Rusty-Mem. Its 3.1 s
 run was the first, which also made the daily backup of a 160 MB database, and in which the chat
@@ -64,9 +66,11 @@ waited 0.27 s in all.
 
 On 28 December 2026 the same test was run with claude-mem 17.21.0 and Rusty-Mem 0.1.0.
 
-- Rusty-Mem now waits before each file read, to say what earlier chats did to the file, and has
-  more to do at each reply: 0.19 s of waiting for the chat, from 0.07 s, and 18 processes, from 12.
-- claude-mem's searches were quicker, 0.15 s from 0.44 s. Its other figures hardly changed.
+- Rusty-Mem now has Claude Code wait before each file read, to say what earlier chats did to the
+  file: 0.19 s of waiting for the chat, from 0.07 s, and 18 processes, from 12.
+- claude-mem's searches were quicker, 0.15 s from 0.44 s, and took 0.65 s of processor time each,
+  from 1.1 s. It also did less just after a chat, 0.6 s of processor time a minute from 1.0 s. Its
+  waiting, processor time and memory for the chat itself hardly changed.
 
 ## What to bear in mind
 

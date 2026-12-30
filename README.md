@@ -46,19 +46,20 @@ of claude-mem.
 ## Compared with claude-mem
 
 The same invented chat (6 prompts, 30 tool calls) was played to both, each with the same history
-of 35,000 items, on one older Windows laptop:
+of 36,000 items, on one older Windows laptop:
 
 | | claude-mem 18.0.1 | Rusty-Mem 0.2.0 |
 |---|---|---|
 | Time Claude Code is kept waiting, whole chat | 7.8 s | **0.19 s** |
 | Processor time, whole chat | 36 s | **1.4 s** |
 | Peak memory | 713 MB | **213 MB** |
-| Memory just after a chat, nothing happening | 427 MB | **3 MB** |
+| Memory just after a chat, nothing happening | 427 MB, 245 MB after 3 minutes | **3 MB**, about 8 MB after 5 minutes |
 | Memory with no chat open | 145 MB | **none** |
 | One search | 0.15 s | **0.04 s** |
 | Program and models on disk | about 1 GB | **13 MB** |
 
-Processor time and memory include the `claude` processes each one starts. **claude-mem does more
+Processor time and memory include the `claude` processes each one starts; claude-mem stops its
+own after 3 minutes idle. **claude-mem does more
 for its share**: it has Claude write notes after each thing it does, where Rusty-Mem has it read
 a short chat like this one once, at the end, and a long one in parts. Once a day Rusty-Mem also
 copies its database, which took about 2 s more of processor time. Quality was not compared.
@@ -72,7 +73,7 @@ These are our own measurements: [how they were made](docs/comparison.md).
 | Search by words and by meaning | yes | yes |
 | Timeline around an item, and what earlier chats did to a file | yes | yes |
 | To-do lists | yes | yes, one for each project |
-| Private text and excluded projects | yes | yes, and excluded tools and commands |
+| Private text, and excluded projects, tools and commands | yes | yes |
 | Backups of the database | yes | yes, daily |
 | Removes secrets by pattern | yes | yes |
 | Background service | yes | no |
@@ -114,7 +115,7 @@ and read it first. It downloads the release, compares it with the published chec
   four that capture chats and one that runs before Claude reads a file;
 - registers an MCP server named `rusty-mem` with Claude Code.
 
-Run the same command again to update. There is no automatic update. Chats that already exist
+Run the same command again to update, then restart any open chats. There is no automatic update. Chats that already exist
 when you install are not captured.
 
 The program is **not added to your `PATH`** by the installer. Where this page says `rusty-mem`,
@@ -255,9 +256,9 @@ Measured on one older Windows laptop:
 | Program | about 13 MB |
 | Between chats | no service or resident process |
 | Helper, while a chat is open | 3 MB of memory, 8 MB once it has captured, about 12 MB after many searches |
-| Each hook | usually 20-60 ms; Claude Code waits for those at the start and end of a chat and before a file is read |
-| Search with 35,000 items | about 0.04 s |
-| Importing 35,000 items from claude-mem | about 20 s, giving a database of about 160 MB |
+| Each hook | usually 20-60 ms; Claude Code waits for those at the start and end of a chat, when it is compacted and before a file is read |
+| Search with 36,000 items | about 0.04 s |
+| Importing 36,000 items from claude-mem | about 20 s, giving a database of about 160 MB |
 | Backups | up to seven copies of the database: about 1.1 GB with one that size. `"backups"` in [`config.json`](docs/how-it-works.md#profiles-and-settings) sets how many |
 | A summary | runs Claude Code briefly: about 5 s and 180 MB |
 
@@ -305,7 +306,8 @@ is not proof of who built it. Releases also carry a build provenance attestation
 `gh attestation verify <archive> --repo Caezen/rusty-mem` checks.
 
 **Another version** than the latest, such as `v0.1.0`. On macOS and Linux, put the variable on
-the `sh` side of the pipe, or the latest is installed:
+the `sh` side of the pipe, or the latest is installed. **An older version may not open a database
+that a newer one has used**: 0.1.0 cannot open one from 0.2.0 or later.
 
 ```sh
 curl -fsSL https://github.com/Caezen/rusty-mem/releases/latest/download/install.sh | RUSTY_MEM_VERSION=v0.1.0 sh
