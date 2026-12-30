@@ -109,7 +109,7 @@ mod tests {
         let me = std::process::id().to_string();
         let dead = String::from_utf8_lossy(&listed.stdout).lines().any(|line| {
             let mut fields = line.split_whitespace();
-            fields.next() == Some(&me) && fields.next().is_some_and(|s| s.starts_with('Z'))
+            fields.next() == Some(me.as_str()) && fields.next().is_some_and(|s| s.starts_with('Z'))
         });
         assert!(!dead);
     }

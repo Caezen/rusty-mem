@@ -20,8 +20,7 @@ When a chat ends or is compacted, `claude -p` is run once, with your own login a
 MCP servers, settings or saved session. A chat is skipped unless it changed a file, was asked
 three things, ran 20 commands or had 10 KB of replies; once part of it has been summarised,
 anything more that was asked counts. A new chat also picks up earlier chats that were never
-summarised and have
-been idle for 30 minutes. `rusty-mem summarise` runs whatever is due.
+summarised and have been idle for 30 minutes. `rusty-mem summarise` runs whatever is due.
 
 A long chat is also summarised in parts while it is open, so that little is lost if it is never
 closed properly. A part is due once what is new is worth a summary and either comes to 40 KB or
