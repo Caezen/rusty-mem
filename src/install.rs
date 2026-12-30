@@ -130,7 +130,9 @@ pub fn install(options: &Options) -> Result<bool, String> {
     fs::create_dir_all(&places.projects)
         .map_err(|e| format!("{}: {e}", places.projects.display()))?;
     let mut store = Store::open(&places.data).map_err(marked)?;
-    if was_on {
+    // Hooks put back by hand after an uninstall are not on: the record of it still stands.
+    let uninstalled = summary::uninstalled(store.conn(), &places.projects).map_err(marked)?;
+    if was_on && !uninstalled {
         baseline(&mut store, &places.projects).map_err(marked)?;
     } else {
         // Nothing said while it was off is captured, or sent to a model.
@@ -192,10 +194,19 @@ fn report(places: &Places, command: &str) {
             println!("Summaries are off while config.json cannot be read.");
         }
         NO_MODEL => println!("Summaries are off, so no chat is sent to a model."),
-        model => println!(
-            "When a chat ends, what was said in it, with secrets removed, is sent to the \
-             {model} model through `claude` to be summarised. `install --model none` stops that."
-        ),
+        model => {
+            println!(
+                "What is said in a chat, with secrets removed, is sent to the {model} model \
+                 through `claude` to be summarised when the chat ends or compacts."
+            );
+            if !config.as_it_goes_off {
+                println!(
+                    "Any chat open for over about 15 minutes with work in it is also sent, in \
+                     parts, while it is open. \"as_it_goes\": false in config.json stops that."
+                );
+            }
+            println!("`install --model none` stops all of it.");
+        }
     }
     if let Some(warning) = billing() {
         println!("{warning}");
@@ -265,6 +276,14 @@ pub fn uninstall(delete_data: bool) -> Result<bool, String> {
     if written.changed {
         let file = places.claude.join("settings.json");
         changes.push(format!("Remove the hooks from {}", file.display()));
+    }
+    // What chats still open have running is told to capture and send no more, before any
+    // data goes.
+    if places.data.join("rusty-mem.db").is_file()
+        && let Err(e) = Store::open(&places.data)
+            .and_then(|mut store| summary::turned_off(&mut store, &places.projects))
+    {
+        eprintln!("rusty-mem: chats still open may be captured until they close: {e}");
     }
     let mut done = remove_server(&places.data, &mut changes);
 

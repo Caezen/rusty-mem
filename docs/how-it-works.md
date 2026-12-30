@@ -18,9 +18,30 @@ repo count as one project.
 ## Summaries
 
 When a chat ends or is compacted, `claude -p` is run once, with your own login and no tools,
-MCP servers, settings or saved session. A chat with no file changes and fewer than three
-prompts is skipped. A new chat also picks up earlier chats that were never summarised and have
-been idle for 30 minutes. `rusty-mem summarise` runs whatever is due.
+MCP servers, settings or saved session. A chat is skipped unless it changed a file, was asked
+three things, ran 20 commands or had 10 KB of replies; once part of it has been summarised,
+anything more that was asked counts. A new chat also picks up earlier chats that were never
+summarised and have been idle for 30 minutes. `rusty-mem summarise` runs whatever is due.
+
+A long chat is also summarised in parts while it is open, so that little is lost if it is never
+closed properly. A part is due once what is new is worth a summary and either comes to 40 KB or
+its oldest item is 15 minutes old. Parts of one chat are at least 10 minutes apart, unless 60 KB
+is waiting. Two things look:
+
+- `Stop`, after each reply.
+- The MCP server, which runs as long as the chat does, for one very long reply with no `Stop`
+  and for a chat left idle. Every 5 minutes it captures the transcripts changed in the last 10,
+  and applies the same rule to them and to any chat active in the last day that has something
+  unsummarised. When the chat closes it has one last look taken by a short process of its own,
+  if the system lets it get that far. It does nothing while Claude Code's `settings.json`
+  turns hooks off or no longer has Rusty-Mem's, or after `uninstall`. It reads only your user
+  `settings.json`, not project or managed settings, so hooks turned off there do not stop it.
+
+A chat waiting after a failure, and any chat during a pause, is left to wait. Later parts are
+told what earlier ones said, so as not to repeat it. Each part has its own entry in the chat
+file. Turning summaries back on does not send what was stored while they were off.
+`"as_it_goes": false` in `config.json` leaves summaries to the end of a chat; any value but
+`true` or `false` is reported and taken as `false`.
 
 The process that does this outlives the chat for a short time: it takes up to ten chats that
 are waiting, one after another, and exits.
@@ -42,8 +63,9 @@ summaries were off, are not caught up.
 
 ## Start of a chat
 
-At most 6,000 characters for the current project: current decisions, lessons and saved notes,
-one line each; the last five chat summaries; and up to five open `- [ ]` items from the memory folder's
+At most 6,000 characters for the current project: current decisions and lessons, then saved
+notes, one line each; the summaries of the last five chats, the parts of one chat counting once;
+and up to five open `- [ ]` items from the memory folder's
 `todo.md`, if it has one.
 
 ## File history
@@ -106,7 +128,7 @@ rusty-mem timeline <id>|<words> [--project <name>] [--kind <kind>]... [--before 
   Notes and imported history are not tied to files, so they are left out.
 - `timeline` shows one item among its project's items before and after it, from every chat, in
   date order, five each side and at most 20. Give the item's ID, or words whose best match it is.
-  Commands and tool use are left out unless asked for with `--kind`.
+  Commands are left out unless asked for with `--kind`.
 
 It searches captured chats, imported history and Claude Code's memory notes, **of every
 project** unless `--project`, or the `project` argument of Claude's tool, names one. What
@@ -214,6 +236,7 @@ chat is told of that folder only. On Windows a running program cannot be deleted
 Settings are in `config.json` in the data folder:
 
 - `model`: `sonnet` unless set; `none` turns summaries off.
+- `as_it_goes`: `false` stops long chats being summarised before they end.
 - `claude_path`: where `claude` is, if it is not on the `PATH`.
 - `machine_name`: what this PC is called in chat file names.
 - `backups`: how many backups to keep, 7 unless set; `0` turns the daily one off.

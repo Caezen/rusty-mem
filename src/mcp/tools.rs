@@ -69,7 +69,7 @@ pub(super) fn tools() -> Value {
                     "query": text("Or centre on the best match for this."),
                     "project": text("The project the query is about."),
                     "kinds": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_KINDS,
-                        "description": "Only these kinds; all but tool and command if left out."},
+                        "description": "Only these kinds; all but command if left out."},
                     "before": span,
                     "after": span,
                 },

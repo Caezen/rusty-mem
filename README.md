@@ -16,8 +16,8 @@ of claude-mem.
 **Remembers**
 - Records each chat in a database on your PC: what you asked, what Claude replied, which files
   were changed and which commands were run.
-- When a chat ends, has Claude summarise it, and saves decisions and lessons as Markdown notes
-  in Claude Code's own memory folder.
+- Has Claude summarise each chat when it ends, and long chats in parts as they go, and saves
+  decisions and lessons as Markdown notes in Claude Code's own memory folder.
 - Removes keys, passwords and tokens that match known patterns before anything is stored.
 - Keeps a daily backup of the database, the newest seven of them.
 
@@ -38,8 +38,8 @@ of claude-mem.
 
 **Stays light**
 - One program of about 13 MB. No Node, Bun or Python, and nothing to download later.
-- Installs no service and leaves no resident process. When a chat ends, a short-lived process
-  summarises it, and up to ten chats that are waiting, using your allowance, then exits.
+- Installs no service and leaves no resident process. When there is something to summarise, a
+  short-lived process takes up to ten chats that are waiting, using your allowance, then exits.
 
 ## Compared with claude-mem
 
@@ -51,21 +51,22 @@ of 35,000 items, on one older Windows laptop:
 | Time Claude Code is kept waiting, whole chat | 8.1 s | **0.07 s** |
 | Processor time, whole chat | 37 s | **1.3 s** |
 | Peak memory | 700 MB | **209 MB** |
-| Memory just after a chat, nothing happening | 418 MB | **3 MB** |
+| Memory just after a chat, nothing happening | 418 MB | **3 MB** (8 MB since parts were added) |
 | Memory with no chat open | 144 MB | **none** |
 | One search | 0.44 s | **0.04 s** |
 | Program and models on disk | about 1 GB | **13 MB** |
 
 Processor time and memory include the `claude` processes each one starts. claude-mem stops its
 `claude` process after 3 minutes idle, which leaves about 245 MB. **claude-mem does more
-for its share**: it has Claude write notes throughout a chat, where Rusty-Mem has it read each
-chat once, at the end. Quality was not compared. These are our own measurements:
-[how they were made](docs/comparison.md).
+for its share**: it has Claude write notes after each thing it does, where the Rusty-Mem 0.1.0
+measured here had it read each chat once, at the end. Since then long chats are also read in
+parts, which these figures do not include. Quality was not compared. These are our own
+measurements: [how they were made](docs/comparison.md).
 
 | | claude-mem | Rusty-Mem |
 |---|---|---|
 | Captures | each tool call, as it happens | prompts, replies, commands and files changed, after each reply |
-| Notes written by Claude | throughout the chat | once, when the chat ends or is compacted |
+| Notes written by Claude | throughout the chat | when the chat ends or is compacted, and in parts while a long one goes on |
 | Where notes are kept | its database | Markdown files in Claude Code's memory folder, and its database |
 | Search by words and by meaning | yes | yes |
 | Removes secrets by pattern | yes | yes |
@@ -152,9 +153,12 @@ until they age out**; `delete` says so, and `delete --backups` removes them at o
 Anthropic through Claude Code, with your own login:
 
 - To summarise a chat, up to 100 KB of what is new in it (prompts, replies, commands and files
-  changed), with the names and descriptions of the decisions, lessons and notes already saved
-  for the project, goes to the `sonnet` model. **This uses your Claude usage allowance.** If
-  `ANTHROPIC_API_KEY` is set, `claude` may bill that key instead.
+  changed), with what earlier parts of it were summarised as and the names and descriptions of
+  the decisions, lessons and notes already saved for the project, goes to the `sonnet` model.
+  This happens when a chat ends or is compacted, and **while it is still open**: any chat open
+  for over about 15 minutes with work in it is sent, in parts at least 10 minutes apart unless
+  60 KB is waiting. **This uses your Claude usage allowance**, more for long
+  chats than for short ones. If `ANTHROPIC_API_KEY` is set, `claude` may bill that key instead.
 - A new chat is started with the project's decisions, lessons and saved notes, recent summaries
   and open items from its `todo.md`.
 - When Claude reads a file that earlier chats changed, the dates and titles of up to five of
@@ -166,6 +170,9 @@ bring in text from another, which then goes to Anthropic as part of that chat. T
 setting that stops this. **If you must keep clients or employers apart, do not count on
 Rusty-Mem to do it.** Separate Claude Code profiles do not help, because they share one
 database.
+
+**Summaries only at the end of a chat**: put `"as_it_goes": false` in
+[`config.json`](docs/how-it-works.md#profiles-and-settings).
 
 **Turning summaries off**: `rusty-mem install --model none`. Capture and search still work.
 Nothing is then sent for summarising, and no summaries or notes are written by themselves.
@@ -204,7 +211,7 @@ Measured on one older Windows laptop:
 |---|---|
 | Program | about 13 MB |
 | Between chats | no service or resident process |
-| Helper for search, while a chat is open | 3 MB of memory, about 12 MB after many searches |
+| Helper, while a chat is open | 3 MB of memory, 8 MB once it has captured, about 12 MB after many searches |
 | Each hook | usually 40-60 ms |
 | Search with 35,000 items | about 0.04 s |
 | Importing 35,000 items from claude-mem | about 20 s, giving a database of about 145 MB |

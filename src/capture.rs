@@ -1,6 +1,6 @@
 //! Copies new transcript lines into the database, remembering how far each file has been read.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
@@ -71,17 +71,32 @@ fn baselined(tx: &Transaction, key: &str) -> rusqlite::Result<bool> {
         .map(|found| found.is_some())
 }
 
-/// Every `*.jsonl` under `dir`; folders that cannot be read are passed over.
-fn transcripts(dir: &Path, depth: usize) -> Vec<PathBuf> {
-    let mut found = Vec::new();
+/// The `*.jsonl` files and the folders directly in `dir`; nothing if it cannot be read.
+fn listing(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut files, mut folders) = (Vec::new(), Vec::new());
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            if depth > 0 {
-                found.extend(transcripts(&path, depth - 1));
-            }
+        // The listing says what most entries are; only a link has to be asked about.
+        let folder = match entry.file_type() {
+            Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+            _ => path.is_dir(),
+        };
+        if folder {
+            folders.push(path);
         } else if path.extension().is_some_and(|e| e == "jsonl") {
-            found.push(path);
+            files.push(path);
+        }
+    }
+    files.sort();
+    (files, folders)
+}
+
+/// Every `*.jsonl` under `dir`; folders that cannot be read are passed over.
+fn transcripts(dir: &Path, depth: usize) -> Vec<PathBuf> {
+    let (mut found, folders) = listing(dir);
+    if depth > 0 {
+        for folder in folders {
+            found.extend(transcripts(&folder, depth - 1));
         }
     }
     found.sort();
@@ -98,35 +113,22 @@ pub fn sweep(store: &mut Store, projects_dir: &Path, idle: Duration) -> Result<(
         .query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?
         .collect::<rusqlite::Result<_>>()?;
     let mut problems = Vec::new();
-    for folder in fs::read_dir(projects_dir).into_iter().flatten().flatten() {
-        let folder = folder.path();
-        for transcript in transcripts(&folder, 0) {
-            let name = transcript.file_stem().unwrap_or_default().to_string_lossy();
-            // Older versions of Claude Code put subagents' files beside the chats'.
-            if name.starts_with("agent-") {
+    for (folder, transcript, files) in chats(projects_dir) {
+        let name = transcript.file_stem().unwrap_or_default().to_string_lossy();
+        let mut unread = false;
+        let mut quiet = true;
+        for file in &files {
+            let Ok(meta) = fs::metadata(file) else {
                 continue;
-            }
-            let mut files = vec![transcript.clone()];
-            let subagents = transcript.with_extension("").join("subagents");
-            files.extend(transcripts(&subagents, DEPTH));
-            let mut unread = false;
-            let mut quiet = true;
-            for file in &files {
-                let Ok(meta) = fs::metadata(file) else {
-                    continue;
-                };
-                unread |= meta.len() != read.get(&norm(file)).copied().unwrap_or(0);
-                // A time ahead of ours, from another PC's clock, counts as recent.
-                quiet &= meta
-                    .modified()
-                    .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= idle));
-            }
-            if unread
-                && quiet
-                && let Err(e) = capture_session(store, &name, &transcript, &folder)
-            {
-                problems.push(e.to_string());
-            }
+            };
+            unread |= meta.len() != read.get(&norm(file)).copied().unwrap_or(0);
+            quiet &= !changed_within(&meta, idle);
+        }
+        if unread
+            && quiet
+            && let Err(e) = capture_session(store, &name, &transcript, &folder)
+        {
+            problems.push(e.to_string());
         }
     }
     if problems.is_empty() {
@@ -134,6 +136,67 @@ pub fn sweep(store: &mut Store, projects_dir: &Path, idle: Duration) -> Result<(
     } else {
         Err(problems.join("; ").into())
     }
+}
+
+/// Each chat under the projects folder: its project's folder, its transcript, and that with
+/// its subagents' files.
+fn chats(projects_dir: &Path) -> impl Iterator<Item = (PathBuf, PathBuf, Vec<PathBuf>)> {
+    let folders = fs::read_dir(projects_dir).into_iter().flatten().flatten();
+    folders.flat_map(|folder| {
+        let folder = folder.path();
+        let (found, within) = listing(&folder);
+        // Only chats with a folder of their own can have subagents' files.
+        let within: HashSet<PathBuf> = within.into_iter().collect();
+        found
+            .into_iter()
+            // Older versions of Claude Code put subagents' files beside the chats'.
+            .filter(|transcript| {
+                let name = transcript.file_name().unwrap_or_default();
+                !name.to_string_lossy().starts_with("agent-")
+            })
+            .map(move |transcript| {
+                let mut files = vec![transcript.clone()];
+                let own = transcript.with_extension("");
+                if within.contains(&own) {
+                    files.extend(transcripts(&own.join("subagents"), DEPTH));
+                }
+                (folder.clone(), transcript, files)
+            })
+    })
+}
+
+/// A time ahead of ours, from another PC's clock, counts as recent.
+fn changed_within(meta: &fs::Metadata, age: Duration) -> bool {
+    !meta
+        .modified()
+        .is_ok_and(|at| at.elapsed().is_ok_and(|since| since >= age))
+}
+
+/// A chat with a file that changed lately.
+pub struct Recent {
+    pub folder: PathBuf,
+    pub transcript: PathBuf,
+    /// The length of the transcript and its subagents' files together.
+    pub bytes: u64,
+}
+
+/// The chats with a file changed within `age`, going by the files alone.
+pub fn recent(projects_dir: &Path, age: Duration) -> Vec<Recent> {
+    chats(projects_dir)
+        .filter_map(|(folder, transcript, files)| {
+            let mut changed = false;
+            let mut bytes = 0;
+            for meta in files.iter().filter_map(|file| fs::metadata(file).ok()) {
+                changed |= changed_within(&meta, age);
+                bytes += meta.len();
+            }
+            changed.then_some(Recent {
+                folder,
+                transcript,
+                bytes,
+            })
+        })
+        .collect()
 }
 
 /// The chat whose files are being read.

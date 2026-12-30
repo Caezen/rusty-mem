@@ -62,7 +62,7 @@ A trial summary call with a tiny input took 2.6 s, 0.8 s of CPU and 176 MB at pe
 | Approach | Trade-off |
 |---|---|
 | A. No AI; Claude saves notes itself | Lightest, but depends on Claude remembering |
-| **B. A, plus one cloud summary per chat (chosen)** | One short process per chat; catches what was not saved |
+| **B. A, plus one cloud summary per chat (chosen; since extended to parts of long chats)** | One short process per chat; catches what was not saved |
 | C. Condense throughout the chat | Most detail, but needs a background worker and creates noise |
 
 The owner's priority is low load on the PC, not model cost, so B uses Sonnet by default **(call)**.
@@ -108,6 +108,7 @@ Neither README describes per-chat summaries written as Claude Code memory notes,
 ```
 chat reply  -> Stop hook        -> read new transcript lines -> scrub -> local database
 chat ends / compacts            -> queue a summary -> detached run -> Sonnet -> notes
+long chat still open            -> the same, for what is new (Stop, or the MCP helper)
 chat starts -> SessionStart hook -> print recent context; start any overdue summary
 Claude asks -> MCP helper        -> search database and notes
 ```
@@ -131,7 +132,8 @@ On first install, existing transcripts are marked as already seen, so there is n
 
 ### Summaries
 
-- **When:** a chat ends or is compacted. `SessionStart` also picks up chats that have unsummarised activity and have been idle for 30 minutes, which covers crashes and chats left open. Chats with no file changes and fewer than three prompts are skipped **(call)**.
+- **When:** a chat ends or is compacted. `SessionStart` also picks up chats that have unsummarised activity and have been idle for 30 minutes, which covers crashes and chats left open. Chats with no file changes, fewer than three prompts, fewer than 20 commands and under 10 KB of replies are skipped; after a part, any new prompt counts **(call)**.
+- **As it goes (added 29 December 2026):** an open chat also gets a part summary once what is new passes the same test and either comes to 40 KB or has waited 15 minutes, so that a chat whose window is killed has lost little. Parts are at least 10 minutes apart unless 60 KB is waiting. `Stop` checks this; so does the MCP helper, every 5 minutes, for one long turn with no `Stop` and for chats left idle, and once more as it closes, through a short process of its own. The helper does nothing while the hooks are off or removed. There is still no hook on each tool call and nothing runs between chats. A chat that is waiting out a failure or a pause is not queued again. Later parts are given what earlier ones said; at chat start the parts of one chat count as one. `"as_it_goes": false` turns this off.
 - **How:** a detached process runs `claude -p` with the user's existing login, no tools, no MCP servers, no settings and no saved session. It receives up to 100 KB of condensed new activity, with the main chat taking priority over subagents, plus the names and descriptions of the project's existing notes. If there is more, it keeps the start and the most recent part.
 - **Result:** JSON checked against a schema: a summary of at most six lines, and at most three decisions or lessons, each marked new or as replacing a named note.
 - **No loops:** the process sets `RUSTY_MEM_CHILD=1`, and every hook exits at once when that is set.
@@ -174,7 +176,7 @@ Imported claude-mem project names are matched to an alias when exactly one fits.
 
 At most 6,000 characters **(call)**, below Claude Code's 10,000 limit, for the current project:
 
-1. Current decisions, lessons and saved notes, newest first, one line each with the note's name. They get up to half the space. If some do not fit, a line says how many more can be searched.
+1. Current decisions and lessons, then saved notes, newest first within each, one line each with the note's name. They get up to half the space. If some do not fit, a line says how many more can be searched.
 2. The last five chat summaries, from any PC.
 3. Up to five open to-do items, if the memory folder has a `todo.md`. An open item is a top-level `- [ ]` line. Items with an indented `parked:` line beneath them are skipped. No file means no section.
 
@@ -182,7 +184,7 @@ At most 6,000 characters **(call)**, below Claude Code's 10,000 limit, for the c
 
 - `search`: a question, up to three rewordings, and optional project, kinds, file and dates. Order is best (default), newest or oldest, and `offset` pages up to the 200th result. Returns short results with IDs, so full text is loaded only when needed. The tool description tells Claude to supply the rewordings.
 - `get`: full text for chosen IDs, with neighbouring activity from the same chat when asked.
-- `timeline`: around one item, given by ID or by a question, the project's items from every chat in date order; five each side, at most 20. Commands and tool use are left out unless asked for **(call)**.
+- `timeline`: around one item, given by ID or by a question, the project's items from every chat in date order; five each side, at most 20. Commands are left out unless asked for **(call)**.
 - `remember`: saves a note straight away. Only the text is required. Kind (decision, lesson or note; a plain note if left out), title, description, why and how to apply are optional; title and description come from the first sentence **(call)**.
 
 **Files.** A file is matched by the end of its path on whole segments, ignoring ASCII case and slash direction. What is about it is its change records and the summaries whose stretch of chat changed it. Indexes on the records' paths let the newest items for a full path be looked up directly.
