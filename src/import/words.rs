@@ -24,14 +24,28 @@ pub(super) struct Words {
 pub(super) fn words(fields: &[String]) -> Option<Words> {
     let fields: Vec<&str> = fields.iter().map(|field| field.trim()).collect();
     let (kind, title, body, meaning) = match fields[..] {
-        [kind, title, subtitle, narrative, facts, files, text] => {
+        [
+            kind,
+            title,
+            subtitle,
+            narrative,
+            facts,
+            concepts,
+            read,
+            modified,
+            text,
+        ] => {
             let facts = list(facts, "\n");
-            let files = list(files, ", ");
+            // Labelled as a finding's are.
+            let labelled: Vec<String> =
+                [("Tags", concepts), ("Read", read), ("Modified", modified)]
+                    .into_iter()
+                    .map(|(label, written)| (label, list(written, ", ")))
+                    .filter(|(_, entries)| !entries.is_empty())
+                    .map(|(label, entries)| format!("{label}: {entries}"))
+                    .collect();
             let mut parts = vec![subtitle, narrative, &facts];
-            let modified = format!("Modified: {files}");
-            if !files.is_empty() {
-                parts.push(&modified);
-            }
+            parts.extend(labelled.iter().map(String::as_str));
             if narrative.is_empty() && facts.is_empty() {
                 parts.push(text);
             }
