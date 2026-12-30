@@ -75,7 +75,11 @@ pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, 
         }
         return Ok(None);
     }
-    let due = summaries && summary::wanted(store.conn(), projects)?;
+    // With summaries off, the run only captures what no hook did.
+    let due = match summaries {
+        true => summary::wanted(store.conn(), projects)?,
+        false => !config.exclude.unknown && summary::unswept(store.conn(), projects)?,
+    };
     // An excluded chat is told nothing, wherever it has got to since it started.
     let start = chat_folder(store.conn(), session_id, transcript, cwd)?;
     let exclude = &config.exclude;

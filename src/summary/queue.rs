@@ -339,9 +339,8 @@ pub(super) fn on_since(conn: &Connection, folder: &str) -> rusqlite::Result<i64>
     Ok(on_since)
 }
 
-/// Captures what no hook did and queues every chat that has lately gone quiet with
-/// something new.
-pub(super) fn sweep(
+/// Captures what no hook did, whether or not it is to be summarised.
+pub(super) fn catch_up(
     store: &mut Store,
     data_dir: &Path,
     projects_dir: &Path,
@@ -354,10 +353,23 @@ pub(super) fn sweep(
             [format!("swept:{folder}")],
         )
     })?;
-    // What cannot be read is logged; the rest is still summarised.
+    // What cannot be read is logged; the rest is still captured.
     if let Err(e) = capture::sweep(store, projects_dir, IDLE, exclude) {
         log::write(data_dir, &scrub(&format!("sweep: {e}")));
     }
+    Ok(())
+}
+
+/// Captures what no hook did and queues every chat that has lately gone quiet with
+/// something new.
+pub(super) fn sweep(
+    store: &mut Store,
+    data_dir: &Path,
+    projects_dir: &Path,
+    exclude: &Exclusions,
+) -> rusqlite::Result<()> {
+    let folder = folder_key(projects_dir);
+    catch_up(store, data_dir, projects_dir, exclude)?;
     let on_since = on_since(store.conn(), &folder)?;
     store.write(|tx| {
         let mut statement = tx.prepare(

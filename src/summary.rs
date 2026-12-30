@@ -32,6 +32,11 @@ pub use queue::{
 };
 use reply::Reply;
 
+/// Whether the transcripts have not been looked through lately.
+pub fn unswept(conn: &Connection, projects_dir: &Path) -> rusqlite::Result<bool> {
+    Ok(!queue::swept_lately(conn, &folder_key(projects_dir))?)
+}
+
 /// The most chats one run takes on.
 const MAX_JOBS: usize = 10;
 
@@ -73,11 +78,19 @@ pub fn run(data_dir: &Path, projects_dir: &Path, full: bool) -> Result<usize, Bo
     store.conn().pragma_update(None, "synchronous", "FULL")?;
     // What a delete could not finish.
     empty_log(store.conn(), Duration::from_secs(1), true)?;
-    if !allowed(&mut store, data_dir, &config)? || uninstalled(store.conn(), projects_dir)? {
+    let summaries = allowed(&mut store, data_dir, &config)?;
+    if uninstalled(store.conn(), projects_dir)? {
         return Ok(0);
     }
     let folder = folder_key(projects_dir);
     let round = full || !queue::swept_lately(store.conn(), &folder)?;
+    if !summaries {
+        // With summaries off, what no hook captured is still not to be lost.
+        if round && !config.exclude.unknown {
+            queue::catch_up(&mut store, data_dir, projects_dir, &config.exclude)?;
+        }
+        return Ok(0);
+    }
     tidy::leftovers(data_dir, projects_dir, round);
     if round {
         queue::sweep(&mut store, data_dir, projects_dir, &config.exclude)?;
