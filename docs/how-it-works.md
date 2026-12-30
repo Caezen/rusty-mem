@@ -174,8 +174,10 @@ indented `parked:` line under one that is waiting. Lines in ``` and ~~~ code blo
 items, and a `parked:` line further in than the item's other lines belongs to a child. A block
 indented under an item ends with the item, closed or not; one left open at the margin runs to the
 end of the file, and nothing in it is changed. A line at the margin ends an indented block even
-if a closing fence follows, so `drop` removes the item only as far as that line. Claude's `todo` tool and the command do the
-same:
+if a closing fence follows. No change is made that would alter how other items are read, such
+as dropping the item above such a block: edit the file by hand for that.
+
+Claude's `todo` tool and the command do the same:
 
 ```
 rusty-mem todo [list] | add <text> | done <item> | reopen <item> | edit <item> --to <text>
@@ -329,6 +331,8 @@ A restore brings back what was stored, and nothing is read or sent again because
 - A search result's number, by which a summary or note was deleted, means nothing in a backup
   of another database (another PC's, or one made afresh), so such a deletion is not applied
   there.
+- A copy of the database made by hand before this version also counts as another database, so
+  summaries deleted since it was made can come back when it is restored.
 
 Notes and chat files are not part of a backup and are not changed by a restore.
 

@@ -42,6 +42,24 @@ fn read(file: &PathBuf) -> String {
     fs::read_to_string(file).unwrap()
 }
 
+/// A project for commands, named as Claude Code would name it for a chat in `work`: unix
+/// gives a program its folder with links resolved, and macOS's temporary folder is behind one.
+fn run_in(text: Option<&str>) -> (Server, PathBuf) {
+    let server = Server::start();
+    let work = server.home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let work = match cfg!(unix) {
+        true => fs::canonicalize(&work).unwrap(),
+        false => work,
+    };
+    let memory = server.open_project_of(&work);
+    if let Some(text) = text {
+        fs::create_dir_all(&memory).unwrap();
+        fs::write(memory.join("todo.md"), text).unwrap();
+    }
+    (server, memory.join("todo.md"))
+}
+
 fn command(server: &Server, args: &[&str]) -> Command {
     let home = server.home.path();
     fs::create_dir_all(home.join("work")).unwrap();
@@ -245,8 +263,7 @@ fn a_parked_item_is_not_told_to_a_new_chat() {
 
 #[test]
 fn the_command_does_the_same() {
-    let (server, file) = project(None);
-    server.open_project();
+    let (server, file) = run_in(None);
     let ok = |args: &[&str]| {
         let output = run(&server, args);
         assert!(output.status.success(), "{args:?}: {output:?}");
@@ -275,7 +292,7 @@ fn the_command_does_the_same() {
 
 #[test]
 fn programs_adding_at_once_lose_nothing() {
-    let (server, file) = project(Some("# Jobs\r\n"));
+    let (server, file) = run_in(Some("# Jobs\r\n"));
     let children: Vec<_> = (0..12)
         .map(|n| {
             let item = format!("job number {n}.");
@@ -427,8 +444,29 @@ fn a_stray_unindented_line_in_a_closed_block_hides_nothing_after_it() {
         let (mut server, file) = project(Some(&list));
         let listed = todo(&mut server, json!({"action": "list"}));
         assert!(listed.contains("Open (3):"), "{stray}: {listed}");
-        // The block still ends at that line, so dropping the item takes nothing from it.
-        todo(&mut server, json!({"action": "drop", "item": "one"}));
-        assert_eq!(read(&file), list.replace("- [ ] one\n  ```\n", ""));
+        // Taking the item out would leave the block's end to open another over the rest.
+        let said = refused(&mut server, json!({"action": "drop", "item": "one"}));
+        assert!(said.contains("by hand"), "{said}");
+        assert_eq!(read(&file), list);
     }
+}
+
+#[test]
+fn a_change_that_would_hide_other_items_is_not_made() {
+    let list = "- [ ] c\n  ```\ntext\n  ```\n- [x] b\n";
+    let (mut server, file) = project(Some(list));
+    let said = refused(&mut server, json!({"action": "drop", "item": "c"}));
+    assert!(
+        said.starts_with("Nothing changed: ") && said.contains("by hand"),
+        "{said}"
+    );
+    assert_eq!(read(&file), list);
+    // A new item goes to the end of the file instead, where it hides nothing.
+    todo(&mut server, json!({"action": "add", "text": "d"}));
+    assert_eq!(read(&file), format!("{list}- [ ] d\n"));
+    let listed = todo(&mut server, json!({"action": "list"}));
+    for part in ["Open (2):\n- c\n- d", "Done (1):\n- [x] b"] {
+        assert!(listed.contains(part), "{listed}");
+    }
+    todo(&mut server, json!({"action": "done", "item": "c"}));
 }

@@ -180,3 +180,18 @@ pub(super) fn items(lines: &[String]) -> Vec<Item> {
     }
     found
 }
+
+/// Whether `lines` read as the items `before` did, but for `gone` of them in one place having
+/// given way to `new`.
+pub(super) fn only_changed(before: &[Item], lines: &[String], gone: usize, new: usize) -> bool {
+    let after = items(lines);
+    let same =
+        |(a, b): &(&Item, &Item)| (a.done, &a.text, &a.parked) == (b.done, &b.text, &b.parked);
+    let start = before.iter().zip(&after).take_while(same).count();
+    let left = before.len().min(after.len()) - start;
+    let ends = before.iter().rev().zip(after.iter().rev());
+    let end = ends.take(left).take_while(same).count();
+    before.len() - start - end <= gone
+        && after.len() - start - end <= new
+        && before.len() + new == after.len() + gone
+}

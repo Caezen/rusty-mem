@@ -255,6 +255,26 @@ fn a_project_stored_through_a_link_before_it_had_notes_is_found() {
     );
 }
 
+/// Resolving a path on a share that cannot be reached takes half a minute, under the write
+/// lock.
+#[test]
+fn only_a_key_that_could_be_the_same_folder_is_resolved() {
+    let here = std::env::temp_dir();
+    let at = |path: &str| norm(&here.join(path));
+    let new = at("real/shortened-abc123/memory");
+    assert!(may_be(&at("linked/shortened-abc123/memory"), &new));
+    assert!(!may_be(&at("linked/another/memory"), &new));
+    assert!(!may_be(&at("linked/shortened-abc123/notes"), &new));
+    assert!(!may_be(&new, &new));
+    assert!(!may_be("shortened-abc123/memory", &new));
+    #[cfg(windows)]
+    {
+        let share = "//rusty-mem-test.invalid/share/shortened-abc123/memory";
+        assert!(!may_be(share, &new), "a stored key on a share");
+        assert!(!may_be(&new, share), "the new chat on a share");
+    }
+}
+
 #[test]
 fn vectors_follow_their_item_and_ids_are_never_reused() {
     let dir = tempfile::tempdir().unwrap();

@@ -9,6 +9,7 @@ use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
 };
 
+use crate::exclude::local;
 use crate::index;
 use crate::paths::create_private_dir;
 #[cfg(unix)]
@@ -389,15 +390,26 @@ pub fn project_id(tx: &Transaction, p: &ProjectRef) -> rusqlite::Result<i64> {
 /// versions did while the folder was not there. Only looked for when a project is new.
 fn by_unresolved_key(tx: &Transaction, key: &str) -> rusqlite::Result<Option<i64>> {
     let mut statement = tx.prepare("SELECT id, key FROM projects ORDER BY id")?;
+    // It holds the write lock, so only what could matter is looked at.
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         let stored: String = row.get(1)?;
-        let path = Path::new(&stored);
-        if path.ends_with("memory") && path.is_absolute() && norm(&resolved(path)) == key {
+        if may_be(&stored, key) && norm(&resolved(Path::new(&stored))) == key {
             return Ok(Some(row.get(0)?));
         }
     }
     Ok(None)
+}
+
+/// Whether a stored key could be another path to the memory folder `key`, and looking would
+/// stay on this PC.
+fn may_be(stored: &str, key: &str) -> bool {
+    let project = |key| str::strip_suffix(key, "/memory").and_then(|k| k.rsplit('/').next());
+    stored != key
+        && project(stored).is_some_and(|name| Some(name) == project(key))
+        && local(stored)
+        && local(key)
+        && Path::new(stored).is_absolute()
 }
 
 /// The project with this ID, as far as the database knows it: where its memory folder is

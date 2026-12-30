@@ -20,7 +20,7 @@ use crate::scrub::scrub;
 pub mod cli;
 mod items;
 
-use items::{Item, bare, items};
+use items::{Item, bare, items, only_changed};
 pub(crate) use items::{fences, parked_reason};
 
 /// The most characters of an item or a reason.
@@ -326,6 +326,7 @@ fn apply(text: &str, action: &Action) -> Result<(String, String), String> {
     };
     let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
+    let original = lines.clone();
     let items = items(&lines);
     // Hidden before anything is cut, so that no cut can leave the inside behind.
     let clean = |text: &str| {
@@ -421,6 +422,29 @@ fn apply(text: &str, action: &Action) -> Result<(String, String), String> {
             format!("Removed{same}:\n{gone}")
         }
     };
+    // A change to one item must leave the others as they read, or the file is left alone.
+    let (gone, new) = match action {
+        Action::Add(_) => (0, 1),
+        Action::Drop(_) => (1, 0),
+        _ => (1, 1),
+    };
+    let mut kept = only_changed(&items, &lines, gone, new);
+    if let Action::Add(text) = action
+        && !kept
+    {
+        // At the very end it may still hide nothing.
+        lines = original;
+        let at = lines.len();
+        insert(&mut lines, at, &format!("{OPEN}{}", clean(text)?), end);
+        kept = only_changed(&items, &lines, gone, new);
+    }
+    if !kept {
+        return Err(
+            "Nothing changed: a code block in the list is not laid out cleanly, so this would \
+             change how other items are read. Edit todo.md by hand."
+                .to_string(),
+        );
+    }
     Ok((format!("{mark}{}", lines.concat()), said))
 }
 

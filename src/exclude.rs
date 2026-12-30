@@ -226,7 +226,7 @@ fn directory(names: &[&str]) -> String {
 /// Whether looking at a folder stays on this PC. Looking at one on a network that cannot be
 /// reached takes half a minute or more, and hooks must not.
 #[cfg(windows)]
-fn local(folder: &str) -> bool {
+pub(crate) fn local(folder: &str) -> bool {
     /// `DRIVE_REMOTE`: a mapped network drive.
     const REMOTE: u32 = 4;
     unsafe extern "system" {
@@ -244,7 +244,7 @@ fn local(folder: &str) -> bool {
 }
 
 #[cfg(not(windows))]
-fn local(_: &str) -> bool {
+pub(crate) fn local(_: &str) -> bool {
     true
 }
 
