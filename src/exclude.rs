@@ -31,8 +31,8 @@ pub struct Exclusions {
     pub listed_folders: Vec<String>,
     pub listed_tools: Vec<String>,
     pub listed_commands: Vec<String>,
-    /// Listed folders that are not there.
-    pub missing: Vec<String>,
+    /// Each listed folder that names one, as written and as far as it names it.
+    named: Vec<(String, String)>,
     /// What the user meant to exclude is not known, so nothing is to be recorded.
     pub unknown: bool,
     /// The last folder asked about: a transcript names the same one line after line, and
@@ -62,7 +62,7 @@ impl Default for Exclusions {
             listed_folders: Vec::new(),
             listed_tools: Vec::new(),
             listed_commands: Vec::new(),
-            missing: Vec::new(),
+            named: Vec::new(),
             unknown: false,
             last: Mutex::default(),
         }
@@ -108,8 +108,8 @@ impl Exclusions {
             }
             // As far as it names one folder.
             let named: Vec<&str> = path.split('/').take_while(|p| !p.contains('*')).collect();
-            if !named.is_empty() && !Path::new(&directory(&named)).is_dir() {
-                self.missing.push(written.to_string());
+            if !named.is_empty() {
+                self.named.push((written.to_string(), directory(&named)));
             }
             self.listed_folders.push(written.to_string());
         } else {
@@ -125,6 +125,15 @@ impl Exclusions {
         Ok(())
     }
 
+    /// Listed folders that are not there. Those on a network are not looked for.
+    pub fn missing(&self) -> Vec<&str> {
+        self.named
+            .iter()
+            .filter(|(_, folder)| local(folder) && !Path::new(folder).is_dir())
+            .map(|(written, _)| written.as_str())
+            .collect()
+    }
+
     /// Whether a chat in this folder is left out: it, or a folder above it, is excluded.
     pub fn folder(&self, folder: &Path) -> bool {
         // Nothing done while it is held can panic.
@@ -138,8 +147,9 @@ impl Exclusions {
             let path = fold(path);
             self.folders.iter().any(|f| f.is_match(&path))
         };
-        // As it was written, and where any links in it lead.
-        let found = matches(folder) || fs::canonicalize(folder).is_ok_and(|real| matches(&real));
+        // As it was written and, if that does not match, where any links in it lead.
+        let found = matches(folder)
+            || local(&fold(folder)) && fs::canonicalize(folder).is_ok_and(|real| matches(&real));
         *last = Some((folder.to_path_buf(), found));
         found
     }
@@ -213,19 +223,49 @@ fn directory(names: &[&str]) -> String {
     }
 }
 
+/// Whether looking at a folder stays on this PC. Looking at one on a network that cannot be
+/// reached takes half a minute or more, and hooks must not.
+#[cfg(windows)]
+fn local(folder: &str) -> bool {
+    /// `DRIVE_REMOTE`: a mapped network drive.
+    const REMOTE: u32 = 4;
+    unsafe extern "system" {
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+    // Anything but a drive letter is a share or a device.
+    match folder.as_bytes() {
+        [letter, b':'] | [letter, b':', b'/', ..] if letter.is_ascii_alphabetic() => {
+            let root = [u16::from(*letter), u16::from(b':'), u16::from(b'\\'), 0];
+            // SAFETY: `root` ends in a nul and outlives the call, which only reads it.
+            unsafe { GetDriveTypeW(root.as_ptr()) != REMOTE }
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(windows))]
+fn local(_: &str) -> bool {
+    true
+}
+
 /// The same folder with the links followed in as much of it as is named and there, so that
-/// a path through a link excludes what it leads to. `None` if that changes nothing.
+/// a path through a link excludes what it leads to. `None` if that changes nothing, or the
+/// folder is on a network.
 fn through_links(folder: &str) -> Option<String> {
+    if !local(folder) {
+        return None;
+    }
     let parts: Vec<&str> = folder.trim_end_matches('/').split('/').collect();
     let named = parts.iter().take_while(|p| !p.contains('*')).count();
-    (1..=named).rev().find_map(|n| {
-        let real = fs::canonicalize(directory(&parts[..n])).ok()?;
-        let real = fold(&real);
-        let mut through = vec![real.trim_end_matches('/')];
-        through.extend(&parts[n..]);
-        let through = through.join("/");
-        (through != parts.join("/")).then_some(through)
-    })
+    // The deepest part that is there settles it: what is above it is not asked about.
+    let (n, real) = (1..=named)
+        .rev()
+        .find_map(|n| Some((n, fs::canonicalize(directory(&parts[..n])).ok()?)))?;
+    let real = fold(&real);
+    let mut through = vec![real.trim_end_matches('/')];
+    through.extend(&parts[n..]);
+    let through = through.join("/");
+    (through != parts.join("/")).then_some(through)
 }
 
 /// Matches the folder and everything below it. `*` stands for part of one name and `**`
@@ -280,6 +320,32 @@ mod tests {
         ] {
             assert_eq!(exclude.command(command), out, "{command}");
         }
+    }
+
+    #[test]
+    fn missing_folders_are_looked_for_only_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone");
+        let gone = gone.to_string_lossy().into_owned();
+        let (exclude, _) = read(json!({"exclude_projects": [dir.path(), &gone, "**/x"]}));
+        assert_eq!(exclude.missing(), [gone.as_str()]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_network_folder_is_left_alone() {
+        let share = r"\\rusty-mem-test.invalid\share\**\*";
+        let plain = r"\\rusty-mem-test.invalid\share";
+        let (exclude, problems) = read(json!({"exclude_projects": [plain, share]}));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(exclude.folder(Path::new(r"\\rusty-mem-test.invalid\share\app")));
+        // Nothing on this PC is excluded by it.
+        for local in [r"C:\rusty-mem-test.invalid\share\app", r"C:\share\app"] {
+            assert!(!exclude.folder(Path::new(local)), "{local}");
+        }
+        assert_eq!(through_links("//rusty-mem-test.invalid/share"), None);
+        assert!(exclude.missing().is_empty());
+        assert!(!local("//server/share") && local("c:/work"));
     }
 
     #[test]

@@ -108,7 +108,7 @@ pub fn report() -> Report {
         let exclude = &config.exclude;
         value["excluded"] = json!({"folders": exclude.listed_folders,
             "tools": exclude.listed_tools, "commands": exclude.listed_commands});
-        for folder in &exclude.missing {
+        for folder in exclude.missing() {
             attention.push(format!(
                 "The excluded folder {folder} does not exist, so it leaves nothing out."
             ));
