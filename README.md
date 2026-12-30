@@ -179,7 +179,7 @@ Anthropic through Claude Code, with your own login:
   the decisions, lessons and notes already saved for the project, goes to the `sonnet` model.
   This happens when a chat ends or is compacted, and **while it is still open**: any chat open
   for over about 15 minutes with work in it is sent, in parts at least 10 minutes apart unless
-  80 KB is waiting. **This uses your Claude usage allowance**, more for long chats than for
+  60 KB is waiting. **This uses your Claude usage allowance**, more for long chats than for
   short ones. If `ANTHROPIC_API_KEY` is set, `claude` may bill that key instead.
 - A new chat is started with the project's decisions, lessons and saved notes, recent summaries
   and open items from its `todo.md`.

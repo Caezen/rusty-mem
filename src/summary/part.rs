@@ -16,8 +16,9 @@ const PART_BYTES: i64 = 40 * 1024;
 const PART_AGE: i64 = 15 * 60;
 /// The least time between parts of one chat, in seconds.
 const PART_GAP: i64 = 10 * 60;
-/// This much does not wait for the gap, so that nothing falls out of what the model is given.
-const PART_MOST: i64 = 80 * 1024;
+/// This much does not wait for the gap. With the notes and the earlier parts, a call has room
+/// for about 67 KB of the chat, and more would lose its middle.
+const PART_MOST: i64 = 60 * 1024;
 /// Without a file changed or three prompts, this many commands make a part worth it,
 const COMMANDS: i64 = 20;
 /// or this much of Claude's replies, in bytes.

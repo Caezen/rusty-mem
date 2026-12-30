@@ -333,9 +333,10 @@ fn parts_of_a_chat_are_ten_minutes_apart() {
         .unwrap();
     home.hook("Stop", "s1");
     home.wait_for_summary(2);
-    // Twice as much does not wait, so that nothing falls out of what the model is given.
+    // Over 60 KB does not wait, so that nothing falls out of what the model is given.
     home.say("s1", "-1 minute", &big_lines());
-    home.say("s1", "-1 minute", &big_lines());
+    let filler = "word ".repeat(1500);
+    home.say("s1", "-1 minute", &vec![reply(&filler); 3]);
     home.hook("Stop", "s1");
     home.wait_for_summary(3);
 }

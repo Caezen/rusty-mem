@@ -127,7 +127,9 @@ pub fn install(options: &Options) -> Result<bool, String> {
     fs::create_dir_all(&places.projects)
         .map_err(|e| format!("{}: {e}", places.projects.display()))?;
     let mut store = Store::open(&places.data).map_err(marked)?;
-    if was_on {
+    // Hooks put back by hand after an uninstall are not on: the record of it still stands.
+    let uninstalled = summary::uninstalled(store.conn(), &places.projects).map_err(marked)?;
+    if was_on && !uninstalled {
         baseline(&mut store, &places.projects).map_err(marked)?;
     } else {
         // Nothing said while it was off is captured, or sent to a model.

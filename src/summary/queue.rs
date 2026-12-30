@@ -134,13 +134,19 @@ pub fn turned_on(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()>
 }
 
 /// Counts what is already stored as summarised, in one projects folder or in all, so that
-/// none of it is sent. A chat whose reply is saved and not yet written is left as it is.
+/// none of it is sent. Left as they are: a chat whose reply is saved and not yet written, and
+/// one still waiting for a summary with nothing stored since it was queued, as after a
+/// failure or a pause. A waiting chat with something newer is passed over whole, since what
+/// was said while off cannot be left out of the middle of what is sent.
 fn pass_over(tx: &Transaction, folder: Option<&str>) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE sessions SET summarised_to = coalesce(
              (SELECT max(id) FROM records WHERE session_id = sessions.id), summarised_to)
          WHERE (?1 IS NULL OR projects = ?1)
-             AND id NOT IN (SELECT session_id FROM summaries WHERE NOT written)",
+             AND id NOT IN (SELECT session_id FROM summaries WHERE NOT written)
+             AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.session_id = sessions.id
+                 AND j.seen_to >=
+                     (SELECT coalesce(max(id), 0) FROM records WHERE session_id = sessions.id))",
         [folder],
     )?;
     Ok(())

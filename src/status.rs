@@ -14,7 +14,7 @@ use crate::install::{self, server, settings};
 use crate::paths;
 use crate::project::folder_key;
 use crate::store::Store;
-use crate::summary::MAX_ATTEMPTS;
+use crate::summary::{self, MAX_ATTEMPTS};
 
 /// How many lines of the log are shown.
 const LOG_LINES: usize = 5;
@@ -117,6 +117,13 @@ pub fn report() -> Report {
         let file = data.join("rusty-mem.db");
         if file.is_file() {
             let read = Store::open(data).and_then(|store| {
+                if !hooks.is_empty() && summary::uninstalled(store.conn(), projects)? {
+                    attention.push(
+                        "Rusty-Mem is marked as uninstalled, so its hooks do nothing; run \
+                         `rusty-mem install`."
+                            .to_string(),
+                    );
+                }
                 database(store.conn(), &file, projects, &mut value, &mut attention)
             });
             if let Err(e) = read {

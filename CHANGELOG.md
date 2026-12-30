@@ -5,6 +5,7 @@
 - Long chats are summarised in parts while they go on, not only when they end, so that a chat
   that is never closed properly loses little. `"as_it_goes": false` turns this off.
 - A chat with no file changes is now summarised if it ran 20 commands or had 10 KB of replies.
+  After updating, chats of the last 7 days that were skipped before may be summarised.
 - Turning summaries back on no longer sends what was stored while they were off.
 - A new chat counts the parts of one chat as one of its last five.
 - Text between `<private>` and `</private>` is replaced by `[private]` before anything is
