@@ -20,6 +20,9 @@ const ALIKE: f32 = 0.25;
 const TERMS: usize = 64;
 /// The most a recent item gains: enough to settle a close result and no more.
 const RECENCY: f64 = 0.0005;
+/// What the keyword score of a command's output counts for, so that it comes after what was
+/// said where both match about as well.
+const OUTPUT: &str = "CASE d.kind WHEN 'output' THEN 0.5 ELSE 1.0 END";
 /// Words too common to search for.
 const COMMON: &str = "a about an and any are as at be been but by can could did do does for from \
     had has have how i if in is it its me my of on or our should so some than that the their \
@@ -226,14 +229,14 @@ fn by_keyword(
             "SELECT d.id FROM (SELECT rowid AS id, {score} AS score FROM docs_fts
                  WHERE docs_fts MATCH ? ORDER BY score, rowid DESC LIMIT {}) found
              CROSS JOIN docs d ON d.id = found.id
-             ORDER BY found.score, d.at DESC, d.id DESC LIMIT {depth}",
+             ORDER BY found.score * {OUTPUT}, d.at DESC, d.id DESC LIMIT {depth}",
             4 * depth
         )
     } else {
         format!(
             "SELECT d.id FROM docs_fts CROSS JOIN docs d ON d.id = docs_fts.rowid
              WHERE docs_fts MATCH ?{}
-             ORDER BY {score}, d.at DESC, d.id DESC LIMIT {depth}",
+             ORDER BY {score} * {OUTPUT}, d.at DESC, d.id DESC LIMIT {depth}",
             filter.sql
         )
     };

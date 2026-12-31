@@ -117,6 +117,7 @@ pub fn report() -> Report {
             );
         }
         value["model"] = json!(config.model());
+        value["command_output"] = json!(!config.exclude.output_off);
         let exclude = &config.exclude;
         value["excluded"] = json!({"folders": exclude.listed_folders,
             "tools": exclude.listed_tools, "commands": exclude.listed_commands});
@@ -345,6 +346,10 @@ impl Report {
         }
         if let Some(model) = value["model"].as_str() {
             out += &format!("Summary model: {model}\n");
+        }
+        if let Some(on) = value["command_output"].as_bool() {
+            let stored = if on { "stored" } else { "not stored" };
+            out += &format!("Command output: {stored}\n");
         }
         for (name, what) in [
             ("folders", "folders"),

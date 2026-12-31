@@ -35,6 +35,8 @@ pub struct Exclusions {
     named: Vec<(String, String)>,
     /// What the user meant to exclude is not known, so nothing is to be recorded.
     pub unknown: bool,
+    /// `command_output` is `false`: what commands and web calls print is not kept.
+    pub output_off: bool,
     /// The last folder asked about: a transcript names the same one line after line, and
     /// following its links each time would keep the database locked for too long.
     last: Mutex<Option<(PathBuf, bool)>>,
@@ -64,6 +66,7 @@ impl Default for Exclusions {
             listed_commands: Vec::new(),
             named: Vec::new(),
             unknown: false,
+            output_off: false,
             last: Mutex::default(),
         }
     }

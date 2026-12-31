@@ -104,6 +104,17 @@ fn load_from(data_dir: &Path, claude_dir: Option<&Path>, home: Option<&Path>) ->
                 true
             }
         };
+        config.exclude.output_off = match &value["command_output"] {
+            Value::Null => false,
+            Value::Bool(on) => !on,
+            // Perhaps meant as off; less is stored that way.
+            _ => {
+                let file = file.display();
+                let why = format!("{file}: command_output is not true or false; taken as false");
+                config.problems.push(why);
+                true
+            }
+        };
         let text = |name: &str| value[name].as_str().filter(|text| !text.is_empty());
         config.model = text("model").map(str::to_string);
         config.machine_name = text("machine_name").map(str::to_string);

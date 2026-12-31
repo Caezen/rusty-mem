@@ -6,7 +6,7 @@ use super::{Hit, Query, load, search};
 use crate::store::{Store, projects_called};
 
 /// What is left out unless it is asked for.
-const NOISY: [&str; 2] = ["tool", "command"];
+const NOISY: [&str; 3] = ["tool", "command", "output"];
 
 pub struct Timeline {
     /// Oldest first.

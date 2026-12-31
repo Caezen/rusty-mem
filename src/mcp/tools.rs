@@ -12,7 +12,7 @@ pub(super) fn tools() -> Value {
     let up_to = |limit: usize| json!({"type": "string", "maxLength": limit});
     let kinds = json!({"type": "array", "items": {"type": "string"}, "maxItems": MAX_KINDS,
         "description": "Only these kinds, such as prompt, reply, file_change, command, \
-            decision, lesson, note, chats or summary; findings and imported history have \
+            output (what commands and web calls printed), decision, lesson, note, chats or summary; findings and imported history have \
             bugfix, feature, refactor, change, discovery and security."});
     let span = json!({"type": "integer", "minimum": 0, "maximum": MAX_SPAN,
         "description": format!("Items on this side; {SPAN} if left out.")});
@@ -69,7 +69,7 @@ pub(super) fn tools() -> Value {
                     "query": text("Or centre on the best match for this."),
                     "project": text("The project the query is about."),
                     "kinds": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_KINDS,
-                        "description": "Only these kinds; all but command if left out."},
+                        "description": "Only these kinds; all but command and output if left out."},
                     "before": span,
                     "after": span,
                 },

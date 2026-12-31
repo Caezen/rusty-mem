@@ -15,7 +15,8 @@ of claude-mem.
 
 **Remembers**
 - Records each chat in a database on your PC: what you asked, what Claude replied, which files
-  were changed and which commands were run.
+  were changed, which commands were run, and a short extract of what commands and web calls
+  printed.
 - Has Claude summarise each chat when it ends, and long chats in parts as they go, and saves
   decisions and lessons as Markdown notes in Claude Code's own memory folder. The same call
   notes findings, such as a bug and its cause, which stay in the database.
@@ -67,7 +68,7 @@ These are our own measurements: [how they were made](docs/comparison.md).
 
 | | claude-mem | Rusty-Mem |
 |---|---|---|
-| Captures | each tool call, as it happens | prompts, replies, commands and files changed, after each reply |
+| Captures | each tool call, as it happens | prompts, replies, commands with a short extract of their output, and files changed, after each reply |
 | Notes written by Claude | throughout the chat | when the chat ends or is compacted, and in parts while a long one goes on |
 | Where notes are kept | its database | Markdown files in Claude Code's memory folder, and its database |
 | Search by words and by meaning | yes | yes |
@@ -151,17 +152,30 @@ attention.
 - your prompts and Claude's replies (long ones shortened), subagents' replies included;
 - commands (shortened), the paths of files changed, and the names of other tools used with any
   path they were given, such as a file read or a folder searched;
+- **a short extract of what `Bash`, `PowerShell`, `WebFetch` and `WebSearch` calls printed**
+  (see below);
 - the folder each chat was in, the summaries and the findings;
 - the text of the notes in Claude Code's memory folders, **for every project, including notes
   you wrote yourself**, and of notes in `extra_note_folders` and `autoMemoryDirectory`, copied
   so that they can be searched. `MEMORY.md` and files over 1 MB are left out;
 - anything you import from claude-mem.
 
-The output of tools is not stored.
+**Command output is stored by default.** For each call of those four tools, the command,
+address or question and up to about 2,000 characters of what came back are kept: the start and
+the end of longer output. **This means a command such as `cat file` puts part of that file in
+the database**, and a command that lists customers or prints a configuration does the same with
+those. Secrets that match known patterns are removed, but **patterns cannot catch everything**.
+Nothing is kept where the command names a file such as `.env` or a private key, or prints
+secrets by design, such as `env`, `printenv` or `gh auth token`; this goes by the words of the
+command, so it can miss one. The output of other tools, such as file reads and MCP tools, is
+not stored. To turn it off, put `"command_output": false` in
+[`config.json`](docs/how-it-works.md#profiles-and-settings): commands are still recorded, and
+what was stored before stays until you delete it. See
+[command output](docs/how-it-works.md#command-output).
 
 **Private text.** Put `<private>` and `</private>` around anything that is not to be kept. It
 is replaced by `[private]` before anything is stored or sent for summary, in your prompts,
-Claude's replies, commands, what Claude saves with `remember` and imported items. A prompt that
+Claude's replies, commands and their output, what Claude saves with `remember` and imported items. A prompt that
 is wholly between the two is not stored at all. A tag that is never closed hides the rest of
 that message, and leaves `[private]` behind so that you can see it happened. **A tag you only
 mention hides too**: a message that explains `<private>` in backticks is cut off at that point.
@@ -217,7 +231,8 @@ Anthropic through Claude Code, with your own login:
 - When Claude reads a file that earlier chats changed, the dates and titles of up to five of
   their findings
   and summaries.
-- What Claude finds by searching becomes part of that chat.
+- What Claude finds by searching becomes part of that chat, command output included. Output is
+  not sent to be summarised.
 
 **Search covers every project** unless it is told to keep to one. A chat in one project can
 bring in text from another, which then goes to Anthropic as part of that chat. There is no

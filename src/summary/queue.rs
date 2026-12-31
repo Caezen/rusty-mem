@@ -35,7 +35,8 @@ pub fn queue(tx: &Transaction, session: i64) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO jobs(session_id, queued_at, not_before, seen_to)
          SELECT id, unixepoch(), unixepoch(),
-             (SELECT coalesce(max(id), 0) FROM records WHERE session_id = ?1)
+             (SELECT coalesce(max(id), 0) FROM records
+                 WHERE session_id = ?1 AND kind != 'output')
          FROM sessions WHERE id = ?1 AND session_id NOT IN
              (SELECT key FROM deleted WHERE kind = 'chat')
          ON CONFLICT(session_id) DO UPDATE SET
@@ -146,7 +147,8 @@ fn pass_over(tx: &Transaction, folder: Option<&str>) -> rusqlite::Result<()> {
              AND id NOT IN (SELECT session_id FROM summaries WHERE NOT written)
              AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.session_id = sessions.id
                  AND j.seen_to >=
-                     (SELECT coalesce(max(id), 0) FROM records WHERE session_id = sessions.id))",
+                     (SELECT coalesce(max(id), 0) FROM records
+                         WHERE session_id = sessions.id AND kind != 'output'))",
         [folder],
     )?;
     Ok(())
