@@ -2,7 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-use std::thread;
+use std::thread::{self, ScopedJoinHandle};
 
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
 
@@ -20,9 +20,9 @@ const ALIKE: f32 = 0.25;
 const TERMS: usize = 64;
 /// The most a recent item gains: enough to settle a close result and no more.
 const RECENCY: f64 = 0.0005;
-/// What the keyword score of a command's output counts for, so that it comes after what was
-/// said where both match about as well.
-const OUTPUT: &str = "CASE d.kind WHEN 'output' THEN 0.5 ELSE 1.0 END";
+/// Every place that is a multiple of this is the next best command output's, where outputs
+/// are ranked apart.
+const RESERVED: usize = 3;
 /// Words too common to search for.
 const COMMON: &str = "a about an and any are as at be been but by can could did do does for from \
     had has have how i if in is it its me my of on or our should so some than that the their \
@@ -52,6 +52,10 @@ impl Asked {
 /// The best matches, at least `end` of them if there are so many, and whether a ranking
 /// was cut short, so that there may be others.
 ///
+/// With `apart`, command output is ranked by itself, by keyword alone, and takes every
+/// third place; the rest is ranked as if there were none. Output is long and has no meaning
+/// to compare, so ranked with what was said it would hardly ever be seen.
+///
 /// The rankings are read `DEPTH` deep, and deeper only when that does not hold enough. What
 /// a deeper reading adds goes after what was there before, so that a later page continues
 /// an earlier one.
@@ -60,52 +64,158 @@ pub(super) fn best(
     asked: &Asked,
     filter: &Filter,
     end: usize,
+    apart: bool,
 ) -> rusqlite::Result<(Vec<i64>, bool)> {
-    let mut ranked = Vec::new();
-    let mut seen = HashSet::new();
+    let (mut said, mut printed) = (Ranked::default(), Ranked::default());
     let mut depth = DEPTH;
     loop {
-        let lists = rankings(store, asked, filter, depth)?;
-        let full = lists.iter().any(|list| list.len() == depth);
-        for id in merge(store.conn(), &lists, &seen)? {
-            seen.insert(id);
-            ranked.push(id);
-        }
-        if ranked.len() > end || !full || depth >= MAX_PAGE {
-            return Ok((ranked, full));
+        let (lists, printed_lists) = rankings(store, asked, filter, depth, apart)?;
+        let said_cut = said.read(store.conn(), &lists, depth)?;
+        let printed_cut = printed.read(store.conn(), &printed_lists, depth)?;
+        let (cut, last) = (said_cut || printed_cut, depth >= MAX_PAGE);
+        let ranked = interleave(
+            (&said.ids, said_cut && !last),
+            (&printed.ids, printed_cut && !last),
+        );
+        if ranked.len() > end || !cut || last {
+            return Ok((ranked, cut));
         }
         depth *= 2;
     }
 }
 
-/// Every ranking, `depth` deep: one by meaning and one by keyword for each wording.
+/// One list in order, as far as it has been read.
+#[derive(Default)]
+struct Ranked {
+    ids: Vec<i64>,
+    seen: HashSet<i64>,
+}
+
+impl Ranked {
+    /// Adds what these rankings hold that is new, and says whether one was cut short.
+    fn read(
+        &mut self,
+        conn: &Connection,
+        lists: &[Vec<i64>],
+        depth: usize,
+    ) -> rusqlite::Result<bool> {
+        for id in merge(conn, lists, &self.seen)? {
+            self.seen.insert(id);
+            self.ids.push(id);
+        }
+        Ok(lists.iter().any(|list| list.len() == depth))
+    }
+}
+
+/// The two lists as one: the reserved places from the second, the others from the first, and
+/// either from the other once it has run out. It stops where a list that was cut short has
+/// run out, so that reading further never moves what is already placed.
+fn interleave(
+    (said, said_cut): (&[i64], bool),
+    (printed, printed_cut): (&[i64], bool),
+) -> Vec<i64> {
+    let mut said = said.iter();
+    let mut printed = printed.iter();
+    let mut ranked = Vec::new();
+    loop {
+        let reserved = (ranked.len() + 1) % RESERVED == 0;
+        let (first, cut, other) = match reserved {
+            true => (&mut printed, printed_cut, &mut said),
+            false => (&mut said, said_cut, &mut printed),
+        };
+        let next = match first.next() {
+            Some(id) => Some(id),
+            None if cut => None,
+            None => other.next(),
+        };
+        match next {
+            Some(&id) => ranked.push(id),
+            None => return ranked,
+        }
+    }
+}
+
+/// Ranked lists of IDs, each best first.
+type Lists = Vec<Vec<i64>>;
+
+/// Every ranking, `depth` deep: one by meaning and one by keyword for each wording. With
+/// `apart`, command output is ranked by keyword in lists of its own, which come second.
 fn rankings(
     store: &Store,
     asked: &Asked,
     filter: &Filter,
     depth: usize,
-) -> rusqlite::Result<Vec<Vec<i64>>> {
+    apart: bool,
+) -> rusqlite::Result<(Lists, Lists)> {
+    let (said, printed) = match apart {
+        true => (Side::Said, Some(Side::Printed)),
+        false => (Side::Both, None),
+    };
     // Scoring every match takes tens of milliseconds a wording over many records, so each
-    // wording has its own thread and connection while this one compares the vectors.
+    // reading has its own thread and connection while this one compares the vectors.
     thread::scope(|scope| {
-        let keywords: Vec<_> = asked
-            .terms
-            .iter()
-            .filter(|words| !words.is_empty())
-            .map(|words| {
-                let file = store.file();
-                scope.spawn(move || by_keyword(&store::reader(file)?, words, filter, depth))
-            })
-            .collect();
-        let mut lists = by_meaning(store.conn(), &asked.vectors, filter, depth)?;
-        for keyword in keywords {
-            match keyword.join() {
-                Ok(list) => lists.push(list?),
+        let by_words = |side: Side| {
+            asked
+                .terms
+                .iter()
+                .filter(|words| !words.is_empty())
+                .map(|words| {
+                    let file = store.file();
+                    scope.spawn(move || {
+                        by_keyword(&store::reader(file)?, words, filter, side, depth)
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let said = by_words(said);
+        let printed = printed.map(by_words).unwrap_or_default();
+        let joined =
+            |keyword: ScopedJoinHandle<'_, rusqlite::Result<Vec<i64>>>| match keyword.join() {
+                Ok(list) => list,
                 Err(panic) => std::panic::resume_unwind(panic),
-            }
+            };
+        // Output has no vector, so these are of what was said.
+        let mut lists = by_meaning(store.conn(), &asked.vectors, filter, depth)?;
+        for keyword in said {
+            lists.push(joined(keyword)?);
         }
-        Ok(lists)
+        let printed = printed
+            .into_iter()
+            .map(joined)
+            .collect::<rusqlite::Result<_>>()?;
+        Ok((lists, printed))
     })
+}
+
+/// Which items a keyword ranking is of.
+#[derive(Clone, Copy)]
+enum Side {
+    Both,
+    /// All but command output.
+    Said,
+    /// Command output alone.
+    Printed,
+}
+
+impl Side {
+    /// The condition on the word index alone, where `docs` is not joined. The `+` keeps
+    /// SQLite from asking the index for one row at a time.
+    fn of_rows(self) -> &'static str {
+        match self {
+            Side::Both => "",
+            Side::Said => " AND +rowid NOT IN (SELECT id FROM docs WHERE kind = 'output')",
+            Side::Printed => " AND +rowid IN (SELECT id FROM docs WHERE kind = 'output')",
+        }
+    }
+
+    /// The condition on `docs d`.
+    fn of_docs(self) -> &'static str {
+        match self {
+            Side::Both => "",
+            Side::Said => " AND d.kind != 'output'",
+            Side::Printed => " AND d.kind = 'output'",
+        }
+    }
 }
 
 /// The items of the rankings not already `seen`, best first.
@@ -219,6 +329,7 @@ fn by_keyword(
     conn: &Connection,
     words: &[String],
     filter: &Filter,
+    side: Side,
     depth: usize,
 ) -> rusqlite::Result<Vec<i64>> {
     let score = "bm25(docs_fts, 3.0, 1.0)";
@@ -227,17 +338,19 @@ fn by_keyword(
     let sql = if filter.sql.is_empty() {
         format!(
             "SELECT d.id FROM (SELECT rowid AS id, {score} AS score FROM docs_fts
-                 WHERE docs_fts MATCH ? ORDER BY score, rowid DESC LIMIT {}) found
+                 WHERE docs_fts MATCH ?{} ORDER BY score, rowid DESC LIMIT {}) found
              CROSS JOIN docs d ON d.id = found.id
-             ORDER BY found.score * {OUTPUT}, d.at DESC, d.id DESC LIMIT {depth}",
+             ORDER BY found.score, d.at DESC, d.id DESC LIMIT {depth}",
+            side.of_rows(),
             4 * depth
         )
     } else {
         format!(
             "SELECT d.id FROM docs_fts CROSS JOIN docs d ON d.id = docs_fts.rowid
-             WHERE docs_fts MATCH ?{}
-             ORDER BY {score} * {OUTPUT}, d.at DESC, d.id DESC LIMIT {depth}",
-            filter.sql
+             WHERE docs_fts MATCH ?{}{}
+             ORDER BY {score}, d.at DESC, d.id DESC LIMIT {depth}",
+            filter.sql,
+            side.of_docs()
         )
     };
     let mut statement = conn.prepare(&sql)?;

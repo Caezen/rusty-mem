@@ -398,10 +398,16 @@ fn read_batch(tx: &Transaction, chat: &Chat, path: &Path) -> Result<Step, Box<dy
         for record in records {
             // Noted as deleted, so that it is not picked up again: not from the copy a
             // resumed chat starts with, once the folder is no longer excluded.
-            // Output printed while it is off is not to be picked up later either.
-            let off = record.kind == Kind::Output && chat.exclude.output_off;
-            if chat.excluded || excluded || off {
+            if chat.excluded || excluded {
                 mark_deleted(tx, RECORD, &record.uid)?;
+                continue;
+            }
+            // Output printed while it is off is not to be picked up later either. What was
+            // stored before stays, and is not to be dropped by a later restore.
+            if record.kind == Kind::Output && chat.exclude.output_off {
+                if !output::is_stored(tx, &record.uid)? {
+                    mark_deleted(tx, RECORD, &record.uid)?;
+                }
                 continue;
             }
             // Kept only with its command, so it starts no chat by itself.

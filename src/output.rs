@@ -5,42 +5,21 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
-use regex::Regex;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::capture::BATCH;
 use crate::exclude::Exclusions;
 use crate::private;
-use crate::scrub::scrub;
-use crate::transcript::{Kind, Record, SCRUB_LIMIT, clean};
+use crate::transcript::{Kind, Record, clean};
 
 mod secrets;
+mod text;
 
 const TOOLS: [&str; 4] = ["Bash", "PowerShell", "WebFetch", "WebSearch"];
 /// The most characters of the command, address or question in the first line.
 const HEAD_LINE: usize = 120;
-/// The most characters kept from the start of long output, and from its end.
-const START: usize = 1200;
-const END: usize = 800;
-const LEFT_OUT: &str = "\n[… middle left out …]\n";
-
-/// How Claude Code's own notes start where a call has printed nothing of its own.
-const PLACEHOLDERS: [&str; 5] = [
-    "Command running in background with ID:",
-    "The user doesn't want to proceed with this tool use",
-    "[Request interrupted by user",
-    "Permission to use ",
-    "Permission for this action",
-];
-
-/// Terminal colour, cursor and title codes.
-static ANSI: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-_])")
-        .expect("built-in pattern")
-});
 
 /// What the uid of a call's output adds to the uid of the call.
 const SUFFIX: &str = ":out";
@@ -53,6 +32,12 @@ pub(crate) fn uid_for(call: &str) -> String {
 /// Whether the output of this tool is ever kept.
 pub(crate) fn may_print(tool: &str) -> bool {
     TOOLS.contains(&tool)
+}
+
+/// Whether there is a record with this uid.
+pub(crate) fn is_stored(conn: &Connection, uid: &str) -> rusqlite::Result<bool> {
+    conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM records WHERE uid = ?1)")?
+        .query_row([uid], |r| r.get(0))
 }
 
 /// The chat of the stored call that this output is of.
@@ -131,7 +116,7 @@ impl Outputs {
             self.look_back(exclude);
         }
         let call = self.calls.get(id)?.as_ref()?;
-        let printed = extract(&printed(&block["content"])?)?;
+        let printed = text::extract(&printed(&block["content"])?)?;
         let failed = match block["is_error"].as_bool() {
             Some(true) => "[failed] ",
             _ => "",
@@ -197,7 +182,7 @@ fn head(tool: &str, input: &Value, exclude: &Exclusions) -> Option<String> {
         return None;
     }
     // Scrubbed before it is flattened and again as it is cut.
-    let line: Vec<String> = clean(asked, 1000)
+    let line: Vec<String> = clean(&text::addresses(asked), 1000)
         .split_whitespace()
         .map(str::to_string)
         .collect();
@@ -215,44 +200,4 @@ fn printed(content: &Value) -> Option<String> {
         .filter_map(|block| block["text"].as_str())
         .collect();
     Some(texts.join("\n"))
-}
-
-/// What is kept of the text: cleaned as a whole, and only then cut.
-fn extract(raw: &str) -> Option<String> {
-    // Room for the codes that are about to be taken out.
-    let mut end = raw.len().min(2 * SCRUB_LIMIT);
-    while !raw.is_char_boundary(end) {
-        end -= 1;
-    }
-    let plain = ANSI.replace_all(&raw[..end], "");
-    let plain = plain.replace("\r\n", "\n").replace('\r', "\n");
-    let mut kept = plain.as_str();
-    if end < raw.len() || kept.len() > SCRUB_LIMIT {
-        let mut at = kept.len().min(SCRUB_LIMIT);
-        while !kept.is_char_boundary(at) {
-            at -= 1;
-        }
-        // The last word may be part of a secret, which would then not be recognised.
-        kept = &kept[..kept[..at].rfind(char::is_whitespace).unwrap_or(0)];
-    }
-    let trimmed = kept.trim();
-    let nothing = trimmed.starts_with('(') && trimmed.ends_with("completed with no output)");
-    if nothing || PLACEHOLDERS.iter().any(|p| trimmed.starts_with(p)) {
-        return None;
-    }
-    let clean = scrub(&private::hide(&private::strip(kept)));
-    let clean = clean.trim();
-    if private::nothing_left(clean) {
-        return None;
-    }
-    let count = clean.chars().count();
-    if count <= START + END {
-        return Some(clean.to_string());
-    }
-    let at = |n| clean.char_indices().nth(n).map_or(clean.len(), |(i, _)| i);
-    Some(format!(
-        "{}{LEFT_OUT}{}",
-        &clean[..at(START)],
-        &clean[at(count - END)..]
-    ))
 }

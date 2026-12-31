@@ -119,7 +119,8 @@ pub fn search_page(store: &Store, q: &Query) -> rusqlite::Result<Page> {
     }
     let asked = Asked::new(q);
     let (ids, cut) = match q.sort {
-        Sort::Best => rank::best(store, &asked, &filter, end)?,
+        // Asked for by kind, there is nothing to keep places for.
+        Sort::Best => rank::best(store, &asked, &filter, end, q.kinds.is_empty())?,
         Sort::Newest => (rank::by_date(store, &asked, &filter, end, true)?, false),
         Sort::Oldest => (rank::by_date(store, &asked, &filter, end, false)?, false),
     };

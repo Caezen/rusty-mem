@@ -162,7 +162,8 @@ attention.
 
 **Command output is stored by default.** For each call of those four tools, the command,
 address or question and up to about 2,000 characters of what came back are kept: the start and
-the end of longer output. **This means a command such as `cat file` puts part of that file in
+the end of longer output, or only the start of very long output (over about 30,000 characters),
+which is all Claude Code puts in its transcript. **This means a command such as `cat file` puts part of that file in
 the database**, and a command that lists customers or prints a configuration does the same with
 those. Secrets that match known patterns are removed, but **patterns cannot catch everything**.
 Nothing is kept where the command names a file such as `.env` or a private key, or prints

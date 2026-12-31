@@ -2,6 +2,10 @@
 //! read a secret file or print secrets by design. It goes by the words of the command, so
 //! it cannot catch everything, and where it is unsure it says secret.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 use crate::scrub::is_secret_path;
 
 /// Programs that run what follows them.
@@ -20,12 +24,17 @@ const SHELLS: [&str; 9] = [
 /// Words before a program that do not change what it prints.
 const BEFORE: [&str; 6] = ["sudo", "command", "builtin", "exec", "time", "nohup"];
 
+/// What ends one command and starts another, outside quotes.
+const SEPARATORS: [char; 8] = [';', '|', '&', '(', ')', '{', '}', '`'];
+
 /// How far into a shell's arguments the command is looked for, so that a long script cannot
 /// hold the write lock.
 const ARGUMENTS: usize = 16;
+/// How many commands quoted within commands are looked into.
+const NESTED: usize = 3;
 
 /// A program, and words that together make it print a secret.
-const PRINTING: [(&str, &[&str]); 33] = [
+const PRINTING: [(&str, &[&str]); 50] = [
     ("gh", &["auth", "token"]),
     ("gh", &["auth", "--show-token"]),
     ("gh", &["auth", "-t"]),
@@ -33,12 +42,29 @@ const PRINTING: [(&str, &[&str]); 33] = [
     ("gcloud", &["print-identity-token"]),
     ("gcloud", &["secrets", "access"]),
     ("az", &["get-access-token"]),
-    ("az", &["keyvault", "secret"]),
+    ("az", &["keyvault", "secret", "show"]),
+    ("az", &["keyvault", "secret", "set"]),
+    ("az", &["keyvault", "secret", "download"]),
     ("az", &["keys", "list"]),
+    ("az", &["keys", "renew"]),
+    ("az", &["appsettings", "list"]),
+    ("az", &["appsettings", "set"]),
+    ("az", &["connection-string", "list"]),
+    ("az", &["show-connection-string"]),
+    ("az", &["credential", "show"]),
+    ("az", &["credential", "reset"]),
+    ("az", &["create-for-rbac"]),
     ("aws", &["get-secret-value"]),
+    ("aws", &["batch-get-secret-value"]),
     ("aws", &["--with-decryption"]),
     ("aws", &["get-session-token"]),
+    ("aws", &["assume-role"]),
+    ("aws", &["assume-role-with-web-identity"]),
+    ("aws", &["assume-role-with-saml"]),
+    ("aws", &["create-access-key"]),
     ("aws", &["get-login-password"]),
+    ("aws", &["get-authorization-token"]),
+    ("aws", &["generate-db-auth-token"]),
     ("aws", &["export-credentials"]),
     ("aws", &["configure", "get"]),
     ("op", &["read"]),
@@ -47,10 +73,7 @@ const PRINTING: [(&str, &[&str]); 33] = [
     ("bw", &["get"]),
     ("vault", &["read"]),
     ("vault", &["kv", "get"]),
-    ("kubectl", &["get", "secret"]),
-    ("kubectl", &["get", "secrets"]),
-    ("kubectl", &["config", "view", "--raw"]),
-    ("heroku", &["config"]),
+    ("vercel", &["env", "pull"]),
     ("doppler", &["secrets"]),
     ("security", &["find-generic-password"]),
     ("security", &["find-internet-password"]),
@@ -58,7 +81,10 @@ const PRINTING: [(&str, &[&str]); 33] = [
     ("git", &["credential"]),
     ("gpg", &["--decrypt"]),
     ("gpg", &["-d"]),
+    ("compgen", &["-e"]),
+    ("compgen", &["-v"]),
     ("get-secret", &[]),
+    ("get-credential", &[]),
 ];
 
 /// Parts of a variable's name that say its value is secret.
@@ -66,61 +92,148 @@ const NAMES: [&str; 7] = [
     "key", "token", "secret", "password", "passwd", "pwd", "cred",
 ];
 
+/// A `.key` that is a property in code and no file: `$_.Key`, or `(o.key` in a call.
+static PROPERTY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\$_(?:\.\w+)*\.key\b|\(\s*\w+(?:\.\w+)*\.key\b").expect("built-in pattern")
+});
+
+/// An index, whose own variables are not what is printed: `$h[$key]`.
+static INDEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[[^\]]*\]").expect("built-in pattern"));
+
 /// Whether a command names a secret file or prints secrets.
 pub(super) fn command(command: &str) -> bool {
     let lower = command.to_lowercase().replace("${", "$");
-    let anywhere = ["getenvironmentvariable", "convertfrom-securestring"];
+    let anywhere = [
+        "getenvironmentvariable",
+        "convertfrom-securestring",
+        "getnetworkcredential",
+        "secretvaluetext",
+    ];
+    // Given back as it is, however it is then used.
+    let vault = lower.contains("get-azkeyvaultsecret") && lower.contains("-asplaintext");
     let environment = |word: &str| {
         let word = word.trim_matches(['"', '\'']);
-        word.starts_with("env:") || word.ends_with("/environ")
+        let variables = word
+            .strip_prefix("variable:")
+            .is_some_and(|rest| rest.trim_matches(['\\', '/', '*']).is_empty());
+        variables || word.starts_with("env:") || word.ends_with("/environ")
     };
     path(command)
+        || vault
         || anywhere.iter().any(|part| lower.contains(part))
         || lower.split_whitespace().any(environment)
-        || lower
-            .split([';', '|', '&', '\n', '\r', '(', ')', '{', '}', '`'])
-            .any(segment)
+        || runs(&lower, NESTED)
 }
 
 /// Whether any word of the text names a secret file, quoted or not.
 pub(super) fn path(text: &str) -> bool {
+    let text = PROPERTY.replace_all(text, " ");
     let between = |c: char| c.is_whitespace() || "\"'`()<>|;&=,:{}".contains(c);
     text.split(between).any(|word| {
         let word = word.trim_end_matches(['*', '?']).replace('\\', "/");
         let word = word.to_lowercase();
         let name = word.rsplit('/').next().unwrap_or_default();
+        let ends = [".aws/credentials", ".kube/config", ".docker/config.json"];
         is_secret_path(&word)
-            || [".aws/credentials", ".kube/config"]
-                .iter()
-                .any(|end| word.ends_with(end))
-            || [".npmrc", ".pypirc", "id_dsa"].contains(&name)
+            || ends.iter().any(|end| word.ends_with(end))
+            || [".envrc", ".npmrc", ".pypirc", "id_dsa"].contains(&name)
             || name.ends_with(".key") && !name.starts_with('.')
     })
 }
 
-/// One simple command, in lower case.
-fn segment(text: &str) -> bool {
-    let words: Vec<&str> = text
-        .split_whitespace()
-        .map(|word| word.trim_matches(['"', '\'']))
-        .filter(|word| !word.is_empty())
-        .skip_while(|word| BEFORE.contains(word) || is_assignment(word))
-        .collect();
+/// Whether any command in the text, in lower case, prints secrets.
+fn runs(text: &str, nested: usize) -> bool {
+    text.lines()
+        .flat_map(split)
+        .any(|words| simple(&words, nested))
+}
+
+/// The commands of one line, each as its words with the quotes taken off. A line with a
+/// quote left open is split at every separator, so that nothing hides behind it.
+fn split(line: &str) -> Vec<Vec<String>> {
+    fn end(word: &mut String, words: &mut Vec<String>) {
+        if !word.is_empty() {
+            words.push(std::mem::take(word));
+        }
+    }
+    let (mut commands, mut words, mut word) = (Vec::new(), Vec::new(), String::new());
+    let mut quote = None;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        let escapes = matches!(c, '\\' | '`') && quote != Some('\'');
+        if escapes && let Some(next) = chars.next_if(|n| matches!(n, '"' | '\'')) {
+            word.push(next);
+        } else if quote == Some(c) {
+            quote = None;
+        } else if quote.is_some() {
+            word.push(c);
+        } else if matches!(c, '"' | '\'') {
+            quote = Some(c);
+        } else if SEPARATORS.contains(&c) {
+            end(&mut word, &mut words);
+            commands.push(std::mem::take(&mut words));
+        } else if c.is_whitespace() {
+            end(&mut word, &mut words);
+        } else {
+            word.push(c);
+        }
+    }
+    if quote.is_some() {
+        return line
+            .split(SEPARATORS)
+            .map(|command| {
+                command
+                    .split_whitespace()
+                    .map(|word| word.trim_matches(['"', '\'']).to_string())
+                    .filter(|word| !word.is_empty())
+                    .collect()
+            })
+            .collect();
+    }
+    end(&mut word, &mut words);
+    commands.push(words);
+    commands
+}
+
+/// Whether one command prints secrets, or one quoted within it does.
+fn simple(words: &[String], nested: usize) -> bool {
+    let mut words: Vec<&str> = words.iter().map(String::as_str).collect();
+    // `$x = az …` in PowerShell, with or without the spaces.
+    if words.first().is_some_and(|word| word.starts_with('$')) {
+        if words.get(1) == Some(&"=") {
+            words.drain(..2);
+        } else if let Some((_, value)) = words[0].split_once('=') {
+            words[0] = value;
+        }
+    }
+    let skipped = words
+        .iter()
+        .take_while(|word| BEFORE.contains(*word) || is_assignment(word))
+        .count();
+    let words = &words[skipped..];
     let Some(first) = words.first() else {
         return false;
     };
+    let name = program(first);
     // A shell's own arguments hold the command, so each word could be where it starts.
-    let starts = if SHELLS.contains(&program(first)) {
-        words.len().min(ARGUMENTS)
-    } else {
-        1
+    let shell = SHELLS.contains(&name)
+        || ["docker", "podman", "kubectl"].contains(&name) && words.contains(&"exec");
+    let starts = if shell { words.len().min(ARGUMENTS) } else { 1 };
+    let within = |word: &&str| {
+        let substitution = word.contains("$(") || word.contains('`');
+        let script = shell && word.contains(|c: char| c.is_whitespace() || SEPARATORS.contains(&c));
+        (substitution || script) && nested > 0 && runs(word, nested - 1)
     };
-    (0..starts).any(|at| prints(&words[at..]))
+    (0..starts).any(|at| prints(&words[at..])) || words.iter().any(within)
 }
 
 fn program(word: &str) -> &str {
     let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
-    name.strip_suffix(".exe").unwrap_or(name)
+    [".exe", ".cmd", ".bat", ".ps1"]
+        .iter()
+        .find_map(|end| name.strip_suffix(end))
+        .unwrap_or(name)
 }
 
 fn is_assignment(word: &str) -> bool {
@@ -144,13 +257,57 @@ fn prints(words: &[&str]) -> bool {
         "echo" | "printf" | "write" | "write-output" | "write-host" => {
             rest.iter().any(|word| is_secret_variable(word))
         }
+        // All of them, or one whose name says it is secret.
+        "get-variable" | "gv" => {
+            flags_only
+                || rest
+                    .iter()
+                    .any(|w| w.contains('*') || NAMES.iter().any(|part| w.contains(part)))
+        }
+        "kubectl" | "oc" => rest.contains(&"get") && rest.iter().any(|word| is_secrets(word)),
+        "docker" | "podman" => {
+            rest.windows(2).any(|w| w == ["compose", "config"]) || inspects_settings(rest)
+        }
+        "docker-compose" => rest.contains(&"config"),
+        "heroku" => rest
+            .iter()
+            .any(|word| word.starts_with("config") || *word == "auth:token"),
         // PowerShell prints a variable given by itself.
         _ if words.len() == 1 && words[0].starts_with('$') => is_secret_variable(words[0]),
         _ => PRINTING.iter().any(listed),
     }
 }
 
+/// Whether a `kubectl` argument names secrets: `secrets`, `secret/db`, `secret,cm`.
+fn is_secrets(word: &str) -> bool {
+    !word.starts_with('-')
+        && word.split(',').any(|part| {
+            let kind = part.split(['/', '.']).next().unwrap_or_default();
+            kind == "secret" || kind == "secrets"
+        })
+}
+
+/// `docker inspect` of a container or image, which shows its environment unless a format
+/// picks something else.
+fn inspects_settings(rest: &[&str]) -> bool {
+    let other = ["volume", "network", "context", "node", "buildx"];
+    if !rest.contains(&"inspect") || rest.iter().any(|word| other.contains(word)) {
+        return false;
+    }
+    let format = rest.iter().enumerate().find_map(|(at, word)| match *word {
+        "--format" | "-f" => rest.get(at + 1).copied(),
+        _ => word.strip_prefix("--format="),
+    });
+    format.is_none_or(|format| {
+        ["env", ".config", "json .", "{{.}}"]
+            .iter()
+            .any(|part| format.contains(part))
+            || format == "json"
+    })
+}
+
 fn is_secret_variable(word: &str) -> bool {
+    let word = INDEX.replace_all(word, "");
     word.split('$').skip(1).any(|after| {
         let after = after.strip_prefix("env:").unwrap_or(after);
         let name = after

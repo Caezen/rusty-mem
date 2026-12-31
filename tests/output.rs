@@ -7,76 +7,10 @@ use serde_json::{Value, json};
 
 mod common;
 mod deleting;
+mod printed;
 use common::*;
 use deleting::{WORD, ok, said};
-
-/// A home that has seen one hook, so that what is written next is captured.
-fn started() -> Home {
-    let home = Home::new();
-    home.hook("Stop", "first");
-    home
-}
-
-/// One assistant line with several calls: ID, tool and input.
-fn calls(all: &[(&str, &str, Value)]) -> Value {
-    let content: Vec<Value> = all
-        .iter()
-        .map(
-            |(id, name, input)| json!({"type": "tool_use", "id": id, "name": name, "input": input}),
-        )
-        .collect();
-    json!({"type": "assistant", "message": {"content": content}})
-}
-
-fn call(id: &str, name: &str, input: Value) -> Value {
-    calls(&[(id, name, input)])
-}
-
-fn bash(id: &str, command: &str) -> Value {
-    call(id, "Bash", json!({"command": command}))
-}
-
-/// The user line that carries results back.
-fn results(all: &[(&str, Value)]) -> Value {
-    let content: Vec<Value> = all
-        .iter()
-        .map(|(id, content)| json!({"type": "tool_result", "tool_use_id": id, "content": content}))
-        .collect();
-    json!({"type": "user", "message": {"content": content}})
-}
-
-fn result(id: &str, text: &str) -> Value {
-    results(&[(id, json!(text))])
-}
-
-/// The lines of one command and what it printed.
-fn ran(id: &str, command: &str, printed: &str) -> [Value; 2] {
-    [bash(id, command), result(id, printed)]
-}
-
-fn column(home: &Home, sql: &str) -> Vec<String> {
-    home.database()
-        .prepare(sql)
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap()
-}
-
-fn outputs(home: &Home) -> Vec<String> {
-    column(
-        home,
-        "SELECT text FROM records WHERE kind = 'output' ORDER BY id",
-    )
-}
-
-/// What is stored of one command's output.
-fn one(command: &str, printed: &str) -> Vec<String> {
-    let home = started();
-    home.chat("s1", &ran("t1", command, printed));
-    outputs(&home)
-}
+use printed::*;
 
 #[test]
 fn the_output_of_commands_and_web_calls_is_stored() {
@@ -442,56 +376,6 @@ fn nothing_is_stored_while_the_settings_cannot_be_read() {
     assert_eq!(home.number("SELECT count(*) FROM records"), 0);
 }
 
-fn found(home: &Home, args: &[&str]) -> Vec<String> {
-    let mut all = vec!["search"];
-    all.extend(args);
-    all.push("--json");
-    let hits: Value = serde_json::from_str(&ok(home, &all)).unwrap();
-    hits.as_array()
-        .unwrap()
-        .iter()
-        .map(|hit| hit["kind"].as_str().unwrap().to_string())
-        .collect()
-}
-
-#[test]
-fn what_was_said_ranks_before_what_was_printed() {
-    let home = started();
-    // The output is newer, and holds the word more often.
-    let mut lines = vec![
-        prompt("Why does the flibbertigibbet export fail on the server?"),
-        reply("The flibbertigibbet export needs the port set."),
-    ];
-    lines.extend(ran(
-        "a",
-        "make flibbertigibbet",
-        "flibbertigibbet flibbertigibbet export server",
-    ));
-    home.chat("s1", &lines);
-    let kinds = found(&home, &["flibbertigibbet export server"]);
-    let at = |kind: &str| kinds.iter().position(|k| k == kind).unwrap();
-    assert!(
-        at("prompt") < at("output") && at("reply") < at("output"),
-        "{kinds:?}"
-    );
-    assert_eq!(
-        found(&home, &["flibbertigibbet", "--kind", "output"]),
-        ["output"]
-    );
-}
-
-#[test]
-fn an_output_is_found_when_it_alone_holds_the_term() {
-    let home = started();
-    let mut lines: Vec<Value> = (0..80)
-        .map(|n| reply(&format!("The server was restarted, round {n}.")))
-        .collect();
-    lines.extend(ran("a", "make", "the server listens on zylophone"));
-    home.chat("s1", &lines);
-    let kinds = found(&home, &["server zylophone"]);
-    assert!(kinds.contains(&"output".to_string()), "{kinds:?}");
-}
-
 #[test]
 fn output_is_left_out_of_timelines_and_summaries() {
     let home = Home::new();
@@ -508,4 +392,53 @@ fn output_is_left_out_of_timelines_and_summaries() {
     assert!(!line.contains(WORD), "{line}");
     assert_eq!(home.good(), 1, "{}", home.log());
     assert!(!home.input(0).contains(WORD), "{}", home.input(0));
+}
+
+#[test]
+fn turning_it_off_leaves_what_is_stored_to_be_restored() {
+    let home = started();
+    home.chat("s1", &ran("a", "make", WORD));
+    home.config(json!({"command_output": false}));
+    // A resumed chat starts with a copy, so the same output is read again.
+    fs::copy(home.transcript("s1"), home.transcript("s2")).unwrap();
+    home.hook("Stop", "s2");
+    assert_eq!(home.number("SELECT count(*) FROM deleted"), 0);
+    let copy = backup(&home);
+    ok(&home, &["restore", &copy, "--yes"]);
+    assert_eq!(outputs(&home).len(), 1);
+}
+
+/// Makes a backup and returns where it is.
+fn backup(home: &Home) -> String {
+    let said = ok(home, &["backup"]);
+    said.trim().strip_prefix("Saved ").unwrap().to_string()
+}
+
+#[test]
+fn a_restore_brings_no_output_back_that_was_deleted_since() {
+    let home = started();
+    home.chat("s1", &ran("a", "make", WORD));
+    home.chat("s2", &ran("b", "make other", "kept"));
+    let copy = backup(&home);
+    ok(&home, &["delete", "--chat", "s1", "--yes"]);
+    ok(&home, &["restore", &copy, "--yes"]);
+    assert_eq!(outputs(&home), ["make other\nkept"]);
+}
+
+#[test]
+fn delete_excluded_takes_the_output_with_it() {
+    let home = started();
+    let secret_folder = home.dir.path().join("secret");
+    let mut lines = ran("a", "make", WORD);
+    for line in &mut lines {
+        line["cwd"] = json!(secret_folder);
+    }
+    home.chat("s1", &lines);
+    home.chat("s2", &ran("b", "make other", "kept"));
+    home.config(json!({"exclude_projects": [secret_folder]}));
+    let dry = ok(&home, &["delete", "--excluded", "--dry-run"]);
+    assert!(dry.contains("1 chat, 2 records"), "{dry}");
+    assert_eq!(outputs(&home).len(), 2);
+    ok(&home, &["delete", "--excluded", "--yes"]);
+    assert_eq!(outputs(&home), ["make other\nkept"]);
 }

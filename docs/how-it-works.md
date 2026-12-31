@@ -25,8 +25,16 @@ the rest) is not kept.
 - Each item is one line with the command, address or question, cut to 120 characters, then the
   text: up to 2,000 characters, or the first 1,200 and the last 800 of longer output, with a
   line saying the middle is left out. A failed call starts `[failed]`.
-- Terminal colour codes are taken out, then private text is hidden and secrets are removed from
-  the whole, and only then is it cut. Of very long output only the first 64 KB is looked at.
+- Claude Code puts only the first 2 KB or so of very long output (over about 30,000 characters
+  from `Bash`) in the transcript, and saves the rest to a file of its own. That start is kept,
+  marked as only the start; the file is not opened, so the end of such output is not kept.
+- Terminal codes and unseen characters are taken out, then private text is hidden and secrets
+  are removed from the whole, and only then is it cut. Of very long output only the first 64 KB
+  is looked at.
+- Credentials in web addresses are hidden, in the first line and in the text: the values of
+  parameters such as `sig`, `code`, `key` and `token`, and the paths of Slack, Teams and Discord
+  webhooks. The command itself is recorded as before, so an address in a command is still in
+  that record unless the patterns for secrets catch it.
 - Empty output is not kept, nor are Claude Code's notes that a command went to the background
   or was refused.
 - Nothing is kept unless the call itself is stored, so excluded tools, commands and folders, and
@@ -34,12 +42,13 @@ the rest) is not kept.
 - Nothing is kept where the command names a secret file (such as `.env`, a private key or a
   credentials file), prints secrets by design (`env`, `printenv`, a bare `set` or `export`,
   `env:` in PowerShell, `echo` of a variable with a name such as `TOKEN`, `gh auth token`,
-  cloud and password-manager commands that hand out secrets, and the like), or has `<private>`
+  cloud, container and password-manager commands that hand out secrets or settings that hold
+  them, and the like), or has `<private>`
   in it. This goes by the words of the command and **cannot catch everything**: a script that
   prints a password is not recognised, and only the patterns for secrets then apply.
 - **`cat file`, or anything else that prints a file or data, puts part of it in the database.**
-- It is found by its words, not by meaning, and ranks below a prompt, reply, note, finding or
-  summary that matches about as well. Timelines leave it out unless asked, and it is not shown
+- It is found by its words, not by meaning, and has [places of its own](#search) in a search.
+  Timelines leave it out unless asked, and it is not shown
   at the start of a chat, sent to be summarised or counted towards a summary.
 - Deleting a command deletes its output too. An output can be deleted by itself by its ID.
 - `"command_output": false` in `config.json` (or anything that is not `true`) turns it off.
@@ -243,6 +252,12 @@ rusty-mem timeline <id>|<words> [--project <name>] [--kind <kind>]... [--before 
 ```
 
 - `--kind` may be repeated, or given several kinds with commas.
+- A best-first search with no `--kind` ranks everything else as though there were no command
+  output, and ranks output apart, by its words. Every third place (the 3rd, 6th, 9th and so on)
+  is the next best output, and when one side runs out the other fills the rest. So output is
+  seen without pushing what was said out of order. With `--kind`, or by date, there are no kept
+  places; `--kind output` searches only what commands printed. (Both share one word index, so
+  how rare a word is, and how long an item is for its length, are reckoned over both.)
 - `--sort newest` or `oldest` puts the matches of the question in date order: everything holding
   one of its words, and the closest by meaning. Items with no date come last.
 - `--offset` pages through the results, up to the 200th. The output says if there may be more.
