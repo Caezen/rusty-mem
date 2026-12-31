@@ -8,7 +8,7 @@
 
 Claude asks a few questions, shows you what it will change, and does it once you agree. You can
 read the rest of this page first: it is what Claude is told. Use it again to add a computer or a
-project. To keep notes on one computer only, the [install command](../README.md#install) is
+project. To keep notes on one computer only, the [install command](https://github.com/Caezen/rusty-mem#install) is
 enough.
 
 ---
@@ -53,16 +53,17 @@ ask where, and use the same choice and the same project names.
 
 Tell them, before they choose anything but the first:
 
-- Only the Markdown notes are shared: chat summaries, decisions, lessons and the notes Claude Code
-  writes itself. The full text of chats, findings and the search database stay on each computer.
+- Only the Markdown notes (`.md` files) are shared: chat summaries, decisions, lessons and the notes
+  Claude Code writes itself. The full text of chats, findings and the search database stay on each computer.
   **Never put the database in a synced folder or a repo**: it can be damaged.
 - Whoever can read that place can read the notes. Known kinds of password and key are removed from
-  what Rusty-Mem writes, but [not every kind](../README.md#your-data), and Claude Code's own notes
+  what Rusty-Mem writes, but [not every kind](https://github.com/Caezen/rusty-mem#your-data), and Claude Code's own notes
   are not checked.
 - For work, their employer or client may have rules about where notes may go.
 
 **Which projects?** Offer those found in step 1 and the present one. Suggest a short name for
-each, from its folder. The name must be the same on every computer. Suggest leaving out projects
+each, from its folder. A project has the same name on every computer, and **no two projects may
+share a name**: their notes would be mixed. Names that differ only in capitals count as the same. Suggest leaving out projects
 whose notes should not leave this computer.
 
 **Should chats be summarised automatically?** Yes is the default: chat text, with known secrets
@@ -86,7 +87,7 @@ Do only the parts that were chosen, in this order.
 
 ### Install
 
-Use the [install command](../README.md#install) for the system, unless `status` already shows
+Use the [install command](https://github.com/Caezen/rusty-mem#install) for the system, unless `status` already shows
 the latest version. For no summaries, then run `rusty-mem install --model none`.
 
 For folders to leave out, add `exclude_projects` to `config.json` in the data folder, the one that
@@ -152,22 +153,28 @@ A folder's subfolders are not searched, so name each one.
 Run `notes.ps1 sync "<place>"` or `notes.sh sync "<place>"` once, and check that it succeeded. It
 refuses to upload to a repo that anyone can read.
 
-Then have it run when chats start and end. Copy `~/.claude/settings.json` first, then **add** to
-its `hooks`, leaving all that is there:
+Then have it run when chats start and end. Copy `~/.claude/settings.json` first. In its `hooks`,
+**add one entry to the end of the `SessionStart` list and one to the end of the `SessionEnd` list**.
+Rusty-Mem has entries in both already: keep every entry that is there, and do not write either key
+twice. Make a list only if it is missing. The same entry goes in both. On Windows, with the real
+paths and `/` in them:
 
 ```json
 {
-  "SessionStart": [{ "hooks": [{ "type": "command", "timeout": 30, "command": "<command>" }] }],
-  "SessionEnd": [{ "hooks": [{ "type": "command", "timeout": 30, "command": "<command>" }] }]
+  "hooks": [
+    {
+      "type": "command",
+      "timeout": 30,
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"C:/Users/<user>/.claude/rusty-mem/notes.ps1\" sync \"<place>\" --quiet"
+    }
+  ]
 }
 ```
 
-`<command>` is, with full paths and `/` in them:
+On macOS and Linux the command is
+`"sh \"/full/path/.claude/rusty-mem/notes.sh\" sync \"<place>\" --quiet"`.
 
-- Windows: `powershell -NoProfile -ExecutionPolicy Bypass -File "C:/Users/<user>/.claude/rusty-mem/notes.ps1" sync "<place>" --quiet`
-- macOS and Linux: `sh "/full/path/.claude/rusty-mem/notes.sh" sync "<place>" --quiet`
-
-Check that the file is still valid JSON. A chat is summarised after it ends, so its summary goes
+Check that the file is still valid JSON and that every hook it had is still there. A chat is summarised after it ends, so its summary goes
 up when the next chat starts.
 
 ### claude-mem's history
@@ -199,4 +206,4 @@ Then tell the user:
 `notes.ps1 unlink "<project folder>"` or `notes.sh unlink "<project folder>"` turns the link back
 into an ordinary folder with a copy of the notes. The place keeps its own. Do this for every
 project before moving or deleting the place. Take the two hooks out of `settings.json`, and the
-folders out of `config.json`. Then, if wanted, [uninstall](../README.md#uninstall).
+folders out of `config.json`. Then, if wanted, [uninstall](https://github.com/Caezen/rusty-mem#uninstall).
