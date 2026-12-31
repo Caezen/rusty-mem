@@ -120,8 +120,7 @@ captured.
   MEMORY.md merge=union
   ```
 
-  Keep the clone out of OneDrive and the like:
-  sync a folder one way, not two.
+  Keep the clone out of OneDrive and the like: sync a folder one way, not two.
 - **Synced folder.** Make a folder such as `Claude notes` inside it. Check that it is really
   being synced, and ask the user to set it to be always kept on this device: a file that is only
   online is slow or impossible to read.
@@ -191,9 +190,13 @@ summarised after it ends, so its summary goes up when the next chat starts.
 
 If two computers change the same note, the later one to sync says `conflict in <files>` at the
 start of each chat, and **nothing more from it is sent until that is settled**. Nothing is lost.
-Tell the user this can happen, and that they can ask you to settle it: run `git -C "<place>" pull
---rebase`, show them both versions, write the one they want, `git add` it, `git rebase
---continue`, and run `sync` again.
+Tell the user this can happen, and that they can ask you to settle it:
+
+1. run `git -C "<place>" pull --no-rebase --no-edit`, which stops at the conflict;
+2. show them both versions of each note and write the one they want, without git's marks;
+3. run `git -C "<place>" add -A` and `git -C "<place>" commit --no-edit`, then `sync` again.
+
+If git asks who you are, ask the user for the name and email to set in that repo.
 
 ### claude-mem's history
 
