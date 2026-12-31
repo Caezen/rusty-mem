@@ -6,12 +6,22 @@
 #   notes.ps1 unlink [<project folder>]                back to a folder of this PC's own
 #   notes.ps1 sync <store> [--quiet]                   share a store that is a git repository
 #
-# Nothing of yours is overwritten or deleted. --quiet is for a Claude Code hook.
+# Only notes (*.md) are copied and shared, and nothing of yours is overwritten or deleted.
+# --quiet is for a Claude Code hook.
+#
+# long-file: ok - it is downloaded and run as one file, so it cannot be split, and packing
+# the privacy and clearing-up code tighter would make it harder to check.
 
 $ErrorActionPreference = 'Stop'
 $utf8 = New-Object Text.UTF8Encoding $false
 $label = 'Rusty-Mem notes: '
 $quiet = $false
+$deadline = $null
+# For every git: no prompts, no waiting on a silent server.
+$gitVars = @{
+    GIT_TERMINAL_PROMPT = '0'; GIT_HTTP_LOW_SPEED_LIMIT = '1000'; GIT_HTTP_LOW_SPEED_TIME = '10'
+    LC_ALL = 'C'; GIT_DIR = $null; GIT_WORK_TREE = $null; GIT_INDEX_FILE = $null
+}
 
 # UTF-8 when another program reads it, the console's own way otherwise.
 $out = [Console]::Out
@@ -142,6 +152,7 @@ function Merge-Note($from, $to) {
     $machine = $env:COMPUTERNAME -replace '[^A-Za-z0-9_-]', '-'
     foreach ($rel in Get-NoteFile $from '') {
         # A line said by Get-NoteFile goes to the output stream only through $out.
+        if ($rel -notlike '*.md') { Say "Left in the kept folder, as it is not a note: $rel"; continue }
         $source = Join-Path $from $rel
         $copy = Join-Path $to $rel
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($copy))
@@ -166,26 +177,32 @@ function Merge-Note($from, $to) {
     }
 }
 
-# Runs a program and gathers what it says. A $null in $vars removes a variable.
+# Runs a program and gathers what it says. A $null in $vars removes a variable. Past the
+# deadline, it and all it started are stopped.
 function Invoke-Program($file, $arguments, $vars) {
-    $info = New-Object Diagnostics.ProcessStartInfo
-    $info.FileName = $file
-    $info.Arguments = $arguments
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
-    $info.StandardOutputEncoding = $utf8
-    $info.StandardErrorEncoding = $utf8
+    $info = New-Object Diagnostics.ProcessStartInfo -Property @{
+        FileName = $file; Arguments = $arguments; UseShellExecute = $false; CreateNoWindow = $true
+        RedirectStandardOutput = $true; RedirectStandardError = $true
+        StandardOutputEncoding = $utf8; StandardErrorEncoding = $utf8
+    }
     foreach ($name in $vars.Keys) {
         if ($null -eq $vars[$name]) { $info.EnvironmentVariables.Remove($name) }
         else { $info.EnvironmentVariables[$name] = [string]$vars[$name] }
     }
     $process = [Diagnostics.Process]::Start($info)
+    $said = $process.StandardOutput.ReadToEndAsync()
     $errors = $process.StandardError.ReadToEndAsync()
-    $said = $process.StandardOutput.ReadToEnd()
-    $process.WaitForExit()
-    @{ Code = $process.ExitCode; Out = $said.TrimEnd(); Err = $errors.Result.TrimEnd() }
+    $left = -1
+    if ($deadline) { $left = [int][Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds) }
+    if (-not $process.WaitForExit($left)) {
+        # Some of the family may be gone already; its complaint must not end the script.
+        $ErrorActionPreference = 'Continue'
+        & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $process.Id 2>&1 | Out-Null
+        [void]$process.WaitForExit(1000)
+        $script:cutOff = $arguments
+        throw (New-Object TimeoutException)
+    }
+    @{ Code = $process.ExitCode; Out = $said.Result.TrimEnd(); Err = $errors.Result.TrimEnd() }
 }
 
 # A junction works without any rights, but not to the network.
@@ -225,6 +242,8 @@ function Connect-Note($store, $name, $project) {
 
     [void][IO.Directory]::CreateDirectory($target)
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($memory))
+    $had = @(Get-ChildItem -LiteralPath $target -Recurse -Force -File |
+        Where-Object { $_.Name -like '*.md' -and $_.Name -ne 'MEMORY.md' }).Count
     $before = $null
     if ([IO.Directory]::Exists($memory)) {
         Merge-Note $memory $target
@@ -248,6 +267,7 @@ function Connect-Note($store, $name, $project) {
         [IO.File]::Delete((Join-Path $target $probe))
     }
     Say "Linked $memory to $target."
+    if ($had) { Say "$target already had $had notes; this project now shares them." }
     if ($before) { Say "The folder that was there is now $before." }
 }
 
@@ -259,7 +279,7 @@ function Disconnect-Note($project) {
     $copy = "$memory.unlinking-$PID"
     $old = "$memory.old-link-$PID"
     [void][IO.Directory]::CreateDirectory($copy)
-    foreach ($rel in Get-NoteFile $target '') {
+    foreach ($rel in Get-NoteFile $target '' | Where-Object { $_ -like '*.md' }) {
         $file = Join-Path $copy $rel
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
         [IO.File]::Copy((Join-Path $target $rel), $file, $false)
@@ -279,14 +299,18 @@ function Format-Argument($text) {
 
 # git with no prompts and no waiting for ever. Never named Git, which would call itself.
 function Invoke-GitRun([string[]]$arguments, $vars = @{}) {
-    $all = @{
-        GIT_TERMINAL_PROMPT = '0'; GIT_HTTP_LOW_SPEED_LIMIT = '1000'; GIT_HTTP_LOW_SPEED_TIME = '10'
-        LC_ALL = 'C'; GIT_DIR = $null; GIT_WORK_TREE = $null; GIT_INDEX_FILE = $null
-    }
+    $all = $gitVars.Clone()
     foreach ($name in $vars.Keys) { $all[$name] = $vars[$name] }
-    $line = @($arguments | ForEach-Object { Format-Argument $_ }) -join ' '
-    Invoke-Program 'git' $line $all
+    if ($quiet) { $arguments = @('-c', 'core.askPass=') + $arguments }
+    Invoke-Program 'git' (@($arguments | ForEach-Object { Format-Argument $_ }) -join ' ') $all
 }
+
+# git in the store.
+function Invoke-Store([string[]]$arguments) {
+    Invoke-GitRun (@('-C', $store, '-c', 'core.quotepath=false') + $arguments)
+}
+
+function Get-Line($result) { @($result.Out -split "`n" | Where-Object { $_ }) }
 
 # The line of git's complaint that says most, without any password in an address.
 function Get-Reason($result) {
@@ -310,16 +334,15 @@ function Get-CheckAddress($url) {
     throw 'origin has an address that cannot be checked for privacy; nothing was pushed'
 }
 
-# Refuses to go on if anyone could read $url without signing in.
-function Assert-Private($store, $url) {
+# Goes on only if the server asks anyone who is not signed in to do so.
+function Assert-Private($url, $config) {
     $address = Get-CheckAddress $url
     if (-not $address) { return }
     $temp = Join-Path ([IO.Path]::GetTempPath()) "rusty-mem-check-$([Guid]::NewGuid().ToString('N'))"
     # Settings that could supply a password are all left behind; these cannot.
     $keep = @()
-    foreach ($name in 'http.sslBackend', 'http.sslCAInfo', 'http.proxy') {
-        $value = (Invoke-GitRun @('-C', $store, 'config', '--get', $name)).Out
-        if ($value) { $keep += '-c', "$name=$value" }
+    foreach ($name in 'http.sslbackend', 'http.sslcainfo', 'http.proxy') {
+        if ($config[$name]) { $keep += '-c', "$name=$($config[$name])" }
     }
     $bare = @{
         HOME = $temp; USERPROFILE = $temp; XDG_CONFIG_HOME = $temp
@@ -336,100 +359,208 @@ function Assert-Private($store, $url) {
     if ($read.Code -eq 0) {
         throw "$address can be read by anyone without signing in, so nothing was pushed; make the repository private"
     }
-    if ($read.Err -match 'could not read (Username|Password)|terminal prompts disabled|Authentication failed|returned error: (401|403|404)|repository .*not found') {
-        return
-    }
-    if ($read.Err -match 'resolve host|connect|timed out|too slow') {
+    # Only the same server asking for a sign-in counts, not one it sends us on to.
+    $server = $address -replace '^[a-z]+://', '' -replace '/.*$', ''
+    if ($read.Err -match "(could not read (Username|Password) for|Authentication failed for) '[a-z]+://([^/@']*@)?([^/']+)" -and
+        $Matches[4] -eq $server) { return }
+    if ($read.Err -match 'resolve host|(failed|not|n.t) connect|timed out|too slow') {
         throw "could not reach $address to check that it is private (offline?); nothing was pushed"
     }
-    throw "could not check that $address is private, so nothing was pushed: $(Get-Reason $read)"
+    throw "could not confirm that $address is private, so nothing was pushed: $(Get-Reason $read)"
+}
+
+# Refuses names that would be one file on Windows or macOS and two elsewhere.
+function Assert-Case($paths) {
+    $seen = @{}
+    foreach ($path in $paths) {
+        $name = ''
+        foreach ($part in $path -split '/') {
+            $name = if ($name) { "$name/$part" } else { $part }
+            if (-not $seen.ContainsKey($name)) { $seen[$name] = $name }
+            elseif ($seen[$name] -cne $name) {
+                throw "these names differ only in case: $($seen[$name]), $name; rename one. Nothing was pushed"
+            }
+        }
+    }
+}
+
+# Aborts a rebase that a sync of ours was stopped in. $now: it was this one, just now.
+function Undo-Rebase($now) {
+    $marker = Join-Path $gitDir 'rusty-mem-notes.rebase'
+    if (-not [IO.File]::Exists($marker)) { return }
+    $state = Join-Path $gitDir 'rebase-merge'
+    if ([IO.Directory]::Exists($state)) {
+        $ours = $now
+        try {
+            $was = [IO.File]::ReadAllText("$state\orig-head").Trim() + ' ' + [IO.File]::ReadAllText("$state\onto").Trim()
+            $ours = $ours -or $was -eq [IO.File]::ReadAllText($marker).Trim()
+        } catch [IO.IOException] { }
+        if ($ours) { [void](Invoke-Store @('rebase', '--abort')) }
+    }
+    [IO.File]::Delete($marker)
 }
 
 function Sync-Note($store) {
+    $limit = if ($quiet) { 25 } else { 120 }
+    # Three seconds are kept back to clear up in.
+    $script:deadline = [DateTime]::UtcNow.AddSeconds($limit - 3)
     if (-not [IO.Directory]::Exists($store)) { throw "there is no folder $store" }
     $store = Get-FullName $store
-    $in = @('-C', $store, '-c', 'core.quotepath=false')
-    $at = Invoke-GitRun ($in + @('rev-parse', '--is-inside-work-tree', '--show-cdup'))
-    if ($at.Code -ne 0 -or $at.Out -cne 'true') { throw "$store is not the top of a git repository" }
-    $gitDir = (Invoke-GitRun ($in + @('rev-parse', '--git-dir'))).Out
-    $gitDir = [IO.Path]::Combine($store, $gitDir)
+    $at = Invoke-Store @('rev-parse', '--is-inside-work-tree', '--git-dir', '--show-cdup')
+    $lines = @($at.Out -split "`n")
+    if ($at.Code -ne 0 -or $lines[0] -cne 'true' -or $lines[2]) { throw "$store is not the top of a git repository" }
+    $gitDir = [IO.Path]::Combine($store, $lines[1])
 
+    # One at a time. The lock names its process, so that one left behind is not waited for.
     $lock = Join-Path $gitDir 'rusty-mem-notes.lock'
-    if ([IO.File]::Exists($lock) -and ([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($lock)).TotalMinutes -gt 10) {
-        [IO.File]::Delete($lock)
+    if ([IO.File]::Exists($lock)) {
+        $owner = 0
+        try { [void][int]::TryParse([IO.File]::ReadAllText($lock).Trim(), [ref]$owner) } catch [IO.IOException] { }
+        if (($owner -and -not (Get-Process -Id $owner -ErrorAction SilentlyContinue)) -or
+            ([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($lock)).TotalMinutes -gt 10) {
+            [IO.File]::Delete($lock)
+        }
     }
-    try { [IO.File]::Open($lock, 'CreateNew').Dispose() }
-    catch [IO.IOException] {
-        if ([IO.File]::Exists($lock)) { return }
-        throw
+    try {
+        $file = [IO.File]::Open($lock, 'CreateNew')
+        $file.Write($utf8.GetBytes("$PID"), 0, "$PID".Length)
+        $file.Dispose()
+    } catch [IO.IOException] {
+        if (-not [IO.File]::Exists($lock)) { throw }
+        if ($quiet) { return }
+        throw 'another sync is running'
     }
-    try { Sync-Store $store $in $gitDir } finally { [IO.File]::Delete($lock) }
+    try { Sync-Store }
+    catch [TimeoutException] {
+        $script:deadline = [DateTime]::UtcNow.AddSeconds(2)
+        # What we stopped may have left git's own lock behind.
+        if ($cutOff -match ' (add|commit|rebase|merge) ') { [IO.File]::Delete((Join-Path $gitDir 'index.lock')) }
+        Undo-Rebase $true
+        throw "gave up after $limit seconds; it will try again next time"
+    } finally { [IO.File]::Delete($lock) }
 }
 
-function Sync-Store($store, $in, $gitDir) {
+# Uses $store and $gitDir from Sync-Note.
+function Sync-Store {
+    Undo-Rebase $false
     foreach ($busy in 'rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD') {
         if (Test-Path -LiteralPath (Join-Path $gitDir $busy)) {
             throw "a rebase or merge is in progress in $store; finish it first. Nothing was changed"
         }
     }
-    if ((Invoke-GitRun ($in + @('ls-files', '-u'))).Out) {
-        throw "there are unresolved conflicts in $store; nothing was changed"
+    $config = @{}
+    $wanted = '^(user\.name|user\.email|core\.sshcommand|http\.sslbackend|http\.sslcainfo|http\.proxy|remote\.origin\.url)$'
+    foreach ($line in Get-Line (Invoke-Store @('config', '--get-regexp', $wanted))) {
+        $key, $value = $line -split ' ', 2
+        $config[$key] = $value
     }
-    $head = Invoke-GitRun ($in + @('symbolic-ref', '-q', '--short', 'HEAD'))
-    if ($head.Code -ne 0) { throw "$store is not on a branch (detached HEAD); nothing was changed" }
-    $branch = $head.Out
-    if ((Invoke-GitRun ($in + @('remote', 'get-url', 'origin'))).Code -ne 0) {
-        throw "$store has no remote called origin"
-    }
-    $nested = @((Invoke-GitRun ($in + @('ls-files', '-o', '--exclude-standard'))).Out -split "`n" | Where-Object { $_.EndsWith('/') })
-    $nested += @((Invoke-GitRun ($in + @('ls-files', '-s'))).Out -split "`n" | Where-Object { $_.StartsWith('160000 ') } |
-        ForEach-Object { ($_ -split "`t")[1] })
-    if ($nested) {
-        throw "there is another git repository inside the store ($($nested[0].TrimEnd('/'))); move it out. Nothing was changed"
-    }
-
-    $who = @()
-    if (-not (Invoke-GitRun ($in + @('config', 'user.name'))).Out) { $who += '-c', 'user.name=Rusty-Mem notes' }
-    if (-not (Invoke-GitRun ($in + @('config', 'user.email'))).Out) { $who += '-c', 'user.email=notes@rusty-mem.invalid' }
-
-    $added = Invoke-GitRun ($in + @('add', '-A'))
-    if ($added.Code -ne 0) { throw "could not stage the notes: $(Get-Reason $added)" }
-    if ((Invoke-GitRun ($in + @('diff', '--cached', '--quiet'))).Code -ne 0) {
-        $message = "notes: $env:COMPUTERNAME $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
-        $done = Invoke-GitRun ($in + $who + @('commit', '--quiet', '-m', $message))
-        if ($done.Code -ne 0) { throw "could not commit the notes: $(Get-Reason $done)" }
-    }
-
-    # Both, as they may differ.
-    $urls = @((Invoke-GitRun ($in + @('remote', 'get-url', '--all', 'origin'))).Out -split "`n")
-    $urls += @((Invoke-GitRun ($in + @('remote', 'get-url', '--push', '--all', 'origin'))).Out -split "`n")
-    foreach ($url in $urls | Select-Object -Unique) { Assert-Private $store $url }
-
-    $remote = @{}
-    if ($env:GIT_SSH_COMMAND -eq $null -and $env:GIT_SSH -eq $null -and
-        -not (Invoke-GitRun ($in + @('config', 'core.sshCommand'))).Out) {
-        $remote['GIT_SSH_COMMAND'] = 'ssh -o BatchMode=yes -o ConnectTimeout=10'
-    }
-    # A hook has nobody to answer a sign-in window.
-    if ($quiet) { $remote['GCM_INTERACTIVE'] = 'never' }
-
-    $there = Invoke-GitRun ($in + @('ls-remote', '--heads', 'origin', "refs/heads/$branch")) $remote
-    if ($there.Code -ne 0) { throw "could not reach origin: $(Get-Reason $there)" }
-    if ($there.Out) {
-        $pulled = Invoke-GitRun ($in + $who + @('pull', '--quiet', '--rebase', '--no-autostash', 'origin', $branch)) $remote
-        if ($pulled.Code -ne 0) {
-            if ((Test-Path -LiteralPath (Join-Path $gitDir 'rebase-merge')) -or
-                (Test-Path -LiteralPath (Join-Path $gitDir 'rebase-apply'))) {
-                $files = (Invoke-GitRun ($in + @('diff', '--name-only', '--diff-filter=U'))).Out -split "`n" -join ', '
-                [void](Invoke-GitRun ($in + @('rebase', '--abort')))
-                throw "conflict in $files; the files are as they were and this PC's changes are committed but not pushed"
-            }
-            throw "could not pull from origin: $(Get-Reason $pulled)"
+    # $add are to be staged, $notes committed; $other is a changed file that is not ours, and
+    # $staged one of those that the user has staged.
+    $add = @(); $notes = @(); $other = $null; $staged = $false; $branch = $null; $head = $null
+    $status = Invoke-Store @('status', '--porcelain=v2', '--branch', '--no-renames', '--untracked-files=all')
+    if ($status.Code -ne 0) { throw "could not read the store: $(Get-Reason $status)" }
+    foreach ($line in Get-Line $status) {
+        if ($line -match '^# branch\.head (.*)') { $branch = $Matches[1]; continue }
+        if ($line -match '^# branch\.oid ([0-9a-f]+)') { $head = $Matches[1]; continue }
+        if ($line.StartsWith('#')) { continue }
+        if ($line.StartsWith('u ')) { throw "there are unresolved conflicts in $store; nothing was changed" }
+        $new = $line.StartsWith('? ')
+        $path = if ($new) { $line.Substring(2) } else { ($line -split ' ', 9)[8] }
+        if ($path.EndsWith('/')) {
+            throw "there is another git repository inside the store ($($path.TrimEnd('/'))); move it out. Nothing was changed"
+        }
+        if ($path.StartsWith('"')) { throw "a file name cannot be handled: $path" }
+        if (($path -like '*.md' -or $path -cmatch '(^|/)\.gitattributes$') -and
+            -not (Get-LinkTarget (Join-Path $store $path))) {
+            $notes += $path
+            if ($new -or $line[3] -ne '.') { $add += $path }
+        } elseif (-not $new) {
+            $other = $path
+            if ($line[2] -ne '.') { $staged = $true }
         }
     }
-    # Nothing to push from a repository with no commit.
-    if ((Invoke-GitRun ($in + @('rev-parse', '-q', '--verify', 'HEAD'))).Code -eq 0) {
-        $pushed = Invoke-GitRun ($in + @('push', '--quiet', '--no-follow-tags', '-u', 'origin', "refs/heads/${branch}:refs/heads/$branch")) $remote
+    if ($branch -eq '(detached)') { throw "$store is not on a branch (detached HEAD); nothing was changed" }
+    if (-not $config['remote.origin.url']) { throw "$store has no remote called origin" }
+
+    if ($null -eq $env:GIT_SSH_COMMAND -and $null -eq $env:GIT_SSH -and -not $config['core.sshcommand']) {
+        $gitVars['GIT_SSH_COMMAND'] = 'ssh -o BatchMode=yes -o ConnectTimeout=10'
+    }
+    # One fetch tells all: what is there, or that there is no such branch yet.
+    $there = $null
+    $fetched = Invoke-Store @('fetch', '--quiet', '--no-tags', 'origin', "+refs/heads/${branch}:refs/remotes/origin/$branch")
+    if ($fetched.Code -eq 0) {
+        $there = ([IO.File]::ReadAllText((Join-Path $gitDir 'FETCH_HEAD')) -split '\s')[0]
+    } elseif ($fetched.Err -notmatch "couldn't find remote ref") {
+        throw "could not reach origin: $(Get-Reason $fetched)"
+    }
+
+    $ahead = 0; $behind = 0
+    if ($there -and -not $head) { $behind = 1 }
+    elseif ($there -and $there -ne $head) {
+        $count = Invoke-Store @('rev-list', '--left-right', '--count', "$head...$there")
+        $ahead, $behind = [int[]]($count.Out -split '\s+')
+    } elseif (-not $there -and $head) { $ahead = 1 }
+
+    $listed = $null
+    if ($add) {
+        $listed = [IO.Path]::GetTempFileName()
+        [IO.File]::WriteAllText($listed, ($add -join "`0"), $utf8)
+        $added = Invoke-Store @('--literal-pathspecs', 'add', '-A', "--pathspec-from-file=$listed", '--pathspec-file-nul')
+        if ($added.Code -ne 0) { throw "could not stage the notes: $(Get-Reason $added)" }
+    }
+    if ($behind) {
+        # What the store would hold afterwards.
+        $names = @(Get-Line (Invoke-Store @('ls-tree', '-r', '--name-only', $there)))
+        if ($head) { $names += Get-Line (Invoke-Store @('log', '--format=', '--name-only', '--diff-filter=A', "$there..HEAD")) }
+        $names += Get-Line (Invoke-Store @('diff', '--cached', '--name-only', '--diff-filter=A'))
+        Assert-Case $names
+    }
+    $who = @()
+    if (-not $config['user.name']) { $who += '-c', 'user.name=Rusty-Mem notes' }
+    if (-not $config['user.email']) { $who += '-c', 'user.email=notes@rusty-mem.invalid' }
+    if ($notes) {
+        $index = @(Get-Line (Invoke-Store @('ls-files', '-s')))
+        $link = @($index | Where-Object { $_.StartsWith('160000 ') })
+        if ($link) {
+            throw "there is another git repository inside the store ($(($link[0] -split "`t")[1])); move it out. Nothing was changed"
+        }
+        if (-not $behind) { Assert-Case @($index | ForEach-Object { ($_ -split "`t", 2)[1] }) }
+        if ($staged -and -not $listed) { $listed = [IO.Path]::GetTempFileName() }
+        $message = "notes: $env:COMPUTERNAME $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
+        $commit = $who + @('--literal-pathspecs', 'commit', '--quiet', '-m', $message)
+        if ($staged) {
+            # Only the notes, so that whatever else is staged stays staged.
+            [IO.File]::WriteAllText($listed, ($notes -join "`0"), $utf8)
+            $commit += "--pathspec-from-file=$listed", '--pathspec-file-nul'
+        }
+        $done = Invoke-Store $commit
+        if ($done.Code -eq 0) { $ahead++ }
+        elseif ("$($done.Out)$($done.Err)" -notmatch 'nothing to commit|no changes added') {
+            throw "could not commit the notes: $(Get-Reason $done)"
+        }
+    }
+    if ($listed) { [IO.File]::Delete($listed) }
+
+    if ($behind -and -not $ahead) {
+        $moved = Invoke-Store @('merge', '--quiet', '--ff-only', $there)
+        if ($moved.Code -ne 0) { throw "could not bring in origin's changes: $(Get-Reason $moved)" }
+    } elseif ($behind) {
+        if ($other) { throw "$other has changes that are not notes; commit or remove them, then sync again" }
+        $mine = (Invoke-Store @('rev-parse', 'HEAD')).Out
+        [IO.File]::WriteAllText((Join-Path $gitDir 'rusty-mem-notes.rebase'), "$mine $there")
+        $moved = Invoke-Store ($who + @('rebase', '--quiet', '--no-autostash', $there))
+        $files = ''
+        if ($moved.Code -ne 0) { $files = (Get-Line (Invoke-Store @('diff', '--name-only', '--diff-filter=U'))) -join ', ' }
+        Undo-Rebase $true
+        if ($files) { throw "conflict in $files; the files are as they were and this PC's changes are committed but not pushed" }
+        if ($moved.Code -ne 0) { throw "could not bring in origin's changes: $(Get-Reason $moved)" }
+    }
+    if ($ahead) {
+        # Both, as they may differ.
+        $urls = @(Get-Line (Invoke-Store @('remote', 'get-url', '--all', 'origin')))
+        $urls += Get-Line (Invoke-Store @('remote', 'get-url', '--push', '--all', 'origin'))
+        foreach ($url in $urls | Select-Object -Unique) { Assert-Private $url $config }
+        $pushed = Invoke-Store @('push', '--quiet', '--no-follow-tags', '-u', 'origin', "refs/heads/${branch}:refs/heads/$branch")
         if ($pushed.Code -ne 0) { throw "could not push to origin: $(Get-Reason $pushed)" }
     }
     Say "Notes synced: $store"
@@ -441,6 +572,10 @@ if ($command -ceq 'sync') {
     $label = 'Rusty-Mem notes sync: '
     $quiet = $rest -ccontains '--quiet'
     $rest = @($rest | Where-Object { $_ -cne '--quiet' })
+    if ($quiet) {
+        # A hook has nobody to answer, so no window may open.
+        $gitVars += @{ GIT_ASKPASS = $null; SSH_ASKPASS = $null; SSH_ASKPASS_REQUIRE = 'never'; GCM_INTERACTIVE = 'never' }
+    }
 }
 try {
     if ($command -ceq 'link' -and ($rest.Count -eq 2 -or $rest.Count -eq 3)) {

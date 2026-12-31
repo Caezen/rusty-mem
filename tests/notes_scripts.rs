@@ -11,8 +11,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone, Debug)]
 enum Shell {
@@ -266,6 +267,7 @@ fn link_moves_the_notes_into_the_store_without_overwriting() {
         put(&memory.join("same.md"), "same");
         put(&memory.join("differs.md"), "this PC");
         put(&memory.join("sub/new.md"), "new");
+        put(&memory.join("sub/other.txt"), "not a note");
         put(&store.join("app/MEMORY.md"), "# Index\n- both\n- theirs");
         put(&store.join("app/same.md"), "same");
         put(&store.join("app/differs.md"), "the store");
@@ -273,6 +275,11 @@ fn link_moves_the_notes_into_the_store_without_overwriting() {
         let out = ok(world.link(&store, &project));
         assert!(out.contains("Linked "), "{out}");
         assert!(out.contains("Added 1 line(s) to MEMORY.md."), "{out}");
+        assert!(
+            out.contains("already had 2 notes; this project now shares them."),
+            "{out}"
+        );
+        assert!(out.contains("as it is not a note: sub"), "{out}");
         assert!(
             out.contains("Kept this PC's copy of differs.md as differs.from-"),
             "{out}"
@@ -296,6 +303,8 @@ fn link_moves_the_notes_into_the_store_without_overwriting() {
         assert!(beside[1].starts_with("memory.before-link-"), "{beside:?}");
         let before = memory.parent().unwrap().join(&beside[1]);
         assert_eq!(get(&before.join("differs.md")), "this PC");
+        assert_eq!(get(&before.join("sub/other.txt")), "not a note");
+        assert!(!app.join("sub/other.txt").exists());
 
         let out = ok(world.link(&store, &project));
         assert!(out.contains("Already linked to"), "{out}");
@@ -310,6 +319,26 @@ fn link_moves_the_notes_into_the_store_without_overwriting() {
         put(&memory.join("differs.md"), "this PC");
         ok(world.link(&store, &project));
         assert_eq!(names(&app), kept);
+    });
+}
+
+#[test]
+fn link_keeps_both_of_two_names_that_differ_only_in_case() {
+    each(true, |shell| {
+        let world = World::new(shell);
+        let project = world.folder("app");
+        let store = world.folder("store");
+        put(&world.memory(&project).join("Deploy.md"), "mine");
+        put(&store.join("app/deploy.md"), "theirs");
+        ok(world.link(&store, &project));
+        let kept = names(&store.join("app"));
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        let mut content: Vec<String> = kept
+            .iter()
+            .map(|n| get(&store.join("app").join(n)))
+            .collect();
+        content.sort();
+        assert_eq!(content, ["mine", "theirs"]);
     });
 }
 
@@ -416,12 +445,7 @@ fn a_link_that_cannot_be_made_leaves_the_folder_as_it_was() {
             Shell::Sh(_) => {
                 let fake = world.folder("fake");
                 put(&fake.join("ln"), "#!/bin/sh\nexit 1\n");
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(fake.join("ln"), fs::Permissions::from_mode(0o755))
-                        .unwrap();
-                }
+                executable(&fake.join("ln"));
                 let path = format!("{}:{}", text(&fake), env::var("PATH").unwrap());
                 command.env("PATH", path);
             }
@@ -464,6 +488,7 @@ fn unlink_leaves_a_copy_and_the_store_alone() {
         let memory = world.memory(&project);
         ok(world.link(&store, &project));
         put(&memory.join("sub/a.md"), "a");
+        put(&store.join("app/other.txt"), "not a note");
 
         let out = ok(world.run(&["unlink", text(&project)]));
         assert!(out.contains("Unlinked "), "{out}");
@@ -514,6 +539,11 @@ fn two_computers_share_notes_through_one_origin() {
         let head = world.git(&origin, &["rev-parse", "main"]);
         ok(world.sync(&first));
         assert_eq!(world.git(&origin, &["rev-parse", "main"]), head);
+
+        // A branch that origin does not have yet.
+        world.git(&first, &["checkout", "-q", "-b", "other"]);
+        ok(world.sync(&first));
+        assert_eq!(world.git(&origin, &["rev-parse", "other"]), head);
     });
 }
 
@@ -583,23 +613,39 @@ fn sync_changes_nothing_when_the_store_is_not_ready() {
 }
 
 #[test]
-fn one_sync_runs_at_a_time_unless_the_lock_is_stale() {
+fn one_sync_runs_at_a_time_unless_the_lock_is_left_over() {
     each(false, |shell| {
         let world = World::new(shell);
         let (origin, store) = world.store();
         put(&store.join("a.md"), "a");
         let lock = store.join(".git/rusty-mem-notes.lock");
-        put(&lock, "");
-        assert_eq!(ok(world.sync(&store)), "");
+        // Git's `sh` cannot see a Windows process by its id.
+        let windows_sh = cfg!(windows) && matches!(shell, Shell::Sh(_));
+        let mine = std::process::id().to_string();
+        put(&lock, if windows_sh { "" } else { &mine });
+        refused(world.sync(&store), "another sync is running");
+        assert_eq!(ok(world.run(&["sync", text(&store), "--quiet"])), "");
         assert_eq!(world.git(&origin, &["for-each-ref"]), "");
 
+        // Its process is gone.
+        let mut gone = world
+            .command(Path::new("git"))
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        gone.wait().unwrap();
+        put(&lock, &gone.id().to_string());
+        ok(world.sync(&store));
+        assert_ne!(world.git(&origin, &["for-each-ref"]), "");
+        assert!(!lock.exists());
+
+        put(&lock, "");
         let old = SystemTime::now() - Duration::from_secs(11 * 60);
         let file = File::options().write(true).open(&lock).unwrap();
         file.set_modified(old).unwrap();
         drop(file);
         ok(world.sync(&store));
-        assert_ne!(world.git(&origin, &["for-each-ref"]), "");
-        assert!(!lock.exists());
     });
 }
 
@@ -618,33 +664,53 @@ fn commits_without_a_git_identity() {
     });
 }
 
-/// Serves a bare repository's files, the "dumb" way git can read, to anyone or only to a
-/// request with the header `needs`.
-fn serve(folder: PathBuf, needs: Option<&'static str>) -> String {
+#[derive(Clone)]
+enum Answer {
+    /// A bare repository's files, the "dumb" way git can read, to anyone.
+    Files,
+    /// The same, only to a request with this header.
+    FilesWith(&'static str),
+    Status(&'static str),
+    MovedTo(String),
+}
+
+type Asked = Arc<Mutex<Vec<String>>>;
+
+fn serve(folder: PathBuf, answer: Answer) -> (String, Asked) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let asked = Asked::default();
+    let log = asked.clone();
     thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
-            let folder = folder.clone();
+            let (folder, answer, log) = (folder.clone(), answer.clone(), log.clone());
             thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut request = String::new();
                 if reader.read_line(&mut request).is_err() {
                     return;
                 }
-                let mut allowed = needs.is_none();
+                let mut headers = Vec::new();
                 let mut line = String::new();
                 while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
-                    allowed |= needs.is_some_and(|needs| line.trim_end() == needs);
+                    headers.push(line.trim_end().to_string());
                     line.clear();
                 }
-                let path = request.split_whitespace().nth(1).unwrap_or("/");
-                let path = path.split('?').next().unwrap().trim_start_matches('/');
-                let (status, body) = match fs::read(folder.join(path)) {
-                    _ if !allowed => ("401 Unauthorized", Vec::new()),
-                    Ok(body) => ("200 OK", body),
-                    Err(_) => ("404 Not Found", Vec::new()),
+                let target = request.split_whitespace().nth(1).unwrap_or("/");
+                log.lock().unwrap().push(target.to_string());
+                let path = target.split('?').next().unwrap().trim_start_matches('/');
+                let file = || match fs::read(folder.join(path)) {
+                    Ok(body) => ("200 OK".to_string(), body),
+                    Err(_) => ("404 Not Found".to_string(), Vec::new()),
+                };
+                let empty = |status: &str| (status.to_string(), Vec::new());
+                let (status, body) = match &answer {
+                    Answer::Files => file(),
+                    Answer::FilesWith(needs) if headers.iter().any(|h| h == needs) => file(),
+                    Answer::FilesWith(_) => empty("401 Unauthorized"),
+                    Answer::Status(status) => empty(status),
+                    Answer::MovedTo(to) => empty(&format!("301 Moved\r\nLocation: {to}{target}")),
                 };
                 let head = format!(
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -655,28 +721,29 @@ fn serve(folder: PathBuf, needs: Option<&'static str>) -> String {
             });
         }
     });
-    url
+    (url, asked)
 }
 
-/// An origin with one commit, ready to be served, and a store cloned from it with a new note.
-fn served(world: &World, needs: Option<&'static str>) -> (PathBuf, PathBuf, String) {
+/// An origin with one commit, ready to be served, and a store cloned from it that has the
+/// served address as `origin`.
+fn served(world: &World, answer: Answer) -> (PathBuf, PathBuf, String, Asked) {
     let (origin, first) = world.store();
     put(&first.join("a.md"), "a");
     ok(world.sync(&first));
     world.git(&origin, &["update-server-info"]);
-    let url = serve(world.root.clone(), needs);
+    let (url, asked) = serve(world.root.clone(), answer);
     let url = format!("{url}/origin.git");
     let store = world.clone(&origin, "second");
     world.git(&store, &["remote", "set-url", "origin", &url]);
-    put(&store.join("b.md"), "b");
-    (origin, store, url)
+    (origin, store, url, asked)
 }
 
 #[test]
 fn an_origin_anyone_can_read_is_never_pushed_to() {
     each(false, |shell| {
         let world = World::new(shell);
-        let (origin, store, url) = served(&world, None);
+        let (origin, store, url, _) = served(&world, Answer::Files);
+        put(&store.join("b.md"), "b");
         let head = world.git(&origin, &["rev-parse", "main"]);
         refused(
             world.sync(&store),
@@ -702,7 +769,8 @@ fn an_origin_that_needs_signing_in_passes_the_check() {
     const HEADER: &str = "Authorization: Basic em9lOnNlY3JldA==";
     each(false, |shell| {
         let world = World::new(shell);
-        let (_, store, _) = served(&world, Some(HEADER));
+        let (_, store, _, _) = served(&world, Answer::FilesWith(HEADER));
+        put(&store.join("b.md"), "b");
         // Signed in only through this setting, which the check must leave behind.
         world.git_settings(&format!(
             "[user]\n\tname = Zoe\n\temail = z@example.invalid\n[http]\n\textraHeader = {HEADER}\n"
@@ -716,9 +784,9 @@ fn an_origin_that_needs_signing_in_passes_the_check() {
 fn ssh_addresses_are_checked_over_https() {
     each(false, |shell| {
         let world = World::new(shell);
-        let (_, store) = world.store();
+        let (origin, store) = world.store();
         put(&store.join("a.md"), "a");
-        for (origin, checked) in [
+        for (push, checked) in [
             (
                 "git@nohost.invalid:me/notes.git",
                 "https://nohost.invalid/me/notes.git",
@@ -732,13 +800,226 @@ fn ssh_addresses_are_checked_over_https() {
                 "https://nohost.invalid/me/notes.git",
             ),
         ] {
-            world.git(&store, &["remote", "set-url", "origin", origin]);
-            // A rewrite in the user's settings must not turn the check back into `ssh`.
+            world.git(&store, &["remote", "set-url", "--push", "origin", push]);
             let output = world.sync(&store);
             let out = said(&output);
             assert!(!out.contains("s3cret"), "{out}");
             refused(output, &format!("could not reach {checked} to check"));
         }
         assert_eq!(world.git(&store, &["status", "--porcelain"]), "");
+        assert_eq!(world.git(&origin, &["for-each-ref"]), "");
     });
+}
+
+#[test]
+fn only_being_asked_to_sign_in_counts_as_private() {
+    each(false, |shell| {
+        let world = World::new(shell);
+        let (origin, store) = world.store();
+        put(&store.join("a.md"), "a");
+        let (elsewhere, _) = serve(world.root.clone(), Answer::Status("401 Unauthorized"));
+        for answer in [
+            Answer::Status("403 Forbidden"),
+            Answer::Status("404 Not Found"),
+            Answer::Status("500 Error"),
+            Answer::MovedTo(elsewhere),
+        ] {
+            let (url, _) = serve(world.root.clone(), answer);
+            let url = format!("{url}/origin.git");
+            world.git(&store, &["remote", "set-url", "--push", "origin", &url]);
+            refused(
+                world.sync(&store),
+                "could not confirm that http://127.0.0.1:",
+            );
+        }
+        assert_eq!(world.git(&origin, &["for-each-ref"]), "");
+    });
+}
+
+#[test]
+fn nothing_to_do_takes_one_call_to_origin_and_no_check() {
+    each(false, |shell| {
+        let world = World::new(shell);
+        // Anyone can read it, which only matters before a push.
+        let (_, store, _, asked) = served(&world, Answer::Files);
+        let out = ok(world.sync(&store));
+        assert!(out.starts_with("Notes synced: "), "{out}");
+        let asked = asked.lock().unwrap();
+        let calls = asked
+            .iter()
+            .filter(|path| path.contains("info/refs"))
+            .count();
+        assert_eq!(calls, 1, "{asked:?}");
+    });
+}
+
+#[test]
+fn names_that_differ_only_in_case_are_never_brought_together() {
+    each(false, |shell| {
+        let world = World::new(shell);
+        let (origin, first) = world.store();
+        put(&first.join("app/a.md"), "a");
+        ok(world.sync(&first));
+        let second = world.clone(&origin, "second");
+        put(&first.join("app/deploy.md"), "first");
+        put(&first.join("dir/a.md"), "first");
+        ok(world.sync(&first));
+        let head = world.git(&origin, &["rev-parse", "main"]);
+        for (mine, clash) in [
+            ("app/Deploy.md", "app/deploy.md, app/Deploy.md"),
+            ("Dir/b.md", "dir, Dir"),
+        ] {
+            put(&second.join(mine), "second");
+            let output = world.sync(&second);
+            assert!(said(&output).contains(clash), "{}", said(&output));
+            refused(output, "differ only in case");
+            assert_eq!(get(&second.join(mine)), "second");
+            assert_eq!(world.git(&origin, &["rev-parse", "main"]), head);
+            fs::remove_file(second.join(mine)).unwrap();
+            let _ = fs::remove_dir(second.join(mine).parent().unwrap());
+        }
+        // Renaming it there is not a clash.
+        ok(world.sync(&second));
+        fs::rename(first.join("app/deploy.md"), first.join("app/Deploy.md")).unwrap();
+        world.git(&first, &["mv", "-f", "app/deploy.md", "app/Deploy.md"]);
+        ok(world.sync(&first));
+        ok(world.sync(&second));
+        assert_eq!(get(&second.join("app/Deploy.md")), "first");
+    });
+}
+
+#[test]
+fn only_notes_are_shared_and_what_the_user_staged_stays_staged() {
+    each(false, |shell| {
+        let world = World::new(shell);
+        let (origin, store) = world.store();
+        for file in ["a.md", "sub/B.MD", "data.txt", "sub/c.json", "staged.txt"] {
+            put(&store.join(file), "x");
+        }
+        put(&store.join(".gitattributes"), "MEMORY.md merge=union\n");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(store.join("data.txt"), store.join("link.md")).unwrap();
+        world.git(&store, &["add", "staged.txt"]);
+        ok(world.sync(&store));
+        let shared = |world: &World| world.git(&origin, &["ls-tree", "-r", "--name-only", "main"]);
+        assert_eq!(shared(&world), ".gitattributes\na.md\nsub/B.MD");
+        let staged = ["diff", "--cached", "--name-only"];
+        assert_eq!(world.git(&store, &staged), "staged.txt");
+
+        // Another computer's change comes in around the staged file; deletions go out.
+        let second = world.clone(&origin, "second");
+        put(&second.join("new.md"), "new");
+        ok(world.sync(&second));
+        ok(world.sync(&store));
+        assert_eq!(get(&store.join("new.md")), "new");
+        assert_eq!(world.git(&store, &staged), "staged.txt");
+        fs::remove_file(store.join("a.md")).unwrap();
+        ok(world.sync(&store));
+        assert_eq!(shared(&world), ".gitattributes\nnew.md\nsub/B.MD");
+        assert_eq!(world.git(&store, &staged), "staged.txt");
+    });
+}
+
+#[test]
+fn a_rebase_left_by_a_stopped_sync_is_aborted_and_no_other() {
+    each(false, |shell| {
+        let world = World::new(shell);
+        let (origin, first) = world.store();
+        put(&first.join("a.md"), "start\n");
+        ok(world.sync(&first));
+        let second = world.clone(&origin, "second");
+        put(&first.join("a.md"), "first\n");
+        ok(world.sync(&first));
+        put(&second.join("a.md"), "second\n");
+        world.git(&second, &["commit", "-q", "-a", "-m", "mine"]);
+        world.git(&second, &["fetch", "-q"]);
+        let mine = world.git(&second, &["rev-parse", "HEAD"]);
+        let theirs = world.git(&second, &["rev-parse", "FETCH_HEAD"]);
+        let rebase = world
+            .command(Path::new("git"))
+            .arg("-C")
+            .arg(&second)
+            .args(["rebase", &theirs])
+            .output()
+            .unwrap();
+        assert!(!rebase.status.success());
+
+        let marker = second.join(".git/rusty-mem-notes.rebase");
+        refused(world.sync(&second), "in progress");
+        put(&marker, "some other rebase");
+        refused(world.sync(&second), "in progress");
+        put(&marker, &format!("{mine} {theirs}\n"));
+        refused(world.sync(&second), "conflict in a.md");
+        assert!(!second.join(".git/rebase-merge").exists());
+        assert!(!marker.exists());
+        assert_eq!(get(&second.join("a.md")), "second\n");
+    });
+}
+
+#[test]
+fn a_quiet_sync_gives_up_within_its_time() {
+    each(false, |shell| {
+        // Stopping a whole family of processes needs a `ps` that Git's `sh` lacks.
+        if cfg!(windows) && matches!(shell, Shell::Sh(_)) {
+            return;
+        }
+        let world = World::new(shell);
+        let (_, store) = world.store();
+        put(&store.join("a.md"), "a");
+        let hook = store.join(".git/hooks/pre-commit");
+        put(&hook, "#!/bin/sh\nsleep 40\n");
+        executable(&hook);
+        let started = Instant::now();
+        let out = ok(world.run(&["sync", text(&store), "--quiet"]));
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(30), "{took:?}");
+        assert_eq!(
+            out.trim_end(),
+            "Rusty-Mem notes sync: gave up after 25 seconds; it will try again next time"
+        );
+        assert!(!store.join(".git/rusty-mem-notes.lock").exists());
+        assert!(!store.join(".git/index.lock").exists());
+        fs::remove_file(hook).unwrap();
+        ok(world.sync(&store));
+    });
+}
+
+#[test]
+fn a_quiet_sync_asks_nobody_for_a_password() {
+    each(false, |shell| {
+        let world = World::new(shell);
+        let (_, store, _, _) = served(&world, Answer::Status("401 Unauthorized"));
+        let marker = world.root.join("asked");
+        let ask = world.root.join("ask.sh");
+        let script = format!(
+            "#!/bin/sh\necho x >>'{}'\necho x\n",
+            text(&marker).replace('\\', "/")
+        );
+        put(&ask, &script);
+        executable(&ask);
+        let ask = text(&ask).replace('\\', "/");
+        world.git(&store, &["config", "core.askPass", &ask]);
+        for (quiet, asks) in [(true, false), (false, true)] {
+            let mut command = world.script();
+            command
+                .args(["sync", text(&store)])
+                .env("GIT_ASKPASS", &ask);
+            if quiet {
+                command.arg("--quiet");
+            }
+            let out = said(&command.output().unwrap());
+            assert!(out.contains("could not reach origin"), "{out}");
+            assert_eq!(marker.exists(), asks, "{out}");
+        }
+    });
+}
+
+fn executable(file: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = file;
 }
