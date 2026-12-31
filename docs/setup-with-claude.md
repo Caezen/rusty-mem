@@ -194,7 +194,8 @@ Tell the user this can happen, and that they can ask you to settle it:
 
 1. run `git -C "<place>" pull --no-rebase --no-edit`, which stops at the conflict;
 2. show them both versions of each note and write the one they want, without git's marks;
-3. run `git -C "<place>" add -A` and `git -C "<place>" commit --no-edit`, then `sync` again.
+3. run `git -C "<place>" add -- "<note>"` for each of those notes, and only those: adding
+   everything could publish other files. Then `git -C "<place>" commit --no-edit`, and `sync` again.
 
 If git asks who you are, ask the user for the name and email to set in that repo.
 
