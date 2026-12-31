@@ -147,7 +147,7 @@ pub(super) fn command(command: &str) -> bool {
         || anywhere.iter().any(|part| lower.contains(part))
         || lower.split_whitespace().any(environment)
         || runs(&lower, NESTED)
-        || code::heredoc(&lower)
+        || code::input(&lower)
 }
 
 /// Whether any word of the text names a secret file, quoted or not.
@@ -348,8 +348,10 @@ fn prints(words: &[&str]) -> bool {
         "heroku" => rest
             .iter()
             .any(|word| word.starts_with("config") || *word == "auth:token"),
-        _ if code::interpreter(first)
-            .is_some_and(|dumps| rest.iter().any(|word| dumps.is_match(word))) =>
+        _ if code::interpreter(first).is_some_and(|dumps| {
+            rest.iter()
+                .any(|word| dumps.is_match(word) || code::bare(word))
+        }) =>
         {
             true
         }

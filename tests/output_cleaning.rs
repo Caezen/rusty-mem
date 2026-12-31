@@ -149,6 +149,25 @@ fn which_commands_keep_their_output() {
         "bash <<< env",
         r#"sh <<< "cd x; env""#,
         "python3 <<< 'import os; print(os.environ)'",
+        // Code over several lines, in quotes.
+        "python -c \"\nimport os\nprint(os.environ)\n\"",
+        "python3 -c '\nimport os\nfor k, v in os.environ.items():\n    print(k, v)\n'",
+        "python -c \"import os\nprint(dict(os.environ))\"",
+        "node -e \"\nconsole.log(process.env)\n\"",
+        "node -p '\nprocess.env\n'",
+        "ruby -e \"\nputs ENV.to_h\n\"",
+        "ruby -e '\np ENV\n'",
+        "uv run python -c \"\nimport os\nprint(os.environ)\n\"",
+        "pnpm exec node -e '\nconsole.log(process.env)\n'",
+        "docker exec api python -c \"\nimport os\nprint(os.environ)\n\"",
+        "echo \"$(python3 -c \"\nimport os\nprint(os.environ)\n\")\"",
+        "python -c \"\nprint(\\\"all\\\")\nimport os\nprint(os.environ)\n\"",
+        "python3 <<< \"\nimport os\nprint(os.environ)\n\"",
+        r#"python -c "from os import environ; print(environ)""#,
+        r#"uv run python -c "from os import environ; print(dict(environ))""#,
+        "python -c '\nfrom os import environ\nfor k, v in environ.items():\n    print(k, v)\n'",
+        "python - <<'EOF'\nfrom os import path, environ\nprint(environ)\nEOF",
+        "python - <<'EOF'\nfrom os import environ\nimport json\nprint(json.dumps(dict(environ), indent=2))\nEOF",
     ];
     let allowed = [
         r#"rg "import|export" src"#,
@@ -204,6 +223,14 @@ fn which_commands_keep_their_output() {
         "ruby <<'EOF'\nputs ENV['HOME'], ENV.fetch('PATH')\nEOF",
         "node <<'EOF'\nconsole.log(process.env.PORT)\nEOF\necho process.env",
         r#"grep x <<< "env""#,
+        "python -c \"\nimport os\nprint(os.environ['HOME'], os.environ.get('PATH'))\n\"",
+        "node -e '\nconsole.log(process.env.PORT)\n'",
+        "python -c \"\nimport os, subprocess\nsubprocess.run(['ls'], env=os.environ)\n\"",
+        "python - <<'EOF'\nimport os, subprocess\nsubprocess.run(\n    ['ls'],\n    env=os.environ.copy(),\n)\nsubprocess.run(['ls'], env={**os.environ, 'A': '1'})\nEOF",
+        "node -e \"\nrequire('child_process').spawn('ls', [], {env: process.env})\n\"",
+        "python - <<'EOF'\nfrom os import environ\nprint(environ['HOME'], environ.get('PATH'))\nEOF",
+        "python -c \"\nprint('a')\n\"\necho process.env",
+        "git commit -m \"run python -c in CI\n\nprint(os.environ)\"",
     ];
     let commands: Vec<&str> = blocked.iter().chain(&allowed).copied().collect();
     let wrong: Vec<String> = each(&commands)
