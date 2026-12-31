@@ -7,7 +7,11 @@
 #   notes.sh unlink [<project folder>]                back to a folder of this computer's own
 #   notes.sh sync <store> [--quiet]                   share a store that is a git repository
 #
-# Nothing of yours is overwritten or deleted. --quiet is for a Claude Code hook.
+# Only notes (*.md) are copied and shared, and nothing of yours is overwritten or deleted.
+# --quiet is for a Claude Code hook.
+#
+# long-file: ok - it is downloaded and run as one file, so it cannot be split, and packing
+# the privacy and clearing-up code tighter would make it harder to check.
 
 label='Rusty-Mem notes: '
 quiet=
@@ -139,6 +143,12 @@ merge() {
     failed='; the notes folder is as it was'
     while IFS= read -r rel; do
         rel=${rel#./}
+        case $rel in
+            *.[mM][dD]) ;;
+            *)
+                say "Left in the kept folder, as it is not a note: $rel"
+                continue ;;
+        esac
         source=$1/$rel
         copy=$2/$rel
         mkdir -p -- "$(dirname -- "$copy")" || die "could not copy $rel$failed"
@@ -203,6 +213,7 @@ link_notes() { # <store> <name> [<project folder>]
     [ -d "$target" ] || ! there "$target" || die "$target is a file; nothing was changed"
 
     mkdir -p -- "$target" "$(dirname -- "$memory")" || die "could not make $target; nothing was changed"
+    had=$(($(find "$target/" -type f -name '*.[mM][dD]' ! -name MEMORY.md | wc -l)))
     before=
     if [ -d "$memory" ]; then
         merge "$memory" "$target"
@@ -229,6 +240,7 @@ link_notes() { # <store> <name> [<project folder>]
         die "could not link $memory to $target, so the folder is as it was"
     fi
     say "Linked $memory to $target."
+    [ "$had" -eq 0 ] || say "$target already had $had notes; this project now shares them."
     [ -z "$before" ] || say "The folder that was there is now $before."
 }
 
@@ -246,6 +258,7 @@ unlink_notes() { # [<project folder>]
     list_notes "$memory" "$work/list"
     while IFS= read -r rel; do
         rel=${rel#./}
+        case $rel in *.[mM][dD]) ;; *) continue ;; esac
         mkdir -p -- "$(dirname -- "$copy/$rel")" && cp -- "$memory/$rel" "$copy/$rel" ||
             die "could not copy $rel, so the link was left"
     done <"$work/list"
@@ -258,19 +271,8 @@ unlink_notes() { # [<project folder>]
     say "Unlinked $memory; it holds a copy of $target."
 }
 
-# git in the store.
-in_store() { git -C "$store" -c core.quotepath=false "$@"; }
-
-# The same with the committer set, if the user has not.
-as_user() {
-    if [ -z "$(in_store config user.email)" ]; then
-        set -- -c 'user.email=notes@rusty-mem.invalid' "$@"
-    fi
-    if [ -z "$(in_store config user.name)" ]; then
-        set -- -c 'user.name=Rusty-Mem notes' "$@"
-    fi
-    in_store "$@"
-}
+# git in the store. With --quiet, nothing may open a window to ask for a password.
+in_store() { git -C "$store" -c core.quotepath=false ${quiet:+-c core.askPass=} "$@"; }
 
 # The line of git's complaint that says most, without any password in an address.
 reason() { # <file>
@@ -278,6 +280,9 @@ reason() { # <file>
     [ -n "$line" ] || line=$(grep . "$1" | head -n 1)
     printf '%s' "${line:-git failed}" | sed 's|://[^/@ ]*@|://|g'
 }
+
+# The value of a setting, from those read at the start.
+setting() { sed -n "s/^$1 //p" "$work/config" | tail -n 1; }
 
 # Sets `address` to the https address to try without signing in; empty for a folder.
 check_address() { # <url>
@@ -300,15 +305,15 @@ check_address() { # <url>
     esac
 }
 
-# Stops if anyone could read $1 without signing in.
+# Goes on only if the server asks anyone who is not signed in to do so.
 assert_private() { # <url>
     check_address "$1"
     [ -n "$address" ] || return 0
     empty=$work/check
     # Settings that could supply a password are all left behind; these cannot.
-    backend=$(in_store config --get http.sslBackend)
-    authority=$(in_store config --get http.sslCAInfo)
-    proxy=$(in_store config --get http.proxy)
+    backend=$(setting http.sslbackend)
+    authority=$(setting http.sslcainfo)
+    proxy=$(setting http.proxy)
     (
         unset GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_ASKPASS SSH_ASKPASS
         export HOME="$empty" USERPROFILE="$empty" XDG_CONFIG_HOME="$empty"
@@ -321,96 +326,257 @@ assert_private() { # <url>
         git --git-dir="$empty" "$@" ls-remote "$address"
     ) >/dev/null 2>"$work/err" &&
         die "$address can be read by anyone without signing in, so nothing was pushed; make the repository private"
-    if grep -qiE 'could not read (Username|Password)|terminal prompts disabled|Authentication failed|returned error: (401|403|404)|repository .*not found' "$work/err"; then
-        return 0
-    fi
-    if grep -qiE 'resolve host|connect|timed out|too slow' "$work/err"; then
+    # Only the same server asking for a sign-in counts, not one it sends us on to.
+    server=${address#*://}
+    server=${server%%/*}
+    asked=$(sed -nE "s#.*(could not read (Username|Password) for|Authentication failed for) '[a-z]+://([^/@']*@)?([^/']+).*#\4#p" \
+        "$work/err" | head -n 1)
+    [ "$asked" != "$server" ] || return 0
+    if grep -qiE 'resolve host|(failed|not|n.t) connect|timed out|too slow' "$work/err"; then
         die "could not reach $address to check that it is private (offline?); nothing was pushed"
     fi
-    die "could not check that $address is private, so nothing was pushed: $(reason "$work/err")"
+    die "could not confirm that $address is private, so nothing was pushed: $(reason "$work/err")"
 }
 
-# Runs a command that talks to origin, so that it cannot sit waiting for an answer.
-remote_git() {
-    (
-        if [ -z "${GIT_SSH_COMMAND+set}${GIT_SSH+set}" ] && [ -z "$(in_store config core.sshCommand)" ]; then
-            export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=10'
+# Refuses names that would be one file on Windows or macOS and two elsewhere.
+assert_case() { # <file of paths>
+    clash=$(awk '{
+        n = split($0, part, "/")
+        name = ""
+        for (i = 1; i <= n; i++) {
+            name = name (i > 1 ? "/" : "") part[i]
+            low = tolower(name)
+            if ((low in seen) && seen[low] != name) { print seen[low] ", " name; exit }
+            seen[low] = name
+        }
+    }' "$1")
+    [ -z "$clash" ] || die "these names differ only in case: $clash; rename one. Nothing was pushed"
+}
+
+# Aborts a rebase that a sync of ours was stopped in. With `now`, it was this one, just now.
+undo_rebase() { # [now]
+    marker=$gitdir/rusty-mem-notes.rebase
+    [ -f "$marker" ] || return 0
+    if [ -d "$gitdir/rebase-merge" ]; then
+        was="$(cat "$gitdir/rebase-merge/orig-head" 2>/dev/null) $(cat "$gitdir/rebase-merge/onto" 2>/dev/null)"
+        if [ "${1-}" = now ] || [ "$was" = "$(cat "$marker")" ]; then
+            in_store rebase --abort >/dev/null 2>&1
         fi
-        # A hook has nobody to answer a sign-in window.
-        [ -z "$quiet" ] || export GCM_INTERACTIVE=never
-        "$@"
-    )
+    fi
+    rm -f -- "${marker:?}"
+}
+
+# Runs a command that writes to the index, noted so that its lock can be cleared if stopped.
+writing() {
+    : >"$work/writing"
+    "$@"
+    result=$?
+    rm -f -- "${work:?}/writing"
+    return "$result"
+}
+
+# A process and all that it started, as ids.
+family() { # <id>
+    ps -A -o pid= -o ppid= 2>/dev/null | awk -v top="$1" '{ parent[$1] = $2 }
+        END { for (id in parent) { a = id; while (a != top && (a in parent) && a > 1) a = parent[a]
+            if (a == top) print id } }'
 }
 
 sync_notes() { # <store>
     command -v git >/dev/null 2>&1 || die 'git was not found'
     unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
     export GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=10 LC_ALL=C
+    limit=120
+    if [ -n "$quiet" ]; then
+        limit=25
+        # A hook has nobody to answer, so no window may open.
+        unset GIT_ASKPASS SSH_ASKPASS
+        export SSH_ASKPASS_REQUIRE=never GCM_INTERACTIVE=never
+    fi
     [ -d "$1" ] || die "there is no folder $1"
     store=$1
-    at=$(in_store rev-parse --is-inside-work-tree --show-cdup 2>/dev/null) && [ "$at" = true ] ||
-        die "$store is not the top of a git repository"
-    gitdir=$(in_store rev-parse --git-dir)
+    at=$(in_store rev-parse --is-inside-work-tree --git-dir --show-cdup 2>/dev/null) &&
+        { read -r inside && read -r gitdir && read -r up || [ -z "$up" ]; } <<END
+$at
+END
+    [ "${inside-}" = true ] && [ -z "${up-}" ] || die "$store is not the top of a git repository"
     case $gitdir in /* | [A-Za-z]:*) ;; *) gitdir=$store/$gitdir ;; esac
 
+    # One at a time. The lock names its process, so that one left behind is not waited for.
     lock=$gitdir/rusty-mem-notes.lock
-    if [ -n "$(find "$lock" -mmin +10 2>/dev/null)" ]; then
-        rm -f -- "${lock:?}"
+    if [ -f "$lock" ]; then
+        owner=$(cat "$lock" 2>/dev/null)
+        if { [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; } || [ -n "$(find "$lock" -mmin +10 2>/dev/null)" ]; then
+            rm -f -- "${lock:?}"
+        fi
     fi
-    if ! (set -C && : >"$lock") 2>/dev/null; then
-        [ -e "$lock" ] && return 0
-        die "cannot write to $gitdir"
+    if ! (set -C && echo "$$" >"$lock") 2>/dev/null; then
+        [ -e "$lock" ] || die "cannot write to $gitdir"
+        [ -n "$quiet" ] && return 0
+        die 'another sync is running'
     fi
     trap 'rm -rf -- "${work:?}" "${lock:?}"' EXIT
-    sync_store
+
+    # macOS has no `timeout`: a second process stops this one and all it started. Three
+    # seconds are kept back to clear up in.
+    (sync_store) &
+    worker=$!
+    (
+        trap 'kill "$nap"; exit' TERM
+        sleep $((limit - 3)) &
+        nap=$!
+        wait "$nap" && : >"$work/late" && kill -9 $(family "$worker") "$worker"
+    ) >/dev/null 2>&1 &
+    watch=$!
+    wait "$worker" 2>/dev/null
+    result=$?
+    if [ -e "$work/late" ]; then
+        wait "$watch" 2>/dev/null
+        # What we stopped may have left git's own lock behind.
+        [ ! -e "$work/writing" ] || rm -f -- "${gitdir:?}/index.lock"
+        undo_rebase now
+        die "gave up after $limit seconds; it will try again next time"
+    fi
+    kill "$watch" 2>/dev/null
+    exit "$result"
 }
 
+# Uses `store` and `gitdir` from sync_notes.
 sync_store() {
+    undo_rebase
     for busy in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do
         ! there "$gitdir/$busy" ||
             die "a rebase or merge is in progress in $store; finish it first. Nothing was changed"
     done
-    [ -z "$(in_store ls-files -u)" ] || die "there are unresolved conflicts in $store; nothing was changed"
-    branch=$(in_store symbolic-ref -q --short HEAD) ||
-        die "$store is not on a branch (detached HEAD); nothing was changed"
-    in_store remote get-url origin >/dev/null 2>&1 || die "$store has no remote called origin"
-    nested=$({
-        in_store ls-files -o --exclude-standard | grep '/$'
-        in_store ls-files -s | grep '^160000 ' | cut -f 2
-    } | head -n 1)
-    [ -z "$nested" ] ||
-        die "there is another git repository inside the store (${nested%/}); move it out. Nothing was changed"
+    in_store config --get-regexp \
+        '^(user\.name|user\.email|core\.sshcommand|http\.sslbackend|http\.sslcainfo|http\.proxy|remote\.origin\.url)$' \
+        >"$work/config"
+    in_store status --porcelain=v2 --branch --no-renames --untracked-files=all >"$work/status" 2>"$work/err" ||
+        die "could not read the store: $(reason "$work/err")"
+    # `add` are to be staged, `notes` committed; `other` is a changed file that is not ours,
+    # and `staged` is set if the user has staged one of those.
+    : >"$work/add" >"$work/notes"
+    add= notes= other= staged= branch= head=
+    while IFS= read -r line <&3; do
+        new=
+        case $line in
+            '# branch.head '*) branch=${line#\# branch.head } && continue ;;
+            '# branch.oid (initial)') continue ;;
+            '# branch.oid '*) head=${line#\# branch.oid } && continue ;;
+            '#'*) continue ;;
+            'u '*) die "there are unresolved conflicts in $store; nothing was changed" ;;
+            '? '*) new=1 path=${line#??} changed=. ;;
+            *)
+                changed=${line#???}
+                changed=${changed%"${changed#?}"}
+                path=$line
+                for field in 1 2 3 4 5 6 7 8; do path=${path#* }; done ;;
+        esac
+        case $path in
+            */) die "there is another git repository inside the store (${path%/}); move it out. Nothing was changed" ;;
+            '"'*) die "a file name cannot be handled: $path" ;;
+        esac
+        ours=
+        case $path in *.[mM][dD] | .gitattributes | */.gitattributes) [ -L "$store/$path" ] || ours=1 ;; esac
+        if [ -n "$ours" ]; then
+            notes=1
+            printf '%s\0' "$path" >>"$work/notes"
+            if [ -n "$new" ] || [ "$changed" != . ]; then
+                add=1
+                printf '%s\0' "$path" >>"$work/add"
+            fi
+        elif [ -z "$new" ]; then
+            other=$path
+            case $line in '1 .'*) ;; *) staged=1 ;; esac
+        fi
+    done 3<"$work/status"
+    [ "$branch" != '(detached)' ] || die "$store is not on a branch (detached HEAD); nothing was changed"
+    [ -n "$(setting remote.origin.url)" ] || die "$store has no remote called origin"
 
-    in_store add -A >/dev/null 2>"$work/err" || die "could not stage the notes: $(reason "$work/err")"
-    if ! in_store diff --cached --quiet; then
-        as_user commit --quiet -m "notes: $(uname -n) $(date '+%Y-%m-%d %H:%M')" >/dev/null 2>"$work/err" ||
-            die "could not commit the notes: $(reason "$work/err")"
+    if [ -z "${GIT_SSH_COMMAND+set}${GIT_SSH+set}" ] && [ -z "$(setting core.sshcommand)" ]; then
+        export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=10'
+    fi
+    # One fetch tells all: what is there, or that there is no such branch yet.
+    theirs=
+    if in_store fetch --quiet --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>"$work/err"; then
+        read -r theirs rest <"$gitdir/FETCH_HEAD"
+    else
+        grep -q "couldn't find remote ref" "$work/err" || die "could not reach origin: $(reason "$work/err")"
     fi
 
-    # Both, as they may differ.
-    {
-        in_store remote get-url --all origin
-        in_store remote get-url --push --all origin
-    } >"$work/urls"
-    while IFS= read -r url <&3; do
-        assert_private "$url"
-    done 3<"$work/urls"
+    ahead=0 behind=0
+    if [ -n "$theirs" ] && [ -z "$head" ]; then
+        behind=1
+    elif [ -n "$theirs" ] && [ "$theirs" != "$head" ]; then
+        read -r ahead behind <<END
+$(in_store rev-list --left-right --count "$head...$theirs")
+END
+    elif [ -z "$theirs" ] && [ -n "$head" ]; then
+        ahead=1
+    fi
 
-    heads=$(remote_git in_store ls-remote --heads origin "refs/heads/$branch" 2>"$work/err") ||
-        die "could not reach origin: $(reason "$work/err")"
-    if [ -n "$heads" ]; then
-        if ! remote_git as_user pull --quiet --rebase --no-autostash origin "$branch" >/dev/null 2>"$work/err"; then
-            if there "$gitdir/rebase-merge" || there "$gitdir/rebase-apply"; then
-                files=$(in_store diff --name-only --diff-filter=U | tr '\n' ',' | sed 's/,$//; s/,/, /g')
-                in_store rebase --abort >/dev/null 2>&1
-                die "conflict in $files; the files are as they were and this PC's changes are committed but not pushed"
-            fi
-            die "could not pull from origin: $(reason "$work/err")"
+    if [ -n "$add" ]; then
+        writing in_store --literal-pathspecs add -A --pathspec-from-file="$work/add" --pathspec-file-nul \
+            >/dev/null 2>"$work/err" || die "could not stage the notes: $(reason "$work/err")"
+    fi
+    if [ "$behind" -gt 0 ]; then
+        # What the store would hold afterwards.
+        {
+            in_store ls-tree -r --name-only "$theirs"
+            [ -z "$head" ] || in_store log --format= --name-only --diff-filter=A "$theirs..HEAD"
+            in_store diff --cached --name-only --diff-filter=A
+        } >"$work/names"
+        assert_case "$work/names"
+    fi
+    [ -n "$(setting user.name)" ] || set -- -c 'user.name=Rusty-Mem notes'
+    [ -n "$(setting user.email)" ] || set -- "$@" -c 'user.email=notes@rusty-mem.invalid'
+    if [ -n "$notes" ]; then
+        in_store ls-files -s >"$work/index"
+        link=$(grep '^160000 ' "$work/index" | cut -f 2 | head -n 1)
+        [ -z "$link" ] ||
+            die "there is another git repository inside the store ($link); move it out. Nothing was changed"
+        if [ "$behind" -eq 0 ]; then
+            cut -f 2 "$work/index" >"$work/names"
+            assert_case "$work/names"
+        fi
+        message="notes: $(uname -n) $(date '+%Y-%m-%d %H:%M')"
+        # Only the notes, if need be, so that whatever else is staged stays staged.
+        only=
+        [ -z "$staged" ] || only="--pathspec-from-file=$work/notes"
+        if writing in_store "$@" --literal-pathspecs commit --quiet -m "$message" \
+            ${only:+"$only" --pathspec-file-nul} >"$work/err" 2>&1; then
+            ahead=$((ahead + 1))
+        elif ! grep -qE 'nothing to commit|no changes added' "$work/err"; then
+            die "could not commit the notes: $(reason "$work/err")"
         fi
     fi
-    # Nothing to push from a repository with no commit.
-    if in_store rev-parse -q --verify HEAD >/dev/null; then
-        remote_git in_store push --quiet --no-follow-tags -u origin "refs/heads/$branch:refs/heads/$branch" \
+
+    if [ "$behind" -gt 0 ] && [ "$ahead" -eq 0 ]; then
+        writing in_store merge --quiet --ff-only "$theirs" >/dev/null 2>"$work/err" ||
+            die "could not bring in origin's changes: $(reason "$work/err")"
+    elif [ "$behind" -gt 0 ]; then
+        [ -z "$other" ] || die "$other has changes that are not notes; commit or remove them, then sync again"
+        echo "$(in_store rev-parse HEAD) $theirs" >"$gitdir/rusty-mem-notes.rebase"
+        files=
+        if ! writing in_store "$@" rebase --quiet --no-autostash "$theirs" >/dev/null 2>"$work/err"; then
+            files=$(in_store diff --name-only --diff-filter=U | tr '\n' ',' | sed 's/,$//; s/,/, /g')
+            failed=1
+        fi
+        undo_rebase now
+        [ -z "$files" ] ||
+            die "conflict in $files; the files are as they were and this PC's changes are committed but not pushed"
+        [ -z "${failed-}" ] || die "could not bring in origin's changes: $(reason "$work/err")"
+    fi
+    if [ "$ahead" -gt 0 ]; then
+        # Both, as they may differ.
+        {
+            in_store remote get-url --all origin
+            in_store remote get-url --push --all origin
+        } >"$work/urls"
+        while IFS= read -r url <&3; do
+            assert_private "$url"
+        done 3<"$work/urls"
+        in_store push --quiet --no-follow-tags -u origin "refs/heads/$branch:refs/heads/$branch" \
             >/dev/null 2>"$work/err" || die "could not push to origin: $(reason "$work/err")"
     fi
     say "Notes synced: $store"
