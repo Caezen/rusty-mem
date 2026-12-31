@@ -24,9 +24,11 @@ fn each(commands: &[&str]) -> Vec<(String, usize)> {
         .collect()
 }
 
+/// Every command either review named, and those like them: whether its output is kept. A
+/// change for one must not lose another.
 #[test]
-fn commands_that_print_secrets_leave_no_output() {
-    let stored: Vec<String> = each(&[
+fn which_commands_keep_their_output() {
+    let blocked = [
         "Get-AzKeyVaultSecret -VaultName v -Name n -AsPlainText",
         "$s = Get-AzKeyVaultSecret -VaultName v -Name n -AsPlainText; $s",
         "$t = az account get-access-token",
@@ -66,17 +68,53 @@ fn commands_that_print_secrets_leave_no_output() {
         "cat .envrc",
         "cat ~/.docker/config.json",
         r"type C:\Users\x\.docker\config.json",
-    ])
-    .into_iter()
-    .filter(|(_, added)| *added > 0)
-    .map(|(command, _)| command)
-    .collect();
-    assert_eq!(stored, Vec::<String>::new());
-}
-
-#[test]
-fn ordinary_commands_keep_their_output() {
-    let lost: Vec<String> = each(&[
+        // The rest of what the first review named.
+        "aws secretsmanager get-secret-value --secret-id x",
+        "aws ssm get-parameter --name x --with-decryption",
+        "vault read secret/db",
+        "vault kv get secret/db",
+        "heroku config -a app",
+        "$p | ConvertFrom-SecureString -AsPlainText",
+        "Get-Credential",
+        // The second review.
+        "kubectl config view --raw",
+        "oc config view --raw",
+        "kubectl config view --raw=true -o json",
+        "env 2>&1",
+        "env 2>/dev/null | sort",
+        "env 2>&1 | grep -i pass",
+        "sudo env > /dev/stdout",
+        "env &> /dev/stdout",
+        "env>/dev/stdout",
+        "set 2>&1",
+        "printenv 2>&1 | sort",
+        "export 2>&1",
+        "declare -x >&2",
+        "cat <(env)",
+        "bash -c 'env 2>&1'",
+        "echo 'don't ; env 2>&1",
+        "docker compose -f prod.yml config",
+        "docker compose -p app config",
+        "docker-compose -f prod.yml config",
+        "timeout 30 gh auth token",
+        "nice env",
+        "nice -n 5 printenv",
+        "time -p env",
+        "env X=1 gh auth token",
+        "if true; then env; fi",
+        "for i in 1; do printenv; done",
+        "! env",
+        "su -c 'env'",
+        r#"Test-Path "C:\a\"; gh auth token; Test-Path "C:\b\""#,
+        r#"python -c "import os; print(os.environ)""#,
+        r#"python3 -c "import os; print(dict(os.environ))""#,
+        r#"py -c "import os; [print(k) for k in os.environ.items()]""#,
+        r#"node -e "console.log(process.env)""#,
+        r#"node -p "JSON.stringify(process.env, null, 2)""#,
+        "Get-AzKeyVaultSecret -VaultName v -Name n -AsPlain",
+        "Get-AzKeyVaultSecret -VaultName v -Name n -AsPlainT",
+    ];
+    let allowed = [
         r#"rg "import|export" src"#,
         r#"grep -E 'a|env|set' notes.txt"#,
         "gci | % { $_.Key }",
@@ -96,12 +134,40 @@ fn ordinary_commands_keep_their_output() {
         "Get-AzKeyVaultSecret -VaultName v",
         "$x = Get-Date; $x",
         r#"git commit -m "set""#,
-    ])
-    .into_iter()
-    .filter(|(_, added)| *added == 0)
-    .map(|(command, _)| command)
-    .collect();
-    assert_eq!(lost, Vec::<String>::new());
+        "gh secret set NAME --body x",
+        "kubectl config view",
+        "kubectl config get-contexts",
+        "docker compose -f prod.yml up -d",
+        "docker compose -p app ps",
+        "cargo test 2>&1 | tail -5",
+        "make > log.txt 2>&1",
+        "env FOO=1 cargo test",
+        "timeout 30 cargo test",
+        "nice make -j 3",
+        "sudo apt-get update",
+        "if true; then make; fi",
+        "for i in 1; do make; done",
+        r#"Test-Path "C:\a\"; Get-Date"#,
+        r#"python -c "import os; print(os.environ.get('HOME'))""#,
+        r#"node -e "console.log(process.env.PORT)""#,
+        "rg process.env src",
+        "grep -rn os.environ app",
+    ];
+    let commands: Vec<&str> = blocked.iter().chain(&allowed).copied().collect();
+    let wrong: Vec<String> = each(&commands)
+        .into_iter()
+        .enumerate()
+        .filter(|(at, (_, added))| (*added == 0) != (*at < blocked.len()))
+        .map(|(at, (command, _))| {
+            let want = if at < blocked.len() {
+                "blocked"
+            } else {
+                "kept"
+            };
+            format!("should be {want}: {command}")
+        })
+        .collect();
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 #[test]
@@ -216,6 +282,16 @@ fn a_saved_long_output_keeps_only_its_preview_and_says_so() {
         "{long}"
     );
     assert!(!long.contains("middle left out"), "{long}");
+}
+
+#[test]
+fn what_follows_a_saved_output_is_dropped_with_its_wrapper() {
+    let preview = "first line\nsecond line\nthird li";
+    let printed = format!("{}\nShell cwd was reset to C:\\work", persisted(preview));
+    assert_eq!(
+        one("make", &printed),
+        ["make\nfirst line\nsecond line\nthird\n[… only the start of longer output …]"]
+    );
 }
 
 #[test]

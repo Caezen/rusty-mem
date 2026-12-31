@@ -7,9 +7,9 @@
   A command such as `cat file` puts part of that file in the database, and patterns cannot catch
   everything. `"command_output": false` in `config.json` turns it off.
 - Of output over about 30,000 characters, only the start is kept.
-- It can be searched (kind `output`). An ordinary search gives it every third place, and is deleted with its
-  command. It is not shown at the start of a chat or sent for summary. Earlier chats are not
-  read again.
+- It can be searched (kind `output`). An ordinary search gives it every third place. Output is
+  deleted with its command. It is not shown at the start of a chat or sent for summary. Earlier
+  chats are not read again.
 
 ## 0.2.0
 

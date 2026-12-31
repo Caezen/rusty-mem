@@ -41,7 +41,9 @@ static SAVED: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"(?s)\A\s*(?:Exit code \d+\n)?<persisted-output>\s*",
         r"Output too large \([^)\n]*\)\. Full output saved to: [^\n]*\n\s*",
-        r"Preview \(first [^)\n]*\):\n(?P<preview>.*?)(?:\n\.\.\.)?\n</persisted-output>\s*\z",
+        r"Preview \(first [^)\n]*\):\n(?P<preview>.*?)(?:\n\.\.\.)?\n</persisted-output>",
+        // Claude Code may add a note of its own after it, which goes too.
+        r"(?:[ \t]*\n.*)?\s*\z",
     ))
 });
 

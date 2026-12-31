@@ -9,7 +9,20 @@ use regex::Regex;
 use crate::scrub::is_secret_path;
 
 /// Programs that run what follows them.
-const SHELLS: [&str; 9] = [
+const SHELLS: [&str; 22] = [
+    "sudo",
+    "doas",
+    "su",
+    "env",
+    "nice",
+    "ionice",
+    "timeout",
+    "stdbuf",
+    "setsid",
+    "nohup",
+    "time",
+    "command",
+    "exec",
     "bash",
     "sh",
     "zsh",
@@ -22,7 +35,9 @@ const SHELLS: [&str; 9] = [
 ];
 
 /// Words before a program that do not change what it prints.
-const BEFORE: [&str; 6] = ["sudo", "command", "builtin", "exec", "time", "nohup"];
+const BEFORE: [&str; 9] = [
+    "builtin", "if", "then", "else", "elif", "while", "until", "do", "!",
+];
 
 /// What ends one command and starts another, outside quotes.
 const SEPARATORS: [char; 8] = [';', '|', '&', '(', ')', '{', '}', '`'];
@@ -97,6 +112,12 @@ static PROPERTY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\$_(?:\.\w+)*\.key\b|\(\s*\w+(?:\.\w+)*\.key\b").expect("built-in pattern")
 });
 
+/// The whole environment as Python or Node code names it, not one variable of it.
+static ENVIRONMENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:os\.environ|process\.env)(?:\z|[^\w\[.]|\.(?:items|copy|values)\b)")
+        .expect("built-in pattern")
+});
+
 /// An index, whose own variables are not what is printed: `$h[$key]`.
 static INDEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[[^\]]*\]").expect("built-in pattern"));
@@ -111,7 +132,7 @@ pub(super) fn command(command: &str) -> bool {
         "secretvaluetext",
     ];
     // Given back as it is, however it is then used.
-    let vault = lower.contains("get-azkeyvaultsecret") && lower.contains("-asplaintext");
+    let vault = lower.contains("get-azkeyvaultsecret") && lower.contains("-asp");
     let environment = |word: &str| {
         let word = word.trim_matches(['"', '\'']);
         let variables = word
@@ -149,19 +170,41 @@ fn runs(text: &str, nested: usize) -> bool {
         .any(|words| simple(&words, nested))
 }
 
-/// The commands of one line, each as its words with the quotes taken off. A line with a
-/// quote left open is split at every separator, so that nothing hides behind it.
+/// The commands of one line, each as its words with the quotes taken off and without its
+/// redirections. A line with a quote left open is split at every separator, so that nothing
+/// hides behind it. A backslash before a quote escapes it in a shell and not in PowerShell, so
+/// such a line is read both ways.
 fn split(line: &str) -> Vec<Vec<String>> {
-    fn end(word: &mut String, words: &mut Vec<String>) {
-        if !word.is_empty() {
-            words.push(std::mem::take(word));
+    let read = |backslash| {
+        words(line, true, backslash).unwrap_or_else(|| {
+            words(line, false, backslash).expect("no quote is left open where none opens")
+        })
+    };
+    let mut commands = read(true);
+    if line.contains("\\\"") || line.contains("\\'") {
+        commands.extend(read(false));
+    }
+    commands
+}
+
+/// One reading of a line, with `quotes` or taking every separator as one. `None` where a
+/// quote is left open.
+fn words(line: &str, quotes: bool, backslash: bool) -> Option<Vec<Vec<String>>> {
+    /// Ends the word, unless it is where a redirection goes.
+    fn end(word: &mut String, words: &mut Vec<String>, target: &mut bool) {
+        if word.is_empty() {
+            return;
+        }
+        let word = std::mem::take(word);
+        if !std::mem::take(target) {
+            words.push(word);
         }
     }
-    let (mut commands, mut words, mut word) = (Vec::new(), Vec::new(), String::new());
-    let mut quote = None;
+    let (mut commands, mut found, mut word) = (Vec::new(), Vec::new(), String::new());
+    let (mut quote, mut target) = (None, false);
     let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
-        let escapes = matches!(c, '\\' | '`') && quote != Some('\'');
+        let escapes = (c == '`' || c == '\\' && backslash) && quote != Some('\'');
         if escapes && let Some(next) = chars.next_if(|n| matches!(n, '"' | '\'')) {
             word.push(next);
         } else if quote == Some(c) {
@@ -169,31 +212,29 @@ fn split(line: &str) -> Vec<Vec<String>> {
         } else if quote.is_some() {
             word.push(c);
         } else if matches!(c, '"' | '\'') {
-            quote = Some(c);
+            quote = quotes.then_some(c);
+        } else if matches!(c, '<' | '>') || c == '&' && chars.peek() == Some(&'>') {
+            // The number of a stream is part of the redirection.
+            if word.chars().all(|c| c.is_ascii_digit() || c == '*') {
+                word.clear();
+            }
+            end(&mut word, &mut found, &mut target);
+            while chars.next_if(|n| "<>&|".contains(*n)).is_some() {}
+            while chars.next_if(|n| n.is_whitespace()).is_some() {}
+            target = true;
         } else if SEPARATORS.contains(&c) {
-            end(&mut word, &mut words);
-            commands.push(std::mem::take(&mut words));
+            end(&mut word, &mut found, &mut target);
+            target = false;
+            commands.push(std::mem::take(&mut found));
         } else if c.is_whitespace() {
-            end(&mut word, &mut words);
+            end(&mut word, &mut found, &mut target);
         } else {
             word.push(c);
         }
     }
-    if quote.is_some() {
-        return line
-            .split(SEPARATORS)
-            .map(|command| {
-                command
-                    .split_whitespace()
-                    .map(|word| word.trim_matches(['"', '\'']).to_string())
-                    .filter(|word| !word.is_empty())
-                    .collect()
-            })
-            .collect();
-    }
-    end(&mut word, &mut words);
-    commands.push(words);
-    commands
+    end(&mut word, &mut found, &mut target);
+    commands.push(found);
+    quote.is_none().then_some(commands)
 }
 
 /// Whether one command prints secrets, or one quoted within it does.
@@ -264,14 +305,21 @@ fn prints(words: &[&str]) -> bool {
                     .iter()
                     .any(|w| w.contains('*') || NAMES.iter().any(|part| w.contains(part)))
         }
-        "kubectl" | "oc" => rest.contains(&"get") && rest.iter().any(|word| is_secrets(word)),
+        "kubectl" | "oc" => {
+            // The settings with their certificates and tokens left in.
+            let raw = ["config", "view"].iter().all(|word| rest.contains(word))
+                && rest.iter().any(|word| word.starts_with("--raw"));
+            raw || rest.contains(&"get") && rest.iter().any(|word| is_secrets(word))
+        }
         "docker" | "podman" => {
-            rest.windows(2).any(|w| w == ["compose", "config"]) || inspects_settings(rest)
+            rest.contains(&"compose") && rest.contains(&"config") || inspects_settings(rest)
         }
         "docker-compose" => rest.contains(&"config"),
         "heroku" => rest
             .iter()
             .any(|word| word.starts_with("config") || *word == "auth:token"),
+        "py" | "node" | "bun" | "deno" => rest.iter().any(|word| ENVIRONMENT.is_match(word)),
+        _ if first.starts_with("python") => rest.iter().any(|word| ENVIRONMENT.is_match(word)),
         // PowerShell prints a variable given by itself.
         _ if words.len() == 1 && words[0].starts_with('$') => is_secret_variable(words[0]),
         _ => PRINTING.iter().any(listed),
