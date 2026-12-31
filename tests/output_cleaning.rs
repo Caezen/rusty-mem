@@ -168,6 +168,38 @@ fn which_commands_keep_their_output() {
         "python -c '\nfrom os import environ\nfor k, v in environ.items():\n    print(k, v)\n'",
         "python - <<'EOF'\nfrom os import path, environ\nprint(environ)\nEOF",
         "python - <<'EOF'\nfrom os import environ\nimport json\nprint(json.dumps(dict(environ), indent=2))\nEOF",
+        // A here-string leaves what comes before it as it was.
+        "env <<<x",
+        r#"env <<< "$x""#,
+        r#"set <<< "a b""#,
+        "export -p <<< x",
+        // PowerShell here-strings.
+        "@'\nimport os\nprint(os.environ)\n'@ | python -",
+        "@\"\nimport os\nprint(os.environ)\n\"@ | py -",
+        "@'\nimport os\nprint(dict(os.environ))\n'@ | uv run python -",
+        "@'\nconsole.log(process.env)\n'@ | node",
+        "python -c @'\nimport os\nprint(os.environ)\n'@",
+        "node -e @\"\nconsole.log(process.env)\n\"@",
+        "$code = @'\nimport os\nprint(os.environ)\n'@; python -c $code",
+        "$code = @\"\nimport os\nprint(os.environ)\n\"@\npython -c $code",
+        "iex 'printenv'",
+        "Invoke-Expression 'printenv'",
+        r#"iex "cd x; env""#,
+        // A backtick before the quote that closes.
+        "python -c \"x = `date`\"\npython -c \"\nimport os\nprint(os.environ)\n\"",
+        // What a runner starts.
+        "uv run env",
+        "uv run -- printenv",
+        "uv run --with rich env",
+        "uv run npx printenv",
+        r#"npx -y node -e "console.log(process.env)""#,
+        r#"uv run --with rich python -c "import os; print(os.environ)""#,
+        r#"npx -c "cd x; env""#,
+        // Tests of one name and copies do not excuse a dump.
+        "python - <<'EOF'\nimport os\nif 'CI' in os.environ:\n    print(os.environ)\nEOF",
+        "python - <<'EOF'\nimport os\nmy_env = os.environ.copy()\nprint(dict(os.environ))\nEOF",
+        "python - <<'EOF'\nimport os\nfor k in os.environ:\n    print(k, os.environ[k])\nEOF",
+        "python -c \"\nimport os, subprocess\nsubprocess.run(['ls'], env=dict(os.environ, A='1'))\nprint(os.environ)\n\"",
     ];
     let allowed = [
         r#"rg "import|export" src"#,
@@ -231,6 +263,22 @@ fn which_commands_keep_their_output() {
         "python - <<'EOF'\nfrom os import environ\nprint(environ['HOME'], environ.get('PATH'))\nEOF",
         "python -c \"\nprint('a')\n\"\necho process.env",
         "git commit -m \"run python -c in CI\n\nprint(os.environ)\"",
+        "@'\nimport os\nprint(os.environ)\n'@ | Set-Content a.py",
+        "@\"\nimport os\nprint(os.environ)\n\"@ | Out-File -FilePath python.py",
+        "git commit -m @'\nrun python\nprint(os.environ)\n'@",
+        "@'\nprint('hello')\n'@ | python -",
+        r#"iex "cargo test""#,
+        "uv run pytest -k env",
+        "uv run pytest -q -k set",
+        "poetry run pytest -k export",
+        "npx vitest run env",
+        "npx jest export",
+        "npx next export",
+        "npx expo export",
+        "uv run python manage.py export",
+        "python - <<'EOF'\nimport os\nif 'CI' in os.environ:\n    print('ci')\nmissing = [k for k in ('A',) if k not in os.environ]\nEOF",
+        "python - <<'EOF'\nimport os\nmy_env = os.environ.copy()\nmy_env['A'] = '1'\nEOF",
+        "python -c \"\nimport os, subprocess\nif 'CI' in os.environ: pass\nsubprocess.run(['ls'], env=dict(os.environ, A='1'))\n\"",
     ];
     let commands: Vec<&str> = blocked.iter().chain(&allowed).copied().collect();
     let wrong: Vec<String> = each(&commands)
