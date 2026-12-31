@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.3.0
 
 - **A short extract of what `Bash`, `PowerShell`, `WebFetch` and `WebSearch` calls printed is
   now stored by default**, up to about 2,000 characters a call, with secrets removed by pattern.
