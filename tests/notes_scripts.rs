@@ -886,7 +886,6 @@ fn names_that_differ_only_in_case_are_never_brought_together() {
             assert_eq!(get(&first.join(&renamed)), "second");
         }
         // Renaming it on the other side is no clash either.
-        fs::rename(first.join("app/deploy.md"), first.join("app/Deploy.md")).unwrap();
         world.git(&first, &["mv", "-f", "app/deploy.md", "app/Deploy.md"]);
         ok(world.sync(&first));
         ok(world.sync(&second));
