@@ -558,15 +558,20 @@ fn a_conflict_changes_no_file_and_keeps_the_commit() {
         put(&first.join("a.md"), "first\n");
         ok(world.sync(&first));
         put(&second.join("a.md"), "second\n");
+        world.git(&second, &["commit", "-q", "-a", "-m", "mine"]);
+        let live = || ["a.md", ".git/index"].map(|file| fs::read(second.join(file)).unwrap());
+        let before = live();
 
         refused(world.sync(&second), "conflict in a.md");
+        assert!(live() == before);
         let out = ok(world.run(&["sync", text(&second), "--quiet"]));
         assert!(out.starts_with("Rusty-Mem notes sync: conflict in a.md"));
         assert_eq!(out.lines().count(), 1, "{out}");
         assert_eq!(get(&second.join("a.md")), "second\n");
         assert_eq!(world.git(&second, &["status", "--porcelain"]), "");
         assert_eq!(world.git(&second, &["branch", "--show-current"]), "main");
-        assert!(!second.join(".git/rebase-merge").exists());
+        assert!(!second.join(".git/rusty-mem-merge").exists());
+        assert_eq!(world.git(&second, &["worktree", "list"]).lines().count(), 1);
         assert_eq!(world.git(&second, &["show", "HEAD:a.md"]), "second");
         assert_eq!(world.git(&origin, &["show", "main:a.md"]), "first");
     });
@@ -641,10 +646,7 @@ fn one_sync_runs_at_a_time_unless_the_lock_is_left_over() {
         assert!(!lock.exists());
 
         put(&lock, "");
-        let old = SystemTime::now() - Duration::from_secs(11 * 60);
-        let file = File::options().write(true).open(&lock).unwrap();
-        file.set_modified(old).unwrap();
-        drop(file);
+        age(&lock);
         ok(world.sync(&store));
     });
 }
@@ -861,25 +863,29 @@ fn names_that_differ_only_in_case_are_never_brought_together() {
         put(&first.join("app/a.md"), "a");
         ok(world.sync(&first));
         let second = world.clone(&origin, "second");
-        put(&first.join("app/deploy.md"), "first");
-        put(&first.join("dir/a.md"), "first");
-        ok(world.sync(&first));
-        let head = world.git(&origin, &["rev-parse", "main"]);
-        for (mine, clash) in [
-            ("app/Deploy.md", "app/deploy.md, app/Deploy.md"),
-            ("Dir/b.md", "dir, Dir"),
+        for (theirs, mine, clash) in [
+            ("app/deploy.md", "app/Deploy.md", "app/Deploy.md"),
+            ("dir/a.md", "Dir/b.md", "Dir"),
         ] {
+            // Not yet seen on the second computer.
+            put(&first.join(theirs), "first");
+            ok(world.sync(&first));
+            let head = world.git(&origin, &["rev-parse", "main"]);
             put(&second.join(mine), "second");
             let output = world.sync(&second);
             assert!(said(&output).contains(clash), "{}", said(&output));
             refused(output, "differ only in case");
             assert_eq!(get(&second.join(mine)), "second");
             assert_eq!(world.git(&origin, &["rev-parse", "main"]), head);
-            fs::remove_file(second.join(mine)).unwrap();
+            // Renamed, it goes: the commit that had the clash no longer counts.
+            let renamed = format!("{}.md", &mine[..3]);
+            fs::rename(second.join(mine), second.join(&renamed)).unwrap();
             let _ = fs::remove_dir(second.join(mine).parent().unwrap());
+            ok(world.sync(&second));
+            ok(world.sync(&first));
+            assert_eq!(get(&first.join(&renamed)), "second");
         }
-        // Renaming it there is not a clash.
-        ok(world.sync(&second));
+        // Renaming it on the other side is no clash either.
         fs::rename(first.join("app/deploy.md"), first.join("app/Deploy.md")).unwrap();
         world.git(&first, &["mv", "-f", "app/deploy.md", "app/Deploy.md"]);
         ok(world.sync(&first));
@@ -913,6 +919,13 @@ fn only_notes_are_shared_and_what_the_user_staged_stays_staged() {
         ok(world.sync(&store));
         assert_eq!(get(&store.join("new.md")), "new");
         assert_eq!(world.git(&store, &staged), "staged.txt");
+        put(&second.join("theirs.md"), "theirs");
+        ok(world.sync(&second));
+        put(&store.join("new.md"), "newer");
+        ok(world.sync(&store));
+        assert_eq!(get(&store.join("theirs.md")), "theirs");
+        assert_eq!(world.git(&store, &staged), "staged.txt");
+        fs::remove_file(store.join("theirs.md")).unwrap();
         fs::remove_file(store.join("a.md")).unwrap();
         ok(world.sync(&store));
         assert_eq!(shared(&world), ".gitattributes\nnew.md\nsub/B.MD");
@@ -920,39 +933,184 @@ fn only_notes_are_shared_and_what_the_user_staged_stays_staged() {
     });
 }
 
+/// Two stores that have each committed a change to a different end of `note.md`.
+fn diverged(world: &World) -> (PathBuf, PathBuf) {
+    let (origin, first) = world.store();
+    put(&first.join("note.md"), "top\n1\n2\n3\n4\nend\n");
+    ok(world.sync(&first));
+    let second = world.clone(&origin, "second");
+    put(&first.join("note.md"), "theirs\n1\n2\n3\n4\nend\n");
+    ok(world.sync(&first));
+    put(&second.join("note.md"), "top\n1\n2\n3\n4\nmine\n");
+    (origin, second)
+}
+
+fn add_line(note: &Path, line: &str) {
+    put(note, &format!("{}{line}\n", get(note)));
+}
+
+fn age(file: &Path) {
+    let old = SystemTime::now() - Duration::from_secs(11 * 60);
+    let file = File::options().write(true).open(file).unwrap();
+    file.set_modified(old).unwrap();
+}
+
 #[test]
-fn a_rebase_left_by_a_stopped_sync_is_aborted_and_no_other() {
+fn a_sync_stopped_at_any_stage_loses_nothing() {
+    each(false, |shell| {
+        // Stopping a whole family of processes needs a `ps` that Git's `sh` lacks.
+        if cfg!(windows) && matches!(shell, Shell::Sh(_)) {
+            return;
+        }
+        thread::scope(|scope| {
+            for stage in ["merge", "post-commit", "pre-push"] {
+                scope.spawn(move || stopped_at(shell, stage));
+            }
+        });
+    });
+}
+
+fn stopped_at(shell: &Shell, stage: &str) {
+    let world = World::new(shell);
+    let (origin, store) = diverged(&world);
+    let hang = store.join(".git/hooks").join(stage);
+    if stage == "merge" {
+        // Hooks do not run in the merge, but a merge driver does.
+        put(&store.join(".git/info/attributes"), "note.md merge=slow\n");
+        world.git(&store, &["config", "merge.slow.driver", "sleep 40"]);
+    } else {
+        put(&hang, "#!/bin/sh\nsleep 40\n");
+        executable(&hang);
+    }
+    let started = Instant::now();
+    let out = ok(world.run(&["sync", text(&store), "--quiet"]));
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(30), "{stage}: {took:?}");
+    assert_eq!(
+        out.trim_end(),
+        "Rusty-Mem notes sync: gave up after 25 seconds; it will try again next time"
+    );
+    assert!(!store.join(".git/rusty-mem-notes.lock").exists());
+    let aside = store.join(".git/rusty-mem-merge");
+    assert_eq!(aside.exists(), stage == "merge", "{stage}");
+
+    if stage == "merge" {
+        world.git(&store, &["config", "--unset", "merge.slow.driver"]);
+        // What was stopped may still stand in the folder for a while.
+        thread::sleep(Duration::from_secs(16));
+    } else {
+        fs::remove_file(&hang).unwrap();
+    }
+    add_line(&store.join("note.md"), "written afterwards");
+    ok(world.sync(&store));
+    assert!(!aside.exists());
+    let shared = world.git(&origin, &["show", "main:note.md"]);
+    assert_eq!(
+        shared, "theirs\n1\n2\n3\n4\nmine\nwritten afterwards",
+        "{stage}"
+    );
+}
+
+#[test]
+fn a_note_changed_while_syncing_is_not_overwritten() {
+    each(false, |shell| {
+        let world = World::new(shell);
+        let (origin, store) = diverged(&world);
+        let head = world.git(&origin, &["rev-parse", "main"]);
+        // Written after the commit, before the other side's change is brought in.
+        let hook = store.join(".git/hooks/post-commit");
+        put(&hook, "#!/bin/sh\necho late >>note.md\nrm \"$0\"\n");
+        executable(&hook);
+        let out = ok(world.run(&["sync", text(&store), "--quiet"]));
+        assert_eq!(
+            out.trim_end(),
+            "Rusty-Mem notes sync: could not bring in origin's changes without overwriting a \
+             file here; nothing was pushed and it will try again next time"
+        );
+        assert_eq!(get(&store.join("note.md")), "top\n1\n2\n3\n4\nmine\nlate\n");
+        assert_eq!(world.git(&origin, &["rev-parse", "main"]), head);
+        ok(world.sync(&store));
+        assert_eq!(
+            world.git(&origin, &["show", "main:note.md"]),
+            "theirs\n1\n2\n3\n4\nmine\nlate"
+        );
+    });
+}
+
+#[test]
+fn a_merge_keeps_to_its_own_folder_and_runs_no_hooks() {
+    each(false, |shell| {
+        let world = World::new(shell);
+        let (_, store) = diverged(&world);
+        // Left by a run that was killed, and unknown to git.
+        put(&store.join(".git/rusty-mem-merge/note.md"), "stale");
+        for name in ["pre-merge-commit", "post-checkout"] {
+            let hook = store.join(".git/hooks").join(name);
+            put(&hook, "#!/bin/sh\nexit 1\n");
+            executable(&hook);
+        }
+        ok(world.sync(&store));
+        assert_eq!(get(&store.join("note.md")), "theirs\n1\n2\n3\n4\nmine\n");
+        assert!(!store.join(".git/rusty-mem-merge").exists());
+    });
+}
+
+#[test]
+fn a_lock_left_by_a_stopped_git_is_removed_only_when_old() {
+    each(false, |shell| {
+        let world = World::new(shell);
+        let (_, store) = world.store();
+        put(&store.join("a.md"), "a");
+        let index = store.join(".git/index.lock");
+        put(&index, "");
+        refused(world.sync(&store), "index.lock is there");
+        assert!(index.exists());
+        age(&index);
+        ok(world.sync(&store));
+    });
+}
+
+#[test]
+fn both_additions_to_an_index_are_kept() {
     each(false, |shell| {
         let world = World::new(shell);
         let (origin, first) = world.store();
-        put(&first.join("a.md"), "start\n");
+        put(
+            &first.join(".gitattributes"),
+            "* -text\nMEMORY.md merge=union\n",
+        );
+        put(&first.join("app/MEMORY.md"), "- start\n");
         ok(world.sync(&first));
         let second = world.clone(&origin, "second");
-        put(&first.join("a.md"), "first\n");
+        add_line(&first.join("app/MEMORY.md"), "- first");
         ok(world.sync(&first));
-        put(&second.join("a.md"), "second\n");
-        world.git(&second, &["commit", "-q", "-a", "-m", "mine"]);
-        world.git(&second, &["fetch", "-q"]);
-        let mine = world.git(&second, &["rev-parse", "HEAD"]);
-        let theirs = world.git(&second, &["rev-parse", "FETCH_HEAD"]);
-        let rebase = world
-            .command(Path::new("git"))
-            .arg("-C")
-            .arg(&second)
-            .args(["rebase", &theirs])
-            .output()
-            .unwrap();
-        assert!(!rebase.status.success());
+        add_line(&second.join("app/MEMORY.md"), "- second");
+        ok(world.sync(&second));
+        ok(world.sync(&first));
+        for store in [&first, &second] {
+            let index = get(&store.join("app/MEMORY.md"));
+            assert_eq!(index, "- start\n- second\n- first\n");
+        }
+    });
+}
 
-        let marker = second.join(".git/rusty-mem-notes.rebase");
-        refused(world.sync(&second), "in progress");
-        put(&marker, "some other rebase");
-        refused(world.sync(&second), "in progress");
-        put(&marker, &format!("{mine} {theirs}\n"));
-        refused(world.sync(&second), "conflict in a.md");
-        assert!(!second.join(".git/rebase-merge").exists());
-        assert!(!marker.exists());
-        assert_eq!(get(&second.join("a.md")), "second\n");
+#[test]
+fn a_store_started_apart_from_origin_is_merged() {
+    each(false, |shell| {
+        let world = World::new(shell);
+        let (origin, first) = world.store();
+        put(&first.join("one.md"), "one");
+        ok(world.sync(&first));
+        let second = world.folder("apart");
+        world.git(&second, &["init", "-q", "-b", "main"]);
+        world.git(&second, &["remote", "add", "origin", text(&origin)]);
+        put(&second.join("two.md"), "two");
+        ok(world.sync(&second));
+        assert_eq!(names(&second), [".git", "one.md", "two.md"]);
+        assert_eq!(
+            world.git(&origin, &["ls-tree", "--name-only", "main"]),
+            "one.md\ntwo.md"
+        );
     });
 }
 
@@ -978,8 +1136,12 @@ fn a_quiet_sync_gives_up_within_its_time() {
             "Rusty-Mem notes sync: gave up after 25 seconds; it will try again next time"
         );
         assert!(!store.join(".git/rusty-mem-notes.lock").exists());
-        assert!(!store.join(".git/index.lock").exists());
         fs::remove_file(hook).unwrap();
+        let index = store.join(".git/index.lock");
+        if index.exists() {
+            refused(world.sync(&store), "index.lock is there");
+            age(&index);
+        }
         ok(world.sync(&store));
     });
 }

@@ -199,7 +199,6 @@ function Invoke-Program($file, $arguments, $vars) {
         $ErrorActionPreference = 'Continue'
         & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $process.Id 2>&1 | Out-Null
         [void]$process.WaitForExit(1000)
-        $script:cutOff = $arguments
         throw (New-Object TimeoutException)
     }
     @{ Code = $process.ExitCode; Out = $said.Result.TrimEnd(); Err = $errors.Result.TrimEnd() }
@@ -384,26 +383,44 @@ function Assert-Case($paths) {
     }
 }
 
-# Aborts a rebase that a sync of ours was stopped in. $now: it was this one, just now.
-function Undo-Rebase($now) {
-    $marker = Join-Path $gitDir 'rusty-mem-notes.rebase'
-    if (-not [IO.File]::Exists($marker)) { return }
-    $state = Join-Path $gitDir 'rebase-merge'
-    if ([IO.Directory]::Exists($state)) {
-        $ours = $now
-        try {
-            $was = [IO.File]::ReadAllText("$state\orig-head").Trim() + ' ' + [IO.File]::ReadAllText("$state\onto").Trim()
-            $ours = $ours -or $was -eq [IO.File]::ReadAllText($marker).Trim()
-        } catch [IO.IOException] { }
-        if ($ours) { [void](Invoke-Store @('rebase', '--abort')) }
+# The names in a commit's tree; none for no commit.
+function Get-Name($commit) {
+    if ($commit) { Get-Line (Invoke-Store @('ls-tree', '-r', '--name-only', $commit)) }
+}
+
+# Removes the worktree a merge is made in. It is ours alone and holds nothing of the user's.
+function Remove-Merge($path) {
+    if (Get-LinkTarget $path) { throw "$path is a link; remove it. Nothing was changed" }
+    $remove = @('worktree', 'remove', '--force', '--force', $path)
+    [void](Invoke-Store $remove)
+    if ([IO.Directory]::Exists($path)) {
+        [IO.Directory]::Delete($path, $true)
+        [void](Invoke-Store $remove)
     }
-    [IO.File]::Delete($marker)
+}
+
+# Merges $theirs into $ours away from the notes, and gives the commit that results.
+function Merge-Aside($ours, $theirs, $who) {
+    $path = Join-Path $gitDir 'rusty-mem-merge'
+    Remove-Merge $path
+    $noHooks = @('-c', 'core.hooksPath=/dev/null')
+    $made = Invoke-Store ($noHooks + @('worktree', 'add', '--quiet', '--detach', $path, $ours))
+    if ($made.Code -ne 0) { throw "could not merge origin's changes: $(Get-Reason $made)" }
+    $in = @('-C', $path, '-c', 'core.quotepath=false') + $noHooks
+    $done = Invoke-GitRun ($in + $who + @('merge', '--quiet', '--no-ff', '--allow-unrelated-histories', '-m', 'notes: merge', $theirs))
+    $merged = $null; $files = $null
+    if ($done.Code -eq 0) { $merged = (Invoke-GitRun ($in + @('rev-parse', 'HEAD'))).Out }
+    else { $files = (Get-Line (Invoke-GitRun ($in + @('diff', '--name-only', '--diff-filter=U')))) -join ', ' }
+    Remove-Merge $path
+    if ($files) { throw "conflict in $files; the files are as they were and this PC's changes are committed but not pushed" }
+    if (-not $merged) { throw "could not merge origin's changes: $(Get-Reason $done)" }
+    $merged
 }
 
 function Sync-Note($store) {
     $limit = if ($quiet) { 25 } else { 120 }
-    # Three seconds are kept back to clear up in.
-    $script:deadline = [DateTime]::UtcNow.AddSeconds($limit - 3)
+    # Counted from when PowerShell started; three seconds are kept back to clear up in.
+    $script:deadline = (Get-Process -Id $PID).StartTime.ToUniversalTime().AddSeconds($limit - 3)
     if (-not [IO.Directory]::Exists($store)) { throw "there is no folder $store" }
     $store = Get-FullName $store
     $at = Invoke-Store @('rev-parse', '--is-inside-work-tree', '--git-dir', '--show-cdup')
@@ -431,22 +448,24 @@ function Sync-Note($store) {
         throw 'another sync is running'
     }
     try { Sync-Store }
-    catch [TimeoutException] {
-        $script:deadline = [DateTime]::UtcNow.AddSeconds(2)
-        # What we stopped may have left git's own lock behind.
-        if ($cutOff -match ' (add|commit|rebase|merge) ') { [IO.File]::Delete((Join-Path $gitDir 'index.lock')) }
-        Undo-Rebase $true
-        throw "gave up after $limit seconds; it will try again next time"
-    } finally { [IO.File]::Delete($lock) }
+    catch [TimeoutException] { throw "gave up after $limit seconds; it will try again next time" }
+    finally { [IO.File]::Delete($lock) }
 }
 
 # Uses $store and $gitDir from Sync-Note.
 function Sync-Store {
-    Undo-Rebase $false
     foreach ($busy in 'rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD') {
         if (Test-Path -LiteralPath (Join-Path $gitDir $busy)) {
             throw "a rebase or merge is in progress in $store; finish it first. Nothing was changed"
         }
+    }
+    # A git that was stopped leaves this behind. A newer one may still be at work.
+    $index = Join-Path $gitDir 'index.lock'
+    if ([IO.File]::Exists($index)) {
+        if (([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($index)).TotalMinutes -le 10) {
+            throw "$index is there: another git may be at work, or one was stopped. It is removed once 10 minutes old; nothing was changed"
+        }
+        [IO.File]::Delete($index)
     }
     $config = @{}
     $wanted = '^(user\.name|user\.email|core\.sshcommand|http\.sslbackend|http\.sslcainfo|http\.proxy|remote\.origin\.url)$'
@@ -454,9 +473,8 @@ function Sync-Store {
         $key, $value = $line -split ' ', 2
         $config[$key] = $value
     }
-    # $add are to be staged, $notes committed; $other is a changed file that is not ours, and
-    # $staged one of those that the user has staged.
-    $add = @(); $notes = @(); $other = $null; $staged = $false; $branch = $null; $head = $null
+    # $add are to be staged, $notes committed; $staged is set if the user has staged another file.
+    $add = @(); $notes = @(); $staged = $false; $branch = $null; $head = $null
     $status = Invoke-Store @('status', '--porcelain=v2', '--branch', '--no-renames', '--untracked-files=all')
     if ($status.Code -ne 0) { throw "could not read the store: $(Get-Reason $status)" }
     foreach ($line in Get-Line $status) {
@@ -474,10 +492,7 @@ function Sync-Store {
             -not (Get-LinkTarget (Join-Path $store $path))) {
             $notes += $path
             if ($new -or $line[3] -ne '.') { $add += $path }
-        } elseif (-not $new) {
-            $other = $path
-            if ($line[2] -ne '.') { $staged = $true }
-        }
+        } elseif (-not $new -and $line[2] -ne '.') { $staged = $true }
     }
     if ($branch -eq '(detached)') { throw "$store is not on a branch (detached HEAD); nothing was changed" }
     if (-not $config['remote.origin.url']) { throw "$store has no remote called origin" }
@@ -485,6 +500,32 @@ function Sync-Store {
     if ($null -eq $env:GIT_SSH_COMMAND -and $null -eq $env:GIT_SSH -and -not $config['core.sshcommand']) {
         $gitVars['GIT_SSH_COMMAND'] = 'ssh -o BatchMode=yes -o ConnectTimeout=10'
     }
+    $who = @()
+    if (-not $config['user.name']) { $who += '-c', 'user.name=Rusty-Mem notes' }
+    if (-not $config['user.email']) { $who += '-c', 'user.email=notes@rusty-mem.invalid' }
+    if ($notes) {
+        $listed = [IO.Path]::GetTempFileName()
+        $from = @("--pathspec-from-file=$listed", '--pathspec-file-nul')
+        if ($add) {
+            [IO.File]::WriteAllText($listed, ($add -join "`0"), $utf8)
+            $added = Invoke-Store (@('--literal-pathspecs', 'add', '-A') + $from)
+            if ($added.Code -ne 0) { throw "could not stage the notes: $(Get-Reason $added)" }
+        }
+        $message = "notes: $env:COMPUTERNAME $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
+        $commit = $who + @('--literal-pathspecs', 'commit', '--quiet', '-m', $message)
+        if ($staged) {
+            # Only the notes, so that whatever else is staged stays staged.
+            [IO.File]::WriteAllText($listed, ($notes -join "`0"), $utf8)
+            $commit += $from
+        }
+        $done = Invoke-Store $commit
+        [IO.File]::Delete($listed)
+        if ($done.Code -ne 0 -and "$($done.Out)$($done.Err)" -notmatch 'nothing to commit|no changes added') {
+            throw "could not commit the notes: $(Get-Reason $done)"
+        }
+        $head = (Invoke-Store @('rev-parse', '-q', '--verify', 'HEAD')).Out
+    }
+
     # One fetch tells all: what is there, or that there is no such branch yet.
     $there = $null
     $fetched = Invoke-Store @('fetch', '--quiet', '--no-tags', 'origin', "+refs/heads/${branch}:refs/remotes/origin/$branch")
@@ -493,67 +534,30 @@ function Sync-Store {
     } elseif ($fetched.Err -notmatch "couldn't find remote ref") {
         throw "could not reach origin: $(Get-Reason $fetched)"
     }
+    if ($there -eq $head -or (-not $there -and -not $head)) { Say "Notes synced: $store"; return }
 
-    $ahead = 0; $behind = 0
-    if ($there -and -not $head) { $behind = 1 }
-    elseif ($there -and $there -ne $head) {
-        $count = Invoke-Store @('rev-list', '--left-right', '--count', "$head...$there")
-        $ahead, $behind = [int[]]($count.Out -split '\s+')
-    } elseif (-not $there -and $head) { $ahead = 1 }
+    $base = if ($head -and $there) { (Invoke-Store @('merge-base', $head, $there)).Out }
+    $ahead = $head -and $head -ne $base
+    $behind = $there -and $there -ne $base
+    # What the notes will be called afterwards: every name at either tip, less those that one
+    # side has since renamed or deleted. Older commits do not count.
+    $ours = [string[]]@(Get-Name $head)
+    $theirs = [string[]]@(Get-Name $there)
+    $kept = New-Object Collections.Generic.HashSet[string] (, $ours)
+    $kept.IntersectWith($theirs)
+    $gone = New-Object Collections.Generic.HashSet[string] (, [string[]]@(Get-Name $base))
+    $gone.ExceptWith($kept)
+    Assert-Case @($ours + $theirs | Where-Object { -not $gone.Contains($_) })
 
-    $listed = $null
-    if ($add) {
-        $listed = [IO.Path]::GetTempFileName()
-        [IO.File]::WriteAllText($listed, ($add -join "`0"), $utf8)
-        $added = Invoke-Store @('--literal-pathspecs', 'add', '-A', "--pathspec-from-file=$listed", '--pathspec-file-nul')
-        if ($added.Code -ne 0) { throw "could not stage the notes: $(Get-Reason $added)" }
-    }
     if ($behind) {
-        # What the store would hold afterwards.
-        $names = @(Get-Line (Invoke-Store @('ls-tree', '-r', '--name-only', $there)))
-        if ($head) { $names += Get-Line (Invoke-Store @('log', '--format=', '--name-only', '--diff-filter=A', "$there..HEAD")) }
-        $names += Get-Line (Invoke-Store @('diff', '--cached', '--name-only', '--diff-filter=A'))
-        Assert-Case $names
-    }
-    $who = @()
-    if (-not $config['user.name']) { $who += '-c', 'user.name=Rusty-Mem notes' }
-    if (-not $config['user.email']) { $who += '-c', 'user.email=notes@rusty-mem.invalid' }
-    if ($notes) {
-        $index = @(Get-Line (Invoke-Store @('ls-files', '-s')))
-        $link = @($index | Where-Object { $_.StartsWith('160000 ') })
-        if ($link) {
-            throw "there is another git repository inside the store ($(($link[0] -split "`t")[1])); move it out. Nothing was changed"
+        $next = $there
+        if ($ahead) { $next = Merge-Aside $head $there $who }
+        # git itself refuses to overwrite a file changed since the commit.
+        $moved = Invoke-Store @('merge', '--quiet', '--ff-only', $next)
+        if ($moved.Code -ne 0) {
+            $why = if ($quiet) { '' } else { ": $(Get-Reason $moved)" }
+            throw "could not bring in origin's changes without overwriting a file here; nothing was pushed and it will try again next time$why"
         }
-        if (-not $behind) { Assert-Case @($index | ForEach-Object { ($_ -split "`t", 2)[1] }) }
-        if ($staged -and -not $listed) { $listed = [IO.Path]::GetTempFileName() }
-        $message = "notes: $env:COMPUTERNAME $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
-        $commit = $who + @('--literal-pathspecs', 'commit', '--quiet', '-m', $message)
-        if ($staged) {
-            # Only the notes, so that whatever else is staged stays staged.
-            [IO.File]::WriteAllText($listed, ($notes -join "`0"), $utf8)
-            $commit += "--pathspec-from-file=$listed", '--pathspec-file-nul'
-        }
-        $done = Invoke-Store $commit
-        if ($done.Code -eq 0) { $ahead++ }
-        elseif ("$($done.Out)$($done.Err)" -notmatch 'nothing to commit|no changes added') {
-            throw "could not commit the notes: $(Get-Reason $done)"
-        }
-    }
-    if ($listed) { [IO.File]::Delete($listed) }
-
-    if ($behind -and -not $ahead) {
-        $moved = Invoke-Store @('merge', '--quiet', '--ff-only', $there)
-        if ($moved.Code -ne 0) { throw "could not bring in origin's changes: $(Get-Reason $moved)" }
-    } elseif ($behind) {
-        if ($other) { throw "$other has changes that are not notes; commit or remove them, then sync again" }
-        $mine = (Invoke-Store @('rev-parse', 'HEAD')).Out
-        [IO.File]::WriteAllText((Join-Path $gitDir 'rusty-mem-notes.rebase'), "$mine $there")
-        $moved = Invoke-Store ($who + @('rebase', '--quiet', '--no-autostash', $there))
-        $files = ''
-        if ($moved.Code -ne 0) { $files = (Get-Line (Invoke-Store @('diff', '--name-only', '--diff-filter=U'))) -join ', ' }
-        Undo-Rebase $true
-        if ($files) { throw "conflict in $files; the files are as they were and this PC's changes are committed but not pushed" }
-        if ($moved.Code -ne 0) { throw "could not bring in origin's changes: $(Get-Reason $moved)" }
     }
     if ($ahead) {
         # Both, as they may differ.
