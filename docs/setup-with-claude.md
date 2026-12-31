@@ -8,8 +8,8 @@
 
 Claude asks a few questions, shows you what it will change, and does it once you agree. You can
 read the rest of this page first: it is what Claude is told. Use it again to add a computer or a
-project. To keep notes on one computer only, the [install command](https://github.com/Caezen/rusty-mem#install) is
-enough.
+project. To keep notes on one computer only, the [install
+command](https://github.com/Caezen/rusty-mem#install) is enough.
 
 ---
 
@@ -53,18 +53,18 @@ ask where, and use the same choice and the same project names.
 
 Tell them, before they choose anything but the first:
 
-- Only the Markdown notes (`.md` files) are shared: chat summaries, decisions, lessons and the notes
-  Claude Code writes itself. The full text of chats, findings and the search database stay on each computer.
-  **Never put the database in a synced folder or a repo**: it can be damaged.
+- Only the Markdown notes (`.md` files) are shared: chat summaries, decisions, lessons and the
+  notes Claude Code writes itself. The full text of chats, findings and the search database stay
+  on each computer. **Never put the database in a synced folder or a repo**: it can be damaged.
 - Whoever can read that place can read the notes. Known kinds of password and key are removed from
-  what Rusty-Mem writes, but [not every kind](https://github.com/Caezen/rusty-mem#your-data), and Claude Code's own notes
-  are not checked.
+  what Rusty-Mem writes, but [not every kind](https://github.com/Caezen/rusty-mem#your-data), and
+  Claude Code's own notes are not checked.
 - For work, their employer or client may have rules about where notes may go.
 
 **Which projects?** Offer those found in step 1 and the present one. Suggest a short name for
 each, from its folder. A project has the same name on every computer, and **no two projects may
-share a name**: their notes would be mixed. Names that differ only in capitals count as the same. Suggest leaving out projects
-whose notes should not leave this computer.
+share a name**: their notes would be mixed. Names that differ only in capitals count as the same.
+Suggest leaving out projects whose notes should not leave this computer.
 
 **Should chats be summarised automatically?** Yes is the default: chat text, with known secrets
 removed, is sent to Claude through their own account, which uses some of their allowance. No
@@ -87,8 +87,9 @@ Do only the parts that were chosen, in this order.
 
 ### Install
 
-Use the [install command](https://github.com/Caezen/rusty-mem#install) for the system, unless `status` already shows
-the latest version. For no summaries, then run `rusty-mem install --model none`.
+Use the [install command](https://github.com/Caezen/rusty-mem#install) for the system, unless
+`status` already shows the latest version. For no summaries, then run `rusty-mem install --model
+none`.
 
 For folders to leave out, add `exclude_projects` to `config.json` in the data folder, the one that
 holds the database `status` names:
@@ -110,8 +111,16 @@ captured.
   says `PRIVATE`**. If `gh` is missing or not signed in, the user must install it or run
   `gh auth login` themselves; never ask for a password or token. Another git host works too, if
   the repo is private, git can already sign in, and it answers over https (that is how the
-  script checks it is private). In a new repo, make a `.gitattributes` file with the one line
-  `MEMORY.md merge=union`, so that two computers can both add to an index. Keep the clone out of OneDrive and the like:
+  script checks it is private). In a new repo, before anything else is added, make a
+  `.gitattributes` file with these two lines, so that git leaves line endings alone and two
+  computers can both add to an index:
+
+  ```
+  * -text
+  MEMORY.md merge=union
+  ```
+
+  Keep the clone out of OneDrive and the like:
   sync a folder one way, not two.
 - **Synced folder.** Make a folder such as `Claude notes` inside it. Check that it is really
   being synced, and ask the user to set it to be always kept on this device: a file that is only
@@ -134,13 +143,16 @@ sh ~/.claude/rusty-mem/notes.sh link "<place>" "<name>" "<project folder>"
 
 Run it for each project chosen. It puts that project's notes in `<place>/<name>` and makes Claude
 Code's notes folder a link to it. If it reports notes that differed, show the user both and ask
-which to keep. Claude Code's documentation does not mention links here; they work, but if a later
-version stops following them, `unlink` puts an ordinary folder back.
+which to keep: put that text under the original name, delete the other copy (its original is still
+in the kept folder), and leave one line for the note in `MEMORY.md`. Claude Code's documentation
+does not mention links here; they work, but if a later version stops following them, `unlink` puts
+an ordinary folder back.
 
 ### Every note searchable
 
-Rusty-Mem reads the notes of projects opened on this computer. To search the others too, add each
-project folder in the place to `extra_note_folders` in `config.json`, with the full path:
+Rusty-Mem reads the notes of projects that have a folder in `~/.claude/projects` on this computer.
+To search the others too, add each project folder in the place to `extra_note_folders` in
+`config.json`, with the full path:
 
 ```json
 { "extra_note_folders": ["/full/path/to/place/project-one", "/full/path/to/place/project-two"] }
@@ -174,8 +186,14 @@ paths and `/` in them:
 On macOS and Linux the command is
 `"sh \"/full/path/.claude/rusty-mem/notes.sh\" sync \"<place>\" --quiet"`.
 
-Check that the file is still valid JSON and that every hook it had is still there. A chat is summarised after it ends, so its summary goes
-up when the next chat starts.
+Check that the file is still valid JSON and that every hook it had is still there. A chat is
+summarised after it ends, so its summary goes up when the next chat starts.
+
+If two computers change the same note, the later one to sync says `conflict in <files>` at the
+start of each chat, and **nothing more from it is sent until that is settled**. Nothing is lost.
+Tell the user this can happen, and that they can ask you to settle it: run `git -C "<place>" pull
+--rebase`, show them both versions, write the one they want, `git add` it, `git rebase
+--continue`, and run `sync` again.
 
 ### claude-mem's history
 
@@ -205,5 +223,8 @@ Then tell the user:
 
 `notes.ps1 unlink "<project folder>"` or `notes.sh unlink "<project folder>"` turns the link back
 into an ordinary folder with a copy of the notes. The place keeps its own. Do this for every
-project before moving or deleting the place. Take the two hooks out of `settings.json`, and the
-folders out of `config.json`. Then, if wanted, [uninstall](https://github.com/Caezen/rusty-mem#uninstall).
+project before moving or deleting the place. Take the two hooks that run `notes.ps1` or `notes.sh`
+out of `settings.json`, and the folders out of `config.json`. The place itself, any GitHub repo,
+the scripts in `~/.claude/rusty-mem`, the `memory.before-link-...` folders and the copy of
+`settings.json` stay until the user deletes them. Then, if wanted,
+[uninstall](https://github.com/Caezen/rusty-mem#uninstall).
