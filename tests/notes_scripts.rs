@@ -1020,6 +1020,12 @@ fn a_note_changed_while_syncing_is_not_overwritten() {
         let hook = store.join(".git/hooks/post-commit");
         put(&hook, "#!/bin/sh\necho late >>note.md\nrm \"$0\"\n");
         executable(&hook);
+        for (name, value) in [
+            ("merge.autostash", "true"),
+            ("branch.main.mergeoptions", "--squash"),
+        ] {
+            world.git(&store, &["config", name, value]);
+        }
         let out = ok(world.run(&["sync", text(&store), "--quiet"]));
         assert_eq!(
             out.trim_end(),
@@ -1047,6 +1053,16 @@ fn a_merge_keeps_to_its_own_folder_and_runs_no_hooks() {
             let hook = store.join(".git/hooks").join(name);
             put(&hook, "#!/bin/sh\nexit 1\n");
             executable(&hook);
+        }
+        world.git(&store, &["commit", "-q", "-a", "-m", "mine"]);
+        for (name, value) in [
+            ("commit.gpgSign", "true"),
+            ("gpg.program", "no-such-program"),
+            ("merge.verifySignatures", "true"),
+            ("merge.ff", "only"),
+            ("rerere.enabled", "true"),
+        ] {
+            world.git(&store, &["config", name, value]);
         }
         ok(world.sync(&store));
         assert_eq!(get(&store.join("note.md")), "theirs\n1\n2\n3\n4\nmine\n");
@@ -1183,4 +1199,86 @@ fn executable(file: &Path) {
     }
     #[cfg(not(unix))]
     let _ = file;
+}
+
+#[test]
+fn an_ignored_note_is_not_overwritten() {
+    each(false, |shell| {
+        let world = World::new(shell);
+        let ignored = world.root.join("home/ignored");
+        put(&ignored, "priv.md\n");
+        world.git_settings(&format!(
+            "[user]\n\tname = Zoe\n\temail = z@example.invalid\n[core]\n\texcludesFile = {}\n",
+            text(&ignored).replace('\\', "/")
+        ));
+        let (origin, first) = world.store();
+        put(&first.join("a.md"), "a");
+        ok(world.sync(&first));
+        let second = world.clone(&origin, "second");
+        // One that has no commit of its own yet.
+        let fresh = world.folder("fresh");
+        world.git(&fresh, &["init", "-q", "-b", "main"]);
+        world.git(&fresh, &["remote", "add", "origin", text(&origin)]);
+        put(&first.join("priv.md"), "theirs");
+        world.git(&first, &["add", "-f", "priv.md"]);
+        ok(world.sync(&first));
+        for store in [&fresh, &second] {
+            put(&store.join("priv.md"), "mine");
+            refused(world.sync(store), "without overwriting a file here");
+            assert_eq!(get(&store.join("priv.md")), "mine");
+        }
+        // The same with commits on both sides.
+        put(&second.join("b.md"), "b");
+        refused(world.sync(&second), "without overwriting a file here");
+        assert_eq!(get(&second.join("priv.md")), "mine");
+    });
+}
+
+#[test]
+fn a_note_cut_short_by_a_killed_fast_forward_is_written_again() {
+    each(false, |shell| {
+        let world = World::new(shell);
+        let (origin, first) = world.store();
+        for file in ["part.md", "sub/empty.md", "same.md"] {
+            put(&first.join(file), "old\n");
+        }
+        put(&first.join("same.md"), "kept\n");
+        ok(world.sync(&first));
+        let second = world.clone(&origin, "second");
+        put(&first.join("part.md"), "begin\nmore\n");
+        put(&first.join("sub/empty.md"), "full\n");
+        put(&first.join("new.md"), "brand new\n");
+        put(&first.join("same.md"), "kept\nand more\n");
+        ok(world.sync(&first));
+        let head = world.git(&origin, &["rev-parse", "main"]);
+        world.git(&second, &["fetch", "-q"]);
+        let marker = second.join(".git/rusty-mem-notes.forward");
+        put(&marker, &format!("{head}\n"));
+        // What was written when it was killed; `same.md` had not been reached.
+        put(&second.join("part.md"), "begin\n");
+        put(&second.join("sub/empty.md"), "");
+        put(&second.join("new.md"), "bra");
+        ok(world.sync(&second));
+        assert_eq!(get(&second.join("part.md")), "begin\nmore\n");
+        assert_eq!(get(&second.join("sub/empty.md")), "full\n");
+        assert_eq!(get(&second.join("new.md")), "brand new\n");
+        assert_eq!(get(&second.join("same.md")), "kept\nand more\n");
+        assert!(!marker.exists());
+        let changed = world.git(&origin, &["diff", "--name-only", &head, "main"]);
+        assert_eq!(changed, "");
+
+        // Once the commit is in, or if the marker says nothing, an emptied note is the user's.
+        let at = world.git(&second, &["rev-parse", "HEAD"]);
+        for (content, file) in [
+            (at.as_str(), "part.md"),
+            ("not a commit", "new.md"),
+            (&"0".repeat(40), "same.md"),
+        ] {
+            put(&marker, content);
+            put(&second.join(file), "");
+            ok(world.sync(&second));
+            assert_eq!(get(&second.join(file)), "");
+            assert!(!marker.exists());
+        }
+    });
 }

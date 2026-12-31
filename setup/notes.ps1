@@ -179,7 +179,7 @@ function Merge-Note($from, $to) {
 
 # Runs a program and gathers what it says. A $null in $vars removes a variable. Past the
 # deadline, it and all it started are stopped.
-function Invoke-Program($file, $arguments, $vars) {
+function Invoke-Program($file, $arguments, $vars, $stream) {
     $info = New-Object Diagnostics.ProcessStartInfo -Property @{
         FileName = $file; Arguments = $arguments; UseShellExecute = $false; CreateNoWindow = $true
         RedirectStandardOutput = $true; RedirectStandardError = $true
@@ -190,7 +190,9 @@ function Invoke-Program($file, $arguments, $vars) {
         else { $info.EnvironmentVariables[$name] = [string]$vars[$name] }
     }
     $process = [Diagnostics.Process]::Start($info)
-    $said = $process.StandardOutput.ReadToEndAsync()
+    # Into $stream for a file's bytes, which must not be read as text.
+    if ($stream) { $said = $process.StandardOutput.BaseStream.CopyToAsync($stream) }
+    else { $said = $process.StandardOutput.ReadToEndAsync() }
     $errors = $process.StandardError.ReadToEndAsync()
     $left = -1
     if ($deadline) { $left = [int][Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds) }
@@ -201,7 +203,8 @@ function Invoke-Program($file, $arguments, $vars) {
         [void]$process.WaitForExit(1000)
         throw (New-Object TimeoutException)
     }
-    @{ Code = $process.ExitCode; Out = $said.Result.TrimEnd(); Err = $errors.Result.TrimEnd() }
+    $said.Wait()
+    @{ Code = $process.ExitCode; Out = ([string]$said.Result).TrimEnd(); Err = $errors.Result.TrimEnd() }
 }
 
 # A junction works without any rights, but not to the network.
@@ -297,16 +300,22 @@ function Format-Argument($text) {
 }
 
 # git with no prompts and no waiting for ever. Never named Git, which would call itself.
-function Invoke-GitRun([string[]]$arguments, $vars = @{}) {
+function Invoke-GitRun([string[]]$arguments, $vars = @{}, $stream) {
     $all = $gitVars.Clone()
     foreach ($name in $vars.Keys) { $all[$name] = $vars[$name] }
     if ($quiet) { $arguments = @('-c', 'core.askPass=') + $arguments }
-    Invoke-Program 'git' (@($arguments | ForEach-Object { Format-Argument $_ }) -join ' ') $all
+    Invoke-Program 'git' (@($arguments | ForEach-Object { Format-Argument $_ }) -join ' ') $all $stream
 }
 
 # git in the store.
-function Invoke-Store([string[]]$arguments) {
-    Invoke-GitRun (@('-C', $store, '-c', 'core.quotepath=false') + $arguments)
+function Invoke-Store([string[]]$arguments, $stream) {
+    Invoke-GitRun (@('-C', $store, '-c', 'core.quotepath=false') + $arguments) @{} $stream
+}
+
+# A file of a commit as git would write it out; nothing if the commit has none.
+function Get-Blob($name) {
+    $bytes = New-Object IO.MemoryStream
+    if ((Invoke-Store @('cat-file', '--filters', $name) $bytes).Code -eq 0) { , $bytes.ToArray() }
 }
 
 function Get-Line($result) { @($result.Out -split "`n" | Where-Object { $_ }) }
@@ -399,15 +408,43 @@ function Remove-Merge($path) {
     }
 }
 
+# A fast-forward that was killed can leave a note cut short, which must not be taken for the
+# user's own change. Only a file that is the start of what was being written is written again.
+function Repair-Note($marker) {
+    if (-not [IO.File]::Exists($marker)) { return }
+    $target = [IO.File]::ReadAllText($marker).Trim()
+    if ($target -match '^[0-9a-f]{40,64}$' -and (Invoke-Store @('cat-file', '-e', "$target^{commit}")).Code -eq 0) {
+        $at = (Invoke-Store @('rev-parse', '-q', '--verify', 'HEAD')).Out
+        if (-not $at -or (Invoke-Store @('merge-base', '--is-ancestor', $target, $at)).Code -ne 0) {
+            $paths = if ($at) { Get-Line (Invoke-Store @('diff', '--name-only', '--no-renames', $at, $target)) }
+            else { Get-Name $target }
+            foreach ($path in $paths | Where-Object { $_ -like '*.md' }) {
+                $file = Join-Path $store $path
+                if (-not [IO.File]::Exists($file) -or (Get-LinkTarget $file)) { continue }
+                $want = Get-Blob "${target}:$path"
+                $live = [IO.File]::ReadAllBytes($file)
+                if ($null -eq $want -or $live.Length -ge $want.Length -or
+                    [Convert]::ToBase64String($want, 0, $live.Length) -cne [Convert]::ToBase64String($live)) { continue }
+                $had = if ($at) { Get-Blob "${at}:$path" }
+                if ($null -ne $had -and [Convert]::ToBase64String($had) -ceq [Convert]::ToBase64String($live)) { continue }
+                [IO.File]::WriteAllBytes("$file.tmp-$PID", $want)
+                [IO.File]::Replace("$file.tmp-$PID", $file, [NullString]::Value)
+            }
+        }
+    }
+    [IO.File]::Delete($marker)
+}
+
 # Merges $theirs into $ours away from the notes, and gives the commit that results.
 function Merge-Aside($ours, $theirs, $who) {
     $path = Join-Path $gitDir 'rusty-mem-merge'
     Remove-Merge $path
-    $noHooks = @('-c', 'core.hooksPath=/dev/null')
+    $noHooks = @('-c', 'core.hooksPath=/dev/null', '-c', 'rerere.enabled=false')
     $made = Invoke-Store ($noHooks + @('worktree', 'add', '--quiet', '--detach', $path, $ours))
     if ($made.Code -ne 0) { throw "could not merge origin's changes: $(Get-Reason $made)" }
     $in = @('-C', $path, '-c', 'core.quotepath=false') + $noHooks
-    $done = Invoke-GitRun ($in + $who + @('merge', '--quiet', '--no-ff', '--allow-unrelated-histories', '-m', 'notes: merge', $theirs))
+    $done = Invoke-GitRun ($in + $who + @('merge', '--quiet', '--no-ff',
+        '--allow-unrelated-histories', '--no-gpg-sign', '--no-verify-signatures', '-m', 'notes: merge', $theirs))
     $merged = $null; $files = $null
     if ($done.Code -eq 0) { $merged = (Invoke-GitRun ($in + @('rev-parse', 'HEAD'))).Out }
     else { $files = (Get-Line (Invoke-GitRun ($in + @('diff', '--name-only', '--diff-filter=U')))) -join ', ' }
@@ -467,6 +504,8 @@ function Sync-Store {
         }
         [IO.File]::Delete($index)
     }
+    $marker = Join-Path $gitDir 'rusty-mem-notes.forward'
+    Repair-Note $marker
     $config = @{}
     $wanted = '^(user\.name|user\.email|core\.sshcommand|http\.sslbackend|http\.sslcainfo|http\.proxy|remote\.origin\.url)$'
     foreach ($line in Get-Line (Invoke-Store @('config', '--get-regexp', $wanted))) {
@@ -552,10 +591,18 @@ function Sync-Store {
     if ($behind) {
         $next = $there
         if ($ahead) { $next = Merge-Aside $head $there $who }
-        # git itself refuses to overwrite a file changed since the commit.
-        $moved = Invoke-Store @('merge', '--quiet', '--ff-only', $next)
-        if ($moved.Code -ne 0) {
-            $why = if ($quiet) { '' } else { ": $(Get-Reason $moved)" }
+        # git itself refuses to overwrite a file changed since the commit, if no setting of the
+        # user's tells it otherwise. With no commit yet, it would still take an ignored file.
+        $blocked = -not $head -and @($theirs | Where-Object { Test-Path -LiteralPath (Join-Path $store $_) })
+        if (-not $blocked) {
+            [IO.File]::WriteAllText($marker, $next)
+            $moved = Invoke-Store @('merge', '--quiet', '--ff-only', '--no-squash', '--no-autostash',
+                '--no-overwrite-ignore', '--no-verify-signatures', $next)
+            # Kept when git failed otherwise, as it may have stopped part way.
+            if ($moved.Code -eq 0 -or $moved.Err -match 'would be overwritten') { [IO.File]::Delete($marker) }
+        }
+        if ($blocked -or $moved.Code -ne 0) {
+            $why = if ($quiet -or $blocked) { '' } else { ": $(Get-Reason $moved)" }
             throw "could not bring in origin's changes without overwriting a file here; nothing was pushed and it will try again next time$why"
         }
     }

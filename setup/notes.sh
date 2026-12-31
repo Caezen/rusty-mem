@@ -366,6 +366,39 @@ remove_merge() {
     fi
 }
 
+# A fast-forward that was killed can leave a note cut short, which must not be taken for the
+# user's own change. Only a file that is the start of what was being written is written again.
+repair_notes() {
+    [ -f "$marker" ] || return 0
+    read -r target rest <"$marker"
+    case $target in *[!0-9a-f]*) target= ;; esac
+    if [ -n "$target" ] && in_store cat-file -e "$target^{commit}" 2>/dev/null; then
+        at=$(in_store rev-parse -q --verify HEAD)
+        if [ -z "$at" ] || ! in_store merge-base --is-ancestor "$target" "$at"; then
+            if [ -n "$at" ]; then
+                in_store diff --name-only --no-renames "$at" "$target"
+            else
+                names "$target"
+            fi >"$work/cut"
+            while IFS= read -r path <&3; do
+                case $path in *.[mM][dD]) ;; *) continue ;; esac
+                file=$store/$path
+                [ -f "$file" ] && [ ! -L "$file" ] || continue
+                in_store cat-file --filters "$target:$path" >"$work/want" 2>/dev/null || continue
+                size=$(($(wc -c <"$file")))
+                [ "$size" -lt "$(($(wc -c <"$work/want")))" ] || continue
+                [ "$size" -eq 0 ] || head -c "$size" "$work/want" | cmp -s - "$file" || continue
+                if [ -n "$at" ] && in_store cat-file --filters "$at:$path" >"$work/had" 2>/dev/null; then
+                    ! cmp -s "$work/had" "$file" || continue
+                fi
+                cp -- "$work/want" "$file.tmp-$$" && mv -f -- "$file.tmp-$$" "$file" ||
+                    die "could not write $path again"
+            done 3<"$work/cut"
+        fi
+    fi
+    rm -f -- "${marker:?}"
+}
+
 # Merges $2 into $1 away from the notes and sets `merged` to the commit that results. The
 # rest are settings for the committer.
 merge_aside() { # <ours> <theirs> [<setting>...]
@@ -375,9 +408,10 @@ merge_aside() { # <ours> <theirs> [<setting>...]
     shift 2
     in_store -c core.hooksPath=/dev/null worktree add --quiet --detach "$aside" "$ours" >/dev/null 2>"$work/err" ||
         die "could not merge origin's changes: $(reason "$work/err")"
-    set -- -C "$aside" -c core.quotepath=false -c core.hooksPath=/dev/null ${quiet:+-c core.askPass=} "$@"
+    set -- -C "$aside" -c core.quotepath=false -c core.hooksPath=/dev/null -c rerere.enabled=false ${quiet:+-c core.askPass=} "$@"
     merged= files=
-    if git "$@" merge --quiet --no-ff --allow-unrelated-histories -m 'notes: merge' "$theirs" >/dev/null 2>"$work/err"; then
+    if git "$@" merge --quiet --no-ff --allow-unrelated-histories --no-gpg-sign --no-verify-signatures \
+        -m 'notes: merge' "$theirs" >/dev/null 2>"$work/err"; then
         merged=$(git "$@" rev-parse HEAD)
     else
         files=$(git "$@" diff --name-only --diff-filter=U | tr '\n' ',' | sed 's/,$//; s/,/, /g')
@@ -470,6 +504,8 @@ sync_store() {
             die "$index is there: another git may be at work, or one was stopped. It is removed once 10 minutes old; nothing was changed"
         rm -f -- "${index:?}"
     fi
+    marker=$gitdir/rusty-mem-notes.forward
+    repair_notes
     in_store config --get-regexp \
         '^(user\.name|user\.email|core\.sshcommand|http\.sslbackend|http\.sslcainfo|http\.proxy|remote\.origin\.url)$' \
         >"$work/config"
@@ -568,12 +604,23 @@ sync_store() {
             merge_aside "$head" "$theirs" "$@"
             next=$merged
         fi
-        # git itself refuses to overwrite a file changed since the commit.
-        if ! in_store merge --quiet --ff-only "$next" >/dev/null 2>"$work/err"; then
-            why=
-            [ -n "$quiet" ] || why=": $(reason "$work/err")"
-            die "could not bring in origin's changes without overwriting a file here; nothing was pushed and it will try again next time$why"
+        # git itself refuses to overwrite a file changed since the commit, if no setting of the
+        # user's tells it otherwise. With no commit yet, it would still take an ignored file.
+        refused="could not bring in origin's changes without overwriting a file here; nothing was pushed and it will try again next time"
+        if [ -z "$head" ]; then
+            while IFS= read -r path <&3; do
+                ! there "$store/$path" || die "$refused"
+            done 3<"$work/theirs"
         fi
+        echo "$next" >"$marker"
+        if ! in_store merge --quiet --ff-only --no-squash --no-autostash --no-overwrite-ignore \
+            --no-verify-signatures "$next" >/dev/null 2>"$work/err"; then
+            # Kept when git failed otherwise, as it may have stopped part way.
+            ! grep -q 'would be overwritten' "$work/err" || rm -f -- "${marker:?}"
+            [ -n "$quiet" ] || refused="$refused: $(reason "$work/err")"
+            die "$refused"
+        fi
+        rm -f -- "${marker:?}"
     fi
     if [ -n "$ahead" ]; then
         # Both, as they may differ.
