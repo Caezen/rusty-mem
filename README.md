@@ -81,7 +81,7 @@ These are our own measurements: [how they were made](docs/comparison.md).
 | Sends usage statistics | on by default, can be turned off | never |
 | Works with | Claude Code, Codex, Cursor, OpenCode and others | Claude Code only |
 | Web page to browse memories | yes | no, command line only |
-| Sync and team sharing | optional, sync is paid | no |
+| Sync and team sharing | optional, sync is paid | notes only, through your own [private repo or synced folder](docs/setup-with-claude.md) |
 | Code search, knowledge bases and other extras | yes | no |
 | Licence | Apache 2.0 | MIT |
 
@@ -90,6 +90,18 @@ Code. Its side of this table is from its own documentation and versions 17.21.0 
 December 2026.
 
 ## Install
+
+**Let Claude set it up**, if you want to choose where your notes are kept: on this computer, in a
+private GitHub repo, or in a folder such as OneDrive or Dropbox that your computers share. Paste
+this into Claude Code:
+
+> Set up Rusty-Mem for me. Download
+> https://raw.githubusercontent.com/Caezen/rusty-mem/main/docs/setup-with-claude.md with curl,
+> read all of it, and follow it.
+
+It asks before it changes anything. You can [read the guide](docs/setup-with-claude.md) first.
+**Or install it yourself**, with notes kept on this computer:
+
 
 You need Claude Code 2.1.139 or later, signed in. There are downloads for Windows (x64), macOS
 (Apple silicon and Intel) and Linux (x86_64). Windows 10 is the one Windows it has been tried on.
@@ -228,6 +240,9 @@ You can browse, edit and delete what is kept: see
 [looking after memories](docs/how-it-works.md#looking-after-memories).
 
 ## Between PCs
+
+The [guided set-up](docs/setup-with-claude.md) can keep your notes in a private GitHub repo or a
+synced folder, so that your PCs share them. The rest of this section is for doing it another way.
 
 Notes are plain Markdown files in Claude Code's memory folder. Rusty-Mem does no syncing
 itself, and the database stays on each PC. Claude Code names a memory folder after the
