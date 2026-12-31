@@ -327,42 +327,45 @@ pub fn projects_called(conn: &Connection, name: &str) -> rusqlite::Result<Vec<i6
     Ok(ids)
 }
 
-/// The project's ID, matched by key, then by root folder so that the ID survives a memory
-/// folder being linked later.
-pub fn project_id(tx: &Transaction, p: &ProjectRef) -> rusqlite::Result<i64> {
-    // A root that is not this chat's own says nothing about which project it is.
-    let root = p.own_root.then(|| norm(&p.root));
-    let by_key = tx
+/// The ID of the project already stored for `p`, if there is one, and whether its key found
+/// it. Nothing is written.
+pub fn find_project(conn: &Connection, p: &ProjectRef) -> rusqlite::Result<Option<(i64, bool)>> {
+    let by_key = conn
         .query_row("SELECT id FROM projects WHERE key = ?1", [&p.key], |r| {
             r.get(0)
         })
         .optional()?;
-    let found: Option<i64> = match by_key {
+    if let Some(id) = by_key {
+        return Ok(Some((id, true)));
+    }
+    let by_root = match p.own_root {
+        true => conn
+            .query_row(
+                "SELECT project_id FROM project_aliases
+                 WHERE kind = 'path' AND value = ?1 ORDER BY project_id LIMIT 1",
+                [norm(&p.root)],
+                |r| r.get(0),
+            )
+            .optional()?,
+        false => None,
+    };
+    let known = match by_root {
         Some(id) => Some(id),
-        None => {
-            let by_root = match &root {
-                Some(root) => tx
-                    .query_row(
-                        "SELECT project_id FROM project_aliases
-                         WHERE kind = 'path' AND value = ?1 ORDER BY project_id LIMIT 1",
-                        [root],
-                        |r| r.get(0),
-                    )
-                    .optional()?,
-                None => None,
-            };
-            let known = match by_root {
-                Some(id) => Some(id),
-                None => by_unresolved_key(tx, &p.key)?,
-            };
-            if let Some(id) = known {
+        None => by_unresolved_key(conn, &p.key)?,
+    };
+    Ok(known.map(|id| (id, false)))
+}
+
+/// The project's ID, matched by key, then by root folder so that the ID survives a memory
+/// folder being linked later.
+pub fn project_id(tx: &Transaction, p: &ProjectRef) -> rusqlite::Result<i64> {
+    let id = match find_project(tx, p)? {
+        Some((id, by_key)) => {
+            if !by_key {
                 tx.execute("UPDATE projects SET key = ?1 WHERE id = ?2", (&p.key, id))?;
             }
-            known
+            id
         }
-    };
-    let id = match found {
-        Some(id) => id,
         None => {
             tx.execute(
                 "INSERT INTO projects(key, name) VALUES (?1, ?2)",
@@ -371,6 +374,8 @@ pub fn project_id(tx: &Transaction, p: &ProjectRef) -> rusqlite::Result<i64> {
             tx.last_insert_rowid()
         }
     };
+    // A root that is not this chat's own says nothing about which project it is.
+    let root = p.own_root.then(|| norm(&p.root));
     let mut alias = tx.prepare(
         "INSERT OR IGNORE INTO project_aliases(project_id, kind, value) VALUES (?1, ?2, ?3)",
     )?;
@@ -389,9 +394,9 @@ pub fn project_id(tx: &Transaction, p: &ProjectRef) -> rusqlite::Result<i64> {
 
 /// The project stored under a path to this memory folder that goes through a link, as older
 /// versions did while the folder was not there. Only looked for when a project is new.
-fn by_unresolved_key(tx: &Transaction, key: &str) -> rusqlite::Result<Option<i64>> {
-    let mut statement = tx.prepare("SELECT id, key FROM projects ORDER BY id")?;
-    // It holds the write lock, so only what could matter is looked at.
+fn by_unresolved_key(conn: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
+    let mut statement = conn.prepare("SELECT id, key FROM projects ORDER BY id")?;
+    // The write lock may be held, so only what could matter is looked at.
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         let stored: String = row.get(1)?;
