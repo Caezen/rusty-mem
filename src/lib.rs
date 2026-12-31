@@ -18,6 +18,7 @@ pub mod manage;
 pub mod mcp;
 pub mod note_writer;
 pub mod notes;
+pub mod output;
 pub mod paths;
 pub mod private;
 pub mod project;

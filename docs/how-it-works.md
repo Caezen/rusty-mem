@@ -8,18 +8,61 @@ reasons behind the choices are in the [design](superpowers/specs/2026-12-27-rust
 Four hooks (`SessionStart`, `Stop`, `PreCompact`, `SessionEnd`) read what is new in Claude
 Code's transcript. Nothing is captured by a hook on each tool call; the one hook that runs
 before a tool is for [file history](#file-history). Kept are prompts, replies (subagents'
-too), shortened commands, the paths of files changed, and the names of other tools with any
-path they were given. The output of tools is not kept. Chats that already exist at install are
-not captured, nor is anything said while Rusty-Mem was uninstalled.
+too), shortened commands with an extract of [their output](#command-output), the paths of files
+changed, and the names of other tools with any path they were given. Chats that already exist at
+install are not captured, nor is anything said while Rusty-Mem was uninstalled.
 
 A project is told by its Claude Code memory folder, so subfolders and worktrees of one git
 repo count as one project.
+
+## Command output
+
+What `Bash`, `PowerShell`, `WebFetch` and `WebSearch` calls printed is kept by default, as an
+item of the kind `output`. It is read from the same transcript lines, so it needs no other hook,
+process or model call. The output of other tools (`Read`, `Grep`, `Glob`, agents, MCP tools and
+the rest) is not kept.
+
+- Each item is one line with the command, address or question, cut to 120 characters, then the
+  text: up to 2,000 characters, or the first 1,200 and the last 800 of longer output, with a
+  line saying the middle is left out. A failed call starts `[failed]`.
+- Claude Code puts only the first 2 KB or so of very long output (over about 30,000 characters
+  from `Bash`) in the transcript, and saves the rest to a file of its own. That start is kept,
+  marked as only the start; the file is not opened, so the end of such output is not kept.
+- Terminal codes and unseen characters are taken out, then private text is hidden and secrets
+  are removed from the whole, and only then is it cut. Of very long output only the first 64 KB
+  is looked at.
+- Credentials in web addresses are hidden, in the first line and in the text: the values of
+  parameters such as `sig`, `code`, `key` and `token`, and the paths of Slack, Teams and Discord
+  webhooks. The command itself is recorded as before, so an address in a command is still in
+  that record unless the patterns for secrets catch it.
+- Empty output is not kept, nor are Claude Code's notes that a command went to the background
+  or was refused.
+- Nothing is kept unless the call itself is stored, so excluded tools, commands and folders, and
+  deleted commands, leave nothing.
+- Nothing is kept where the command names a secret file (such as `.env`, a private key or a
+  credentials file), prints secrets by design (`env`, `printenv`, a bare `set` or `export`,
+  `env:` in PowerShell, `echo` of a variable with a name such as `TOKEN`, `gh auth token`,
+  cloud, container and password-manager commands that hand out secrets or settings that hold
+  them, and the like), or has `<private>`
+  in it. This goes by the words of the command and **cannot catch everything**: a script that
+  prints a password is not recognised, and only the patterns for secrets then apply.
+- **`cat file`, or anything else that prints a file or data, puts part of it in the database.**
+- It is found by its words, not by meaning, and has [places of its own](#search) in a search.
+  Timelines leave it out unless asked, and it is not shown
+  at the start of a chat, sent to be summarised or counted towards a summary.
+- Deleting a command deletes its output too. An output can be deleted by itself by its ID.
+- `"command_output": false` in `config.json` (or anything that is not `true`) turns it off.
+  What was stored before stays; `delete` removes it. What is printed while it is off is not
+  picked up later.
+- Only what is read from transcripts after the update is kept; earlier chats are not read again.
+  A resumed chat starts with a copy of the old one, so output of calls stored before may be
+  taken from that copy.
 
 ## What is left out
 
 **Private text.** What is between `<private>` and `</private>`, in any case and with any
 attributes or line breaks, becomes `[private]` before secrets are removed, text is cut to size,
-or anything is stored. It applies to prompts (queued ones too), replies, commands, file paths,
+or anything is stored. It applies to prompts (queued ones too), replies, commands and their output, file paths,
 what is given to the summary, what `remember` saves and what is imported. Tags may be nested. A
 tag that is not closed hides to the end of that message, and so does a doubtful closing tag such
 as `</private x>`; the prompt is then kept as `[private]` even if nothing else is left of it.
@@ -209,6 +252,12 @@ rusty-mem timeline <id>|<words> [--project <name>] [--kind <kind>]... [--before 
 ```
 
 - `--kind` may be repeated, or given several kinds with commas.
+- A best-first search with no `--kind` ranks everything else as though there were no command
+  output, and ranks output apart, by its words. Every third place (the 3rd, 6th, 9th and so on)
+  is the next best output, and when one side runs out the other fills the rest. So output is
+  seen without pushing what was said out of order. With `--kind`, or by date, there are no kept
+  places; `--kind output` searches only what commands printed. (Both share one word index, so
+  how rare a word is, and how long an item is for its length, are reckoned over both.)
 - `--sort newest` or `oldest` puts the matches of the question in date order: everything holding
   one of its words, and the closest by meaning. Items with no date come last.
 - `--offset` pages through the results, up to the 200th. The output says if there may be more.
@@ -218,7 +267,8 @@ rusty-mem timeline <id>|<words> [--project <name>] [--kind <kind>]... [--before 
   Notes and imported history are not tied to files, so they are left out.
 - `timeline` shows one item among its project's items before and after it, from every chat, in
   date order, five each side and at most 20. Give the item's ID, or words whose best match it is.
-  Commands are left out unless asked for with `--kind`.
+  Commands and their output are left out unless asked for with `--kind`.
+- [Command output](#command-output) has the kind `output`.
 
 It searches captured chats, imported history and Claude Code's memory notes, **of every
 project** unless `--project`, or the `project` argument of Claude's tool, names one. What
@@ -363,6 +413,7 @@ Settings are in `config.json` in the data folder:
 - `machine_name`: what this PC is called in chat file names.
 - `backups`: how many backups to keep, 7 unless set; `0` turns the daily one off.
 - `file_history`: `false` turns [file history](#file-history) off.
+- `command_output`: `false` stops [command output](#command-output) being stored.
 - `extra_note_folders`: other folders of Markdown notes to search, such as
   `["/absolute/path/to/notes"]`. A leading `~` means your home folder; relative paths are
   ignored with a warning.

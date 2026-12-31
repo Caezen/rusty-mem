@@ -12,7 +12,7 @@ pub(super) fn tools() -> Value {
     let up_to = |limit: usize| json!({"type": "string", "maxLength": limit});
     let kinds = json!({"type": "array", "items": {"type": "string"}, "maxItems": MAX_KINDS,
         "description": "Only these kinds, such as prompt, reply, file_change, command, \
-            decision, lesson, note, chats or summary; findings and imported history have \
+            output, decision, lesson, note, chats or summary; findings and imported history have \
             bugfix, feature, refactor, change, discovery and security."});
     let span = json!({"type": "integer", "minimum": 0, "maximum": MAX_SPAN,
         "description": format!("Items on this side; {SPAN} if left out.")});
@@ -22,7 +22,8 @@ pub(super) fn tools() -> Value {
             "description": "Search earlier chats and memory notes by keyword and by meaning. \
                 Look here before saying that something is unknown. Always give two or three \
                 rewordings that use the terms the notes probably use. Results are short; call \
-                get with their IDs for the detail.",
+                get with their IDs for the detail. kinds [\"output\"] searches only what commands \
+                printed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -69,7 +70,7 @@ pub(super) fn tools() -> Value {
                     "query": text("Or centre on the best match for this."),
                     "project": text("The project the query is about."),
                     "kinds": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_KINDS,
-                        "description": "Only these kinds; all but command if left out."},
+                        "description": "Only these kinds; all but command and output if left out."},
                     "before": span,
                     "after": span,
                 },

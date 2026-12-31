@@ -10,16 +10,17 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 use crate::exclude::Exclusions;
+use crate::output::{self, Outputs};
 use crate::project::{folder_key, identify, memory_path, norm};
 use crate::store::deleted::{CHAT, RECORD, is_deleted, mark as mark_deleted};
 use crate::store::{Store, find_session, insert, project_id, session_row};
-use crate::transcript::parse_line;
+use crate::transcript::{Kind, parse_with};
 use serde_json::Value;
 
 /// Lines over this length are skipped.
 const MAX_LINE: usize = 16 * 1024 * 1024;
 /// How much of a file one transaction covers, so other hooks are not kept waiting.
-const BATCH: u64 = 4 * 1024 * 1024;
+pub(crate) const BATCH: u64 = 4 * 1024 * 1024;
 /// How far below the projects folder transcripts are looked for.
 const DEPTH: usize = 6;
 
@@ -390,14 +391,27 @@ fn read_batch(tx: &Transaction, chat: &Chat, path: &Path) -> Result<Step, Box<dy
     reader.seek(SeekFrom::Start(start))?;
     let mut line = Vec::new();
     let mut session = None;
+    let mut outputs = Outputs::new(path, start);
     while let Some(read) = next_line(&mut reader, &mut line)? {
         offset += read;
-        let (records, excluded) = parse_line(&line, chat.exclude);
+        let (records, excluded) = parse_with(&line, chat.exclude, &mut outputs);
         for record in records {
             // Noted as deleted, so that it is not picked up again: not from the copy a
             // resumed chat starts with, once the folder is no longer excluded.
             if chat.excluded || excluded {
                 mark_deleted(tx, RECORD, &record.uid)?;
+                continue;
+            }
+            // Output printed while it is off is not to be picked up later either. What was
+            // stored before stays, and is not to be dropped by a later restore.
+            if record.kind == Kind::Output && chat.exclude.output_off {
+                if !output::is_stored(tx, &record.uid)? {
+                    mark_deleted(tx, RECORD, &record.uid)?;
+                }
+                continue;
+            }
+            // Kept only with its command, so it starts no chat by itself.
+            if record.kind == Kind::Output && output::call_session(tx, &record.uid)?.is_none() {
                 continue;
             }
             let session = match session {

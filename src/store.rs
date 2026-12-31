@@ -11,6 +11,7 @@ use rusqlite::{
 
 use crate::exclude::local;
 use crate::index;
+use crate::output;
 use crate::paths::create_private_dir;
 #[cfg(unix)]
 use crate::paths::private_file;
@@ -495,6 +496,14 @@ pub fn insert(tx: &Transaction, session: i64, r: &Record) -> rusqlite::Result<bo
     if deleted::record_is_deleted(tx, r)? || prompt_twin(tx, session, r)? {
         return Ok(false);
     }
+    // Output goes where its command is, and nowhere if that is not stored.
+    let session = match r.kind {
+        Kind::Output => match output::call_session(tx, &r.uid)? {
+            Some(session) => session,
+            None => return Ok(false),
+        },
+        _ => session,
+    };
     let mut statement = tx.prepare_cached(
         "INSERT OR IGNORE INTO records(session_id, uid, agent_id, kind, text, tool, path, at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",

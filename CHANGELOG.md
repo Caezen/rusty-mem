@@ -1,5 +1,16 @@
 # Changes
 
+## 0.3.0
+
+- **A short extract of what `Bash`, `PowerShell`, `WebFetch` and `WebSearch` calls printed is
+  now stored by default**, up to about 2,000 characters a call, with secrets removed by pattern.
+  A command such as `cat file` puts part of that file in the database, and patterns cannot catch
+  everything. `"command_output": false` in `config.json` turns it off.
+- Of output over about 30,000 characters, only the start is kept.
+- It can be searched (kind `output`). An ordinary search gives it every third place. Output is
+  deleted with its command. It is not shown at the start of a chat or sent for summary. Earlier
+  chats are not read again.
+
 ## 0.2.0
 
 - Long chats are summarised in parts while they go on, not only when they end, so that a chat

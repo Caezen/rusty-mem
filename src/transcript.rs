@@ -6,13 +6,14 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::exclude::Exclusions;
+use crate::output::Outputs;
 use crate::private::{self, Hider};
 use crate::scrub::{is_secret_path, scrub};
 
 const MESSAGE_LIMIT: usize = 8000;
 const COMMAND_LIMIT: usize = 300;
 /// Longer text is cut before scrubbing, so that no line can hold the write lock for long.
-const SCRUB_LIMIT: usize = 64 * 1024;
+pub(crate) const SCRUB_LIMIT: usize = 64 * 1024;
 
 /// Text Claude Code writes into user lines that the person did not type.
 const HARNESS_PREFIXES: [&str; 5] = [
@@ -30,6 +31,8 @@ pub enum Kind {
     FileChange,
     Command,
     Tool,
+    /// What a command or web call printed.
+    Output,
 }
 
 impl Kind {
@@ -40,6 +43,7 @@ impl Kind {
             Kind::FileChange => "file_change",
             Kind::Command => "command",
             Kind::Tool => "tool",
+            Kind::Output => "output",
         }
     }
 }
@@ -59,10 +63,20 @@ pub struct Record {
 /// The records in one transcript line, none if it is not worth keeping or cannot be read,
 /// and whether it was said in an excluded folder.
 pub fn parse_line(line: &[u8], exclude: &Exclusions) -> (Vec<Record>, bool) {
+    parse_with(line, exclude, &mut Outputs::default())
+}
+
+/// `parse_line`, with what the lines before it say of the calls that results answer.
+pub(crate) fn parse_with(
+    line: &[u8],
+    exclude: &Exclusions,
+    outputs: &mut Outputs,
+) -> (Vec<Record>, bool) {
     let Ok(value) = serde_json::from_slice::<Value>(line) else {
         return (Vec::new(), false);
     };
-    let records = records(&value, exclude);
+    let mut records = records(&value, exclude);
+    records.extend(outputs.read(&value, exclude));
     let folder = value["cwd"].as_str().map(Path::new);
     let excluded = !records.is_empty() && folder.is_some_and(|cwd| exclude.folder(cwd));
     (records, excluded)
@@ -242,7 +256,7 @@ fn clean_path(path: &str) -> String {
 }
 
 /// Scrubs, then shortens to `limit` characters: a secret cut in half would escape scrubbing.
-fn clean(text: &str, limit: usize) -> String {
+pub(crate) fn clean(text: &str, limit: usize) -> String {
     let kept = bounded(text);
     let mut out = scrub(kept);
     if kept.len() < text.len() || out.chars().nth(limit).is_some() {

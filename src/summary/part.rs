@@ -109,7 +109,7 @@ fn enough(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<bool> 
              coalesce(sum(length(CAST(text AS BLOB)))
                  FILTER (WHERE kind IN ('prompt', 'reply', 'file_change', 'command')), 0) AS bytes,
              coalesce((julianday('now') - julianday(min(nullif(at, '')))) * 86400 >= ?4, 0) AS old
-         FROM records WHERE session_id = ?1 AND id > ?2)",
+         FROM records WHERE session_id = ?1 AND id > ?2 AND kind != 'output')",
         (session, from, PART_BYTES, PART_AGE, PART_GAP, PART_MOST),
         |r| r.get(0),
     )

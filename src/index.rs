@@ -132,7 +132,9 @@ pub(crate) fn record(tx: &Transaction, id: i64) -> rusqlite::Result<()> {
         return Ok(());
     }
     let by_meaning = has_meaning(&kind);
-    let title = if by_meaning { "" } else { tool.as_str() };
+    // A tool's name in the title would lift its output above what was said.
+    let untitled = by_meaning || kind == Kind::Output.as_str();
+    let title = if untitled { "" } else { tool.as_str() };
     add(
         tx,
         "record",

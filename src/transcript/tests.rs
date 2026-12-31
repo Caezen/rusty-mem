@@ -140,7 +140,7 @@ fn other_tools_keep_their_name_and_path() {
 }
 
 #[test]
-fn tool_results_are_never_stored() {
+fn a_result_with_no_known_call_is_not_stored() {
     let v = line(
         "user",
         json!([{"type": "tool_result", "tool_use_id": "t", "content": "output"}]),

@@ -124,7 +124,7 @@ One executable, `rusty-mem`, with these commands: `hook <event>`, `mcp`, `summar
 
 Hooks: `SessionStart`, `Stop`, `PreCompact`, `SessionEnd`. Nothing is captured per tool call. A fifth hook, `PreToolUse` on `Read`, only tells of a file's history (below).
 
-`Stop` reads the transcript from the last saved byte offset, up to the last complete line. It keeps prompts, Claude's replies, tool names, file paths and shortened commands. It does not keep tool output. Unknown line types are skipped. If the file is shorter than the saved offset, it is read again from the start, and records already stored are recognised by their transcript ID.
+`Stop` reads the transcript from the last saved byte offset, up to the last complete line. It keeps prompts, Claude's replies, tool names, file paths and shortened commands. It does not keep tool output. (Added 31 Dec 2026: it now keeps a short extract of what `Bash`, `PowerShell`, `WebFetch` and `WebSearch` calls printed, unless `command_output` is `false`; see [how it works](../../how-it-works.md#command-output).) Unknown line types are skipped. If the file is shorter than the saved offset, it is read again from the start, and records already stored are recognised by their transcript ID.
 
 Subagents write their own transcripts beside the main one. `Stop` reads those too, each with its own offset, and records them under the parent chat. File changes made by subagents count as the chat's own.
 

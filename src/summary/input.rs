@@ -161,7 +161,8 @@ fn found(conn: &Connection, session: i64, from: i64) -> rusqlite::Result<String>
 fn read(conn: &Connection, session: i64, (from, to): (i64, i64)) -> rusqlite::Result<Chat> {
     let mut statement = conn.prepare(
         "SELECT agent_id IS NOT NULL, kind, text, uid FROM records
-         WHERE session_id = ?1 AND id > ?2 AND id <= ?3 ORDER BY at, id",
+         WHERE session_id = ?1 AND id > ?2 AND id <= ?3 AND kind != 'output'
+         ORDER BY at, id",
     )?;
     let mut rows = statement.query((session, from, to))?;
     let mut chat = Chat::default();

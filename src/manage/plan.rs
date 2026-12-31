@@ -80,6 +80,19 @@ fn unknown(id: i64) -> Box<dyn Error> {
     format!("No item has the ID {id}.").into()
 }
 
+/// The search ID and row of what a command printed, if it is stored.
+fn output_of(conn: &Connection, record: i64) -> rusqlite::Result<Option<(i64, i64)>> {
+    conn.query_row(
+        "SELECT d.id, o.id FROM records c
+         JOIN records o ON o.uid = c.uid || ':out'
+         JOIN docs d ON d.src = 'record' AND d.src_id = o.id
+         WHERE c.id = ?1",
+        [record],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
 /// The chat and end of a summary, which its entry in a chat file is marked with.
 fn summary_key(conn: &Connection, summary: i64) -> rusqlite::Result<Option<String>> {
     conn.query_row(
@@ -160,6 +173,16 @@ pub(super) fn by_ids(
         }
         for Item { hit, .. } in search::get(store, &[id], 0)? {
             plan.shown += &format!("  {}\n      {}\n", search::label(&hit), hit.snippet);
+        }
+        // What a command printed goes with it.
+        if src == "record"
+            && let Some((printed, row)) = output_of(conn, row)?
+            && !ids.contains(&printed)
+        {
+            for Item { hit, .. } in search::get(store, &[printed], 0)? {
+                plan.shown += &format!("  {}\n      {}\n", search::label(&hit), hit.snippet);
+            }
+            plan.records.push(row);
         }
         if src == "summary" {
             let made: i64 = conn.query_row(

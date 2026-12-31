@@ -18,13 +18,15 @@ use super::plan::{Note, Plan, by_chat, by_excluded, by_ids, by_project};
 use super::{Outcome, open};
 use crate::backup;
 use crate::note_writer::replace;
+use crate::output;
 use crate::paths::private_file;
 use crate::project::norm;
 use crate::store::Store;
 use crate::store::deleted::{
-    CHAT, CHAT_OF, EXCLUDED, FINDING, ID, IMPORT, PROJECT, empty_log, finding_key, hash,
+    CHAT, CHAT_OF, EXCLUDED, FINDING, ID, IMPORT, PROJECT, RECORD, empty_log, finding_key, hash,
     import_key, log_pending, mark, mark_record, note_done, note_going,
 };
+use crate::transcript::Kind;
 use crate::{config, index, notes, summary};
 
 mod asking;
@@ -271,7 +273,8 @@ fn mark_id<T: rusqlite::ToSql>(
 fn forget_record(tx: &Transaction, record: i64) -> rusqlite::Result<()> {
     let found = tx
         .query_row(
-            "SELECT uid, kind, text, at, session_id FROM records WHERE id = ?1",
+            "SELECT uid, kind, text, at, session_id, coalesce(tool, '') FROM records
+             WHERE id = ?1",
             [record],
             |r| {
                 Ok((
@@ -280,14 +283,31 @@ fn forget_record(tx: &Transaction, record: i64) -> rusqlite::Result<()> {
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, i64>(4)?,
+                    r.get::<_, String>(5)?,
                 ))
             },
         )
         .optional()?;
-    if let Some((uid, kind, text, at, session)) = found {
+    if let Some((uid, kind, text, at, session, tool)) = found {
         mark_record(tx, &uid, &kind, &text, &at)?;
-        forget_unwritten(tx, session, record)?;
+        // No summary is made from output.
+        if kind != Kind::Output.as_str() {
+            forget_unwritten(tx, session, record)?;
+        }
         forget_row(tx, "record", "records", record)?;
+        // What a command printed goes with it, and is not stored if it has yet to come.
+        if kind != Kind::Output.as_str() && output::may_print(&tool) {
+            let printed = output::uid_for(&uid);
+            mark(tx, RECORD, &printed)?;
+            let row = tx
+                .query_row("SELECT id FROM records WHERE uid = ?1", [&printed], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if let Some(row) = row {
+                forget_record(tx, row)?;
+            }
+        }
     }
     Ok(())
 }
