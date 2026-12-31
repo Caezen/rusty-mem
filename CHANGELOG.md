@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+- No output is kept of more commands that print the environment: through `eval`, `watch`, `find -exec`,
+  `env -u`, `uv run` and the like, and code or scripts given as a heredoc or here-string.
+- A note Claude Code adds on the same line after saved long output is no longer stored with its wrapper.
+
 ## 0.3.0
 
 - **A short extract of what `Bash`, `PowerShell`, `WebFetch` and `WebSearch` calls printed is

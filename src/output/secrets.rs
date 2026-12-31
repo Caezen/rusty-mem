@@ -8,8 +8,10 @@ use regex::Regex;
 
 use crate::scrub::is_secret_path;
 
+mod code;
+
 /// Programs that run what follows them.
-const SHELLS: [&str; 22] = [
+const SHELLS: [&str; 24] = [
     "sudo",
     "doas",
     "su",
@@ -32,12 +34,18 @@ const SHELLS: [&str; 22] = [
     "ssh",
     "wsl",
     "xargs",
+    "eval",
+    "watch",
 ];
 
 /// Words before a program that do not change what it prints.
 const BEFORE: [&str; 9] = [
     "builtin", "if", "then", "else", "elif", "while", "until", "do", "!",
 ];
+
+/// What has `find` run the words after it, and what ends them.
+const EXEC: [&str; 4] = ["-exec", "-execdir", "-ok", "-okdir"];
+const EXEC_END: [&str; 3] = [";", "\\", "+"];
 
 /// What ends one command and starts another, outside quotes.
 const SEPARATORS: [char; 8] = [';', '|', '&', '(', ')', '{', '}', '`'];
@@ -112,12 +120,6 @@ static PROPERTY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\$_(?:\.\w+)*\.key\b|\(\s*\w+(?:\.\w+)*\.key\b").expect("built-in pattern")
 });
 
-/// The whole environment as Python or Node code names it, not one variable of it.
-static ENVIRONMENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(?:os\.environ|process\.env)(?:\z|[^\w\[.]|\.(?:items|copy|values)\b)")
-        .expect("built-in pattern")
-});
-
 /// An index, whose own variables are not what is printed: `$h[$key]`.
 static INDEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[[^\]]*\]").expect("built-in pattern"));
@@ -145,6 +147,7 @@ pub(super) fn command(command: &str) -> bool {
         || anywhere.iter().any(|part| lower.contains(part))
         || lower.split_whitespace().any(environment)
         || runs(&lower, NESTED)
+        || code::heredoc(&lower)
 }
 
 /// Whether any word of the text names a secret file, quoted or not.
@@ -214,6 +217,9 @@ fn words(line: &str, quotes: bool, backslash: bool) -> Option<Vec<Vec<String>>> 
         } else if matches!(c, '"' | '\'') {
             quote = quotes.then_some(c);
         } else if matches!(c, '<' | '>') || c == '&' && chars.peek() == Some(&'>') {
+            // What follows `<<<` is input, and may be a script.
+            let mut after = chars.clone();
+            let here = c == '<' && after.next() == Some('<') && after.next() == Some('<');
             // The number of a stream is part of the redirection.
             if word.chars().all(|c| c.is_ascii_digit() || c == '*') {
                 word.clear();
@@ -221,7 +227,7 @@ fn words(line: &str, quotes: bool, backslash: bool) -> Option<Vec<Vec<String>>> 
             end(&mut word, &mut found, &mut target);
             while chars.next_if(|n| "<>&|".contains(*n)).is_some() {}
             while chars.next_if(|n| n.is_whitespace()).is_some() {}
-            target = true;
+            target = !here;
         } else if SEPARATORS.contains(&c) {
             end(&mut word, &mut found, &mut target);
             target = false;
@@ -253,13 +259,30 @@ fn simple(words: &[String], nested: usize) -> bool {
         .take_while(|word| BEFORE.contains(*word) || is_assignment(word))
         .count();
     let words = &words[skipped..];
+    // What `find` runs for each file is a command of its own.
+    let found = words.iter().enumerate().any(|(at, word)| {
+        EXEC.contains(word) && {
+            let after = &words[at + 1..];
+            let end = after
+                .iter()
+                .position(|word| EXEC.contains(word) || EXEC_END.contains(word))
+                .unwrap_or(after.len());
+            invoked(&after[..end], nested)
+        }
+    });
+    found || invoked(words, nested)
+}
+
+/// Whether a program and its arguments print secrets.
+fn invoked(words: &[&str], nested: usize) -> bool {
     let Some(first) = words.first() else {
         return false;
     };
     let name = program(first);
     // A shell's own arguments hold the command, so each word could be where it starts.
     let shell = SHELLS.contains(&name)
-        || ["docker", "podman", "kubectl"].contains(&name) && words.contains(&"exec");
+        || ["docker", "podman", "kubectl"].contains(&name) && words.contains(&"exec")
+        || runner(name, words);
     let starts = if shell { words.len().min(ARGUMENTS) } else { 1 };
     let within = |word: &&str| {
         let substitution = word.contains("$(") || word.contains('`');
@@ -267,6 +290,16 @@ fn simple(words: &[String], nested: usize) -> bool {
         (substitution || script) && nested > 0 && runs(word, nested - 1)
     };
     (0..starts).any(|at| prints(&words[at..])) || words.iter().any(within)
+}
+
+/// Whether this is a tool that runs another program by name.
+fn runner(name: &str, words: &[&str]) -> bool {
+    match name {
+        "npx" => true,
+        "uv" | "poetry" | "pipenv" => words.contains(&"run"),
+        "npm" | "pnpm" | "yarn" => words.contains(&"exec"),
+        _ => false,
+    }
 }
 
 fn program(word: &str) -> &str {
@@ -288,10 +321,7 @@ fn prints(words: &[&str]) -> bool {
         first == *name && needed.iter().all(|word| rest.contains(word))
     };
     match first {
-        // With a command after it, it runs that.
-        "env" => rest
-            .iter()
-            .all(|word| word.starts_with('-') || word.contains('=')),
+        "env" => runs_nothing(rest),
         "printenv" => true,
         "set" => rest.is_empty(),
         "export" | "declare" | "typeset" => flags_only,
@@ -318,12 +348,36 @@ fn prints(words: &[&str]) -> bool {
         "heroku" => rest
             .iter()
             .any(|word| word.starts_with("config") || *word == "auth:token"),
-        "py" | "node" | "bun" | "deno" => rest.iter().any(|word| ENVIRONMENT.is_match(word)),
-        _ if first.starts_with("python") => rest.iter().any(|word| ENVIRONMENT.is_match(word)),
+        _ if code::interpreter(first)
+            .is_some_and(|dumps| rest.iter().any(|word| dumps.is_match(word))) =>
+        {
+            true
+        }
         // PowerShell prints a variable given by itself.
         _ if words.len() == 1 && words[0].starts_with('$') => is_secret_variable(words[0]),
         _ => PRINTING.iter().any(listed),
     }
+}
+
+/// Whether `env` with these arguments runs no command, and so prints the environment.
+fn runs_nothing(rest: &[&str]) -> bool {
+    let mut rest = rest.iter();
+    while let Some(word) = rest.next() {
+        if matches!(*word, "--unset" | "--chdir") {
+            rest.next();
+        } else if let Some(flags) = word.strip_prefix('-').filter(|f| !f.starts_with('-')) {
+            // `-u` and `-C` take the next word where nothing follows them in their own.
+            if flags
+                .find(['u', 'c'])
+                .is_some_and(|at| at + 1 == flags.len())
+            {
+                rest.next();
+            }
+        } else if !word.starts_with('-') && !word.contains('=') {
+            return false;
+        }
+    }
+    true
 }
 
 /// Whether a `kubectl` argument names secrets: `secrets`, `secret/db`, `secret,cm`.
