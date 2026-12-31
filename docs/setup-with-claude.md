@@ -175,7 +175,7 @@ paths and `/` in them:
   "hooks": [
     {
       "type": "command",
-      "timeout": 30,
+      "timeout": 45,
       "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"C:/Users/<user>/.claude/rusty-mem/notes.ps1\" sync \"<place>\" --quiet"
     }
   ]
