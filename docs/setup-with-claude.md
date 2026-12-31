@@ -28,6 +28,8 @@ Change nothing yet. Find out:
 - which projects have notes: the folders `~/.claude/projects/*/memory` that hold `.md` files, and
   which of those are already links. Leave links as they are: the user has a set-up of their own.
   Ask before going on;
+- whether `~/.claude/settings.json` sets `autoMemoryDirectory`. If so, all notes are already kept in
+  that one folder and the links below would do nothing: tell the user, and ask before going on;
 - whether `~/.claude-mem/claude-mem.db` exists;
 - whether `git` and `gh` are there, and `gh auth status`.
 
@@ -106,7 +108,9 @@ captured.
   to the same place. Then run `gh repo view <owner>/<name> --json visibility` and **stop unless it
   says `PRIVATE`**. If `gh` is missing or not signed in, the user must install it or run
   `gh auth login` themselves; never ask for a password or token. Another git host works too, if
-  the repo is private and git can already sign in. Keep the clone out of OneDrive and the like:
+  the repo is private, git can already sign in, and it answers over https (that is how the
+  script checks it is private). In a new repo, make a `.gitattributes` file with the one line
+  `MEMORY.md merge=union`, so that two computers can both add to an index. Keep the clone out of OneDrive and the like:
   sync a folder one way, not two.
 - **Synced folder.** Make a folder such as `Claude notes` inside it. Check that it is really
   being synced, and ask the user to set it to be always kept on this device: a file that is only
