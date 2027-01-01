@@ -217,6 +217,13 @@ impl World {
         self.script().args(args).output().unwrap()
     }
 
+    /// A quiet sync that is timed. It takes no place, as waiting for one would count, and it
+    /// mostly waits for its time to run out.
+    fn sync_timed(&self, store: &Path) -> Output {
+        let args = ["sync", text(store), "--quiet"];
+        self.script().args(args).output().unwrap()
+    }
+
     fn link(&self, store: &Path, project: &Path) -> Output {
         self.run(&["link", text(store), "app", text(project)])
     }
@@ -1006,12 +1013,7 @@ fn stopped_at(shell: &Shell, stage: &str) {
         executable(&hang);
     }
     let started = Instant::now();
-    // Takes no place: it only waits for its time to run out.
-    let mut script = world.script();
-    let out = ok(script
-        .args(["sync", text(&store), "--quiet"])
-        .output()
-        .unwrap());
+    let out = ok(world.sync_timed(&store));
     let took = started.elapsed();
     assert!(took < Duration::from_secs(30), "{stage}: {took:?}");
     assert_eq!(
@@ -1172,7 +1174,7 @@ fn a_quiet_sync_gives_up_within_its_time() {
         put(&hook, "#!/bin/sh\nsleep 40\n");
         executable(&hook);
         let started = Instant::now();
-        let out = ok(world.run(&["sync", text(&store), "--quiet"]));
+        let out = ok(world.sync_timed(&store));
         let took = started.elapsed();
         assert!(took < Duration::from_secs(30), "{took:?}");
         assert_eq!(
