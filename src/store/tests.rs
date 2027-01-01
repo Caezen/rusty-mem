@@ -537,3 +537,31 @@ fn migrating_versions_4_to_6_adds_what_files_and_restore_need() {
     assert_eq!(ids[0].len(), 32);
     assert_ne!(ids[0], ids[1]);
 }
+
+#[test]
+fn limited_writes_share_one_wait_in_real_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let other = Connection::open(store.file()).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let total = std::time::Duration::from_millis(300);
+    store.limit_writes(total).unwrap();
+    let waited = |store: &Store| store.limit.as_ref().unwrap().waited.clone();
+    let write = |store: &mut Store| store.write(|_| Ok::<_, rusqlite::Error>(()));
+
+    let began = std::time::Instant::now();
+    assert!(write(&mut store).is_err());
+    assert!(began.elapsed() >= total);
+    let spent = waited(&store).load(std::sync::atomic::Ordering::Relaxed);
+    // All of it is used up, so the next write does not wait.
+    assert!(write(&mut store).is_err());
+    let after = waited(&store).load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(after, spent);
+    // Reads are not held up by the write, nor by what is used up.
+    let count = "SELECT count(*) FROM records";
+    let read: i64 = store.conn().query_row(count, [], |r| r.get(0)).unwrap();
+    assert_eq!(read, 0);
+
+    other.execute_batch("ROLLBACK").unwrap();
+    write(&mut store).unwrap();
+}
