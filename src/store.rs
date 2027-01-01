@@ -164,10 +164,13 @@ PRAGMA user_version = 7;
 ";
 
 pub mod deleted;
+mod wait;
 
 pub struct Store {
     conn: Connection,
     file: PathBuf,
+    /// How long writes may wait, where `limit_writes` has set it.
+    limit: Option<wait::Limit>,
 }
 
 impl Store {
@@ -182,7 +185,11 @@ impl Store {
         make_private(&file);
         let conn = Connection::open(&file)?;
         conn.busy_timeout(BUSY)?;
-        let mut store = Store { conn, file };
+        let mut store = Store {
+            conn,
+            file,
+            limit: None,
+        };
         let version = store.version()?;
         if version > VERSION {
             return Err(newer(version));
@@ -257,8 +264,30 @@ impl Store {
         &self.file
     }
 
+    /// From here on all the writes together wait at most `total` of real time for other
+    /// processes, and each read has `total` as its `busy_timeout`.
+    pub fn limit_writes(&mut self, total: Duration) -> rusqlite::Result<()> {
+        self.conn.busy_timeout(total)?;
+        self.limit = Some(wait::Limit::new(total));
+        Ok(())
+    }
+
     /// Runs `f` in a `BEGIN IMMEDIATE` transaction and commits if it succeeds.
     pub fn write<T, E: From<rusqlite::Error>>(
+        &mut self,
+        f: impl FnOnce(&Transaction) -> Result<T, E>,
+    ) -> Result<T, E> {
+        if let Some(limit) = &self.limit {
+            limit.arm(&mut self.conn)?;
+        }
+        let done = self.transaction(f);
+        if let Some(limit) = &self.limit {
+            limit.disarm(&self.conn)?;
+        }
+        done
+    }
+
+    fn transaction<T, E: From<rusqlite::Error>>(
         &mut self,
         f: impl FnOnce(&Transaction) -> Result<T, E>,
     ) -> Result<T, E> {

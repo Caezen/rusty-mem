@@ -2,12 +2,12 @@
 
 use std::error::Error;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{ErrorCode, OptionalExtension};
 use serde_json::{Value, json};
 
-use crate::capture::{baseline, capture_session, chat_folder};
+use crate::capture::{baseline, capture_session_until, chat_folder};
 use crate::config::{self, Config};
 use crate::project::{identify, is_own_folder, memory_dir, memory_path};
 use crate::store::deleted::empty_log;
@@ -17,8 +17,10 @@ use crate::{backup, context, detach, file_history, log, notes, scrub, summary};
 /// All four capture what is new.
 const EVENTS: [&str; 4] = ["SessionStart", "Stop", "PreCompact", "SessionEnd"];
 
-/// How long a chat's start waits for another process's write. It has 10 seconds in all.
+/// A chat's start has 10 seconds in all. These are how long it waits, over all its writes, for
+/// other processes, and how long it goes on capturing before a later hook is left the rest.
 const START_WAIT: Duration = Duration::from_secs(2);
+const START_CAPTURE: Duration = Duration::from_secs(3);
 
 /// Handles one hook event, keeping data in `data_dir`, and returns what to print.
 pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, Box<dyn Error>> {
@@ -61,12 +63,16 @@ pub fn run(event: &str, input: &str, data_dir: &Path) -> Result<Option<String>, 
         })?;
     }
     if event == "SessionStart" {
-        store.conn().busy_timeout(START_WAIT)?;
+        store.limit_writes(START_WAIT)?;
     }
     let config = config::load_for(data_dir, Some(projects));
     let captured = baseline(&mut store, projects)
         .map_err(Box::<dyn Error>::from)
-        .and_then(|()| capture_session(&mut store, session_id, transcript, cwd, &config.exclude));
+        .and_then(|()| {
+            let until = (event == "SessionStart").then(|| Instant::now() + START_CAPTURE);
+            let exclude = &config.exclude;
+            capture_session_until(&mut store, session_id, transcript, cwd, exclude, until)
+        });
     if event == "SessionStart" {
         let chat = (session_id, transcript, cwd);
         return session_start(&mut store, data_dir, &config, projects, chat, captured);

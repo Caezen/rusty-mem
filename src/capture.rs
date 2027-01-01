@@ -1,4 +1,5 @@
 //! Copies new transcript lines into the database, remembering how far each file has been read.
+// long-file: ok: what is read, in what batches and when the lock is taken belong together.
 
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -316,6 +317,20 @@ pub fn capture_session(
     cwd: &Path,
     exclude: &Exclusions,
 ) -> Result<usize, Box<dyn Error>> {
+    capture_session_until(store, session_id, transcript, cwd, exclude, None)
+}
+
+/// `capture_session` that begins no more once `until` is past. A later hook reads on from the
+/// offsets saved.
+pub fn capture_session_until(
+    store: &mut Store,
+    session_id: &str,
+    transcript: &Path,
+    cwd: &Path,
+    exclude: &Exclusions,
+    until: Option<Instant>,
+) -> Result<usize, Box<dyn Error>> {
+    let late = || until.is_some_and(|until| Instant::now() >= until);
     // Nothing is read, so that it can be captured once it is known what to leave out.
     if exclude.unknown {
         return Ok(0);
@@ -334,6 +349,9 @@ pub fn capture_session(
     let mut added = 0;
     let mut unreadable = Vec::new();
     for file in files {
+        if late() {
+            break;
+        }
         if nothing_new(store.conn(), &file)? {
             continue;
         }
@@ -341,7 +359,7 @@ pub fn capture_session(
             match store.write(|tx| read_batch(tx, &chat, &file)) {
                 Ok(step) => {
                     added += step.added;
-                    if !step.more {
+                    if !step.more || late() {
                         break;
                     }
                     thread::sleep(PAUSE);
