@@ -1,7 +1,13 @@
 # Changes
 
-## Unreleased
+## 0.3.1
 
+- A chat that starts, or is compacted, while the database is busy is still given its start
+  context. Before, it got none if the database stayed busy for 5 seconds.
+- A chat's start is no longer held up by a long chat that is not stored yet: after about 3
+  seconds the rest is left for later hooks.
+- Hooks take the database's write lock far less often, and storing a long chat no longer holds it
+  for seconds at a time. Storing a very large backlog takes about a fifth longer.
 - No output is kept of more commands that print the environment: through `eval`, `iex`, `watch`,
   `find -exec`, `env -u`, `uv run` and the like, and Python, Node or Ruby code that does so when given
   as a heredoc, a here-string (bash or PowerShell), quoted over several lines, or with `environ`

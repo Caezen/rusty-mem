@@ -11,7 +11,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -45,6 +45,29 @@ fn each(links: bool, case: impl Fn(&Shell) + Sync) {
             scope.spawn(|| case(shell));
         }
     });
+}
+
+/// How many scripts run now. Each starts many programs, and all the cases at once can slow
+/// an older PC so much that a quiet sync reaches its own 25 seconds.
+static RUNNING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// A place among the scripts that run, given back when dropped.
+struct Place;
+
+impl Place {
+    fn wait() -> Self {
+        let most = thread::available_parallelism().map_or(2, |cores| (cores.get() / 2).max(2));
+        let running = RUNNING.0.lock().unwrap();
+        *RUNNING.1.wait_while(running, |now| *now >= most).unwrap() += 1;
+        Self
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        *RUNNING.0.lock().unwrap() -= 1;
+        RUNNING.1.notify_one();
+    }
 }
 
 struct World {
@@ -190,6 +213,7 @@ impl World {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        let _place = Place::wait();
         self.script().args(args).output().unwrap()
     }
 
@@ -982,7 +1006,12 @@ fn stopped_at(shell: &Shell, stage: &str) {
         executable(&hang);
     }
     let started = Instant::now();
-    let out = ok(world.run(&["sync", text(&store), "--quiet"]));
+    // Takes no place: it only waits for its time to run out.
+    let mut script = world.script();
+    let out = ok(script
+        .args(["sync", text(&store), "--quiet"])
+        .output()
+        .unwrap());
     let took = started.elapsed();
     assert!(took < Duration::from_secs(30), "{stage}: {took:?}");
     assert_eq!(
