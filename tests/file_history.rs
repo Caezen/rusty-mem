@@ -90,9 +90,14 @@ fn an_earlier_chat_is_told_of() {
         assert!(told.contains(part), "{part}: {told}");
     }
     let id = home.number("SELECT id FROM docs WHERE src = 'summary'");
-    let day = &home.time(&["-1 day"])[..4];
+    // Either day, should midnight pass during the test.
+    let days = [home.time(&["-1 day"]), home.time(&[])];
     assert!(told.contains(&format!("[{id}]")), "{told}");
-    assert!(told.contains(&format!("\n- {day}-")), "{told}");
+    assert!(
+        days.iter()
+            .any(|day| told.contains(&format!("\n- {}", &day[..10]))),
+        "{told}"
+    );
     assert_eq!(home.log(), "");
 }
 

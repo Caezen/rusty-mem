@@ -113,6 +113,93 @@ fn which_commands_keep_their_output() {
         r#"node -p "JSON.stringify(process.env, null, 2)""#,
         "Get-AzKeyVaultSecret -VaultName v -Name n -AsPlain",
         "Get-AzKeyVaultSecret -VaultName v -Name n -AsPlainT",
+        // Run by something else.
+        r#"eval "cd x; env""#,
+        "eval 'printenv'",
+        "watch -n1 env",
+        "watch printenv",
+        "find . -exec printenv ;",
+        r"find . -exec env \;",
+        "find . -execdir printenv {} ;",
+        r"find . -execdir env \;",
+        "find . -name x -exec sh -c 'env' +",
+        "xargs env",
+        "xargs printenv",
+        // Options of env that run nothing.
+        "env -u FOO",
+        "env --unset=FOO",
+        "env --unset FOO",
+        "env -0",
+        "env -iu FOO -C /tmp",
+        // Through a runner.
+        r#"uv run python -c "import os; print(os.environ)""#,
+        r#"poetry run python -c "import os; print(os.environ)""#,
+        r#"pipenv run python -c "import os; print(os.environ)""#,
+        r#"npx node -e "console.log(process.env)""#,
+        r#"pnpm exec node -p "process.env""#,
+        "uv run printenv",
+        // Code and scripts given as input.
+        "python - <<'EOF'\nimport os\nprint(os.environ)\nEOF",
+        "uv run python <<EOF\nimport os\nfor k, v in os.environ.items():\n    print(k, v)\nEOF",
+        "cat <<'EOF' | python3\nimport os\nprint(dict(os.environ))\nEOF",
+        "node <<'EOF'\nconsole.log(process.env)\nEOF",
+        "ruby <<-EOF\n  puts ENV.to_h\n  EOF",
+        "ruby -e 'p ENV'",
+        "bash <<'EOF'\ncd x\nenv\nEOF",
+        "bash <<< env",
+        r#"sh <<< "cd x; env""#,
+        "python3 <<< 'import os; print(os.environ)'",
+        // Code over several lines, in quotes.
+        "python -c \"\nimport os\nprint(os.environ)\n\"",
+        "python3 -c '\nimport os\nfor k, v in os.environ.items():\n    print(k, v)\n'",
+        "python -c \"import os\nprint(dict(os.environ))\"",
+        "node -e \"\nconsole.log(process.env)\n\"",
+        "node -p '\nprocess.env\n'",
+        "ruby -e \"\nputs ENV.to_h\n\"",
+        "ruby -e '\np ENV\n'",
+        "uv run python -c \"\nimport os\nprint(os.environ)\n\"",
+        "pnpm exec node -e '\nconsole.log(process.env)\n'",
+        "docker exec api python -c \"\nimport os\nprint(os.environ)\n\"",
+        "echo \"$(python3 -c \"\nimport os\nprint(os.environ)\n\")\"",
+        "python -c \"\nprint(\\\"all\\\")\nimport os\nprint(os.environ)\n\"",
+        "python3 <<< \"\nimport os\nprint(os.environ)\n\"",
+        r#"python -c "from os import environ; print(environ)""#,
+        r#"uv run python -c "from os import environ; print(dict(environ))""#,
+        "python -c '\nfrom os import environ\nfor k, v in environ.items():\n    print(k, v)\n'",
+        "python - <<'EOF'\nfrom os import path, environ\nprint(environ)\nEOF",
+        "python - <<'EOF'\nfrom os import environ\nimport json\nprint(json.dumps(dict(environ), indent=2))\nEOF",
+        // A here-string leaves what comes before it as it was.
+        "env <<<x",
+        r#"env <<< "$x""#,
+        r#"set <<< "a b""#,
+        "export -p <<< x",
+        // PowerShell here-strings.
+        "@'\nimport os\nprint(os.environ)\n'@ | python -",
+        "@\"\nimport os\nprint(os.environ)\n\"@ | py -",
+        "@'\nimport os\nprint(dict(os.environ))\n'@ | uv run python -",
+        "@'\nconsole.log(process.env)\n'@ | node",
+        "python -c @'\nimport os\nprint(os.environ)\n'@",
+        "node -e @\"\nconsole.log(process.env)\n\"@",
+        "$code = @'\nimport os\nprint(os.environ)\n'@; python -c $code",
+        "$code = @\"\nimport os\nprint(os.environ)\n\"@\npython -c $code",
+        "iex 'printenv'",
+        "Invoke-Expression 'printenv'",
+        r#"iex "cd x; env""#,
+        // A backtick before the quote that closes.
+        "python -c \"x = `date`\"\npython -c \"\nimport os\nprint(os.environ)\n\"",
+        // What a runner starts.
+        "uv run env",
+        "uv run -- printenv",
+        "uv run --with rich env",
+        "uv run npx printenv",
+        r#"npx -y node -e "console.log(process.env)""#,
+        r#"uv run --with rich python -c "import os; print(os.environ)""#,
+        r#"npx -c "cd x; env""#,
+        // Tests of one name and copies do not excuse a dump.
+        "python - <<'EOF'\nimport os\nif 'CI' in os.environ:\n    print(os.environ)\nEOF",
+        "python - <<'EOF'\nimport os\nmy_env = os.environ.copy()\nprint(dict(os.environ))\nEOF",
+        "python - <<'EOF'\nimport os\nfor k in os.environ:\n    print(k, os.environ[k])\nEOF",
+        "python -c \"\nimport os, subprocess\nsubprocess.run(['ls'], env=dict(os.environ, A='1'))\nprint(os.environ)\n\"",
     ];
     let allowed = [
         r#"rg "import|export" src"#,
@@ -152,6 +239,46 @@ fn which_commands_keep_their_output() {
         r#"node -e "console.log(process.env.PORT)""#,
         "rg process.env src",
         "grep -rn os.environ app",
+        "find . -name env",
+        "find . -name '*.rs' -exec grep -n env {} +",
+        "watch cargo test",
+        r#"eval "$(ssh-agent -s)""#,
+        "grep -n env src",
+        "env -u FOO cargo test",
+        "env --unset FOO -C x cargo test",
+        "uv run pytest -q",
+        "npx tsc --noEmit",
+        "python - <<'EOF'\nprint('hello')\nEOF",
+        "python - <<'EOF'\nimport os\nprint(os.environ['PATH'], os.environ.get('HOME'))\nEOF",
+        "cat > a.py <<'EOF'\nimport os\nprint(os.environ)\nEOF",
+        "cat > a.py <<'EOF'\nimport os\nprint(os.environ)\nEOF\npython --version",
+        "ruby <<'EOF'\nputs ENV['HOME'], ENV.fetch('PATH')\nEOF",
+        "node <<'EOF'\nconsole.log(process.env.PORT)\nEOF\necho process.env",
+        r#"grep x <<< "env""#,
+        "python -c \"\nimport os\nprint(os.environ['HOME'], os.environ.get('PATH'))\n\"",
+        "node -e '\nconsole.log(process.env.PORT)\n'",
+        "python -c \"\nimport os, subprocess\nsubprocess.run(['ls'], env=os.environ)\n\"",
+        "python - <<'EOF'\nimport os, subprocess\nsubprocess.run(\n    ['ls'],\n    env=os.environ.copy(),\n)\nsubprocess.run(['ls'], env={**os.environ, 'A': '1'})\nEOF",
+        "node -e \"\nrequire('child_process').spawn('ls', [], {env: process.env})\n\"",
+        "python - <<'EOF'\nfrom os import environ\nprint(environ['HOME'], environ.get('PATH'))\nEOF",
+        "python -c \"\nprint('a')\n\"\necho process.env",
+        "git commit -m \"run python -c in CI\n\nprint(os.environ)\"",
+        "@'\nimport os\nprint(os.environ)\n'@ | Set-Content a.py",
+        "@\"\nimport os\nprint(os.environ)\n\"@ | Out-File -FilePath python.py",
+        "git commit -m @'\nrun python\nprint(os.environ)\n'@",
+        "@'\nprint('hello')\n'@ | python -",
+        r#"iex "cargo test""#,
+        "uv run pytest -k env",
+        "uv run pytest -q -k set",
+        "poetry run pytest -k export",
+        "npx vitest run env",
+        "npx jest export",
+        "npx next export",
+        "npx expo export",
+        "uv run python manage.py export",
+        "python - <<'EOF'\nimport os\nif 'CI' in os.environ:\n    print('ci')\nmissing = [k for k in ('A',) if k not in os.environ]\nEOF",
+        "python - <<'EOF'\nimport os\nmy_env = os.environ.copy()\nmy_env['A'] = '1'\nEOF",
+        "python -c \"\nimport os, subprocess\nif 'CI' in os.environ: pass\nsubprocess.run(['ls'], env=dict(os.environ, A='1'))\n\"",
     ];
     let commands: Vec<&str> = blocked.iter().chain(&allowed).copied().collect();
     let wrong: Vec<String> = each(&commands)
@@ -288,10 +415,14 @@ fn a_saved_long_output_keeps_only_its_preview_and_says_so() {
 fn what_follows_a_saved_output_is_dropped_with_its_wrapper() {
     let preview = "first line\nsecond line\nthird li";
     let printed = format!("{}\nShell cwd was reset to C:\\work", persisted(preview));
-    assert_eq!(
-        one("make", &printed),
-        ["make\nfirst line\nsecond line\nthird\n[… only the start of longer output …]"]
-    );
+    let same_line = format!("{} Shell cwd was reset to C:\\work", persisted(preview));
+    for printed in [printed, same_line] {
+        assert_eq!(
+            one("make", &printed),
+            ["make\nfirst line\nsecond line\nthird\n[… only the start of longer output …]"],
+            "{printed}"
+        );
+    }
 }
 
 #[test]

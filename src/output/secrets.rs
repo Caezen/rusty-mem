@@ -8,8 +8,10 @@ use regex::Regex;
 
 use crate::scrub::is_secret_path;
 
+mod code;
+
 /// Programs that run what follows them.
-const SHELLS: [&str; 22] = [
+const SHELLS: [&str; 26] = [
     "sudo",
     "doas",
     "su",
@@ -32,12 +34,41 @@ const SHELLS: [&str; 22] = [
     "ssh",
     "wsl",
     "xargs",
+    "eval",
+    "iex",
+    "invoke-expression",
+    "watch",
 ];
 
 /// Words before a program that do not change what it prints.
 const BEFORE: [&str; 9] = [
     "builtin", "if", "then", "else", "elif", "while", "until", "do", "!",
 ];
+
+/// Options of the tools that run a program by name which take no value.
+const ALONE: [&str; 17] = [
+    "--",
+    "-y",
+    "--yes",
+    "--no",
+    "--no-install",
+    "-q",
+    "--quiet",
+    "-v",
+    "--verbose",
+    "--frozen",
+    "--locked",
+    "--isolated",
+    "--no-project",
+    "--no-sync",
+    "--all-extras",
+    "--dev",
+    "--no-dev",
+];
+
+/// What has `find` run the words after it, and what ends them.
+const EXEC: [&str; 4] = ["-exec", "-execdir", "-ok", "-okdir"];
+const EXEC_END: [&str; 3] = [";", "\\", "+"];
 
 /// What ends one command and starts another, outside quotes.
 const SEPARATORS: [char; 8] = [';', '|', '&', '(', ')', '{', '}', '`'];
@@ -112,12 +143,6 @@ static PROPERTY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\$_(?:\.\w+)*\.key\b|\(\s*\w+(?:\.\w+)*\.key\b").expect("built-in pattern")
 });
 
-/// The whole environment as Python or Node code names it, not one variable of it.
-static ENVIRONMENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(?:os\.environ|process\.env)(?:\z|[^\w\[.]|\.(?:items|copy|values)\b)")
-        .expect("built-in pattern")
-});
-
 /// An index, whose own variables are not what is printed: `$h[$key]`.
 static INDEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[[^\]]*\]").expect("built-in pattern"));
@@ -145,6 +170,7 @@ pub(super) fn command(command: &str) -> bool {
         || anywhere.iter().any(|part| lower.contains(part))
         || lower.split_whitespace().any(environment)
         || runs(&lower, NESTED)
+        || code::input(&lower)
 }
 
 /// Whether any word of the text names a secret file, quoted or not.
@@ -173,23 +199,31 @@ fn runs(text: &str, nested: usize) -> bool {
 /// The commands of one line, each as its words with the quotes taken off and without its
 /// redirections. A line with a quote left open is split at every separator, so that nothing
 /// hides behind it. A backslash before a quote escapes it in a shell and not in PowerShell, so
-/// such a line is read both ways.
+/// such a line is read both ways. One with `<<<` is also read with the word after it gone, as
+/// a redirection's would be.
 fn split(line: &str) -> Vec<Vec<String>> {
-    let read = |backslash| {
-        words(line, true, backslash).unwrap_or_else(|| {
-            words(line, false, backslash).expect("no quote is left open where none opens")
+    let read = |backslash, here| {
+        words(line, true, backslash, here).unwrap_or_else(|| {
+            words(line, false, backslash, here).expect("no quote is left open where none opens")
         })
     };
-    let mut commands = read(true);
-    if line.contains("\\\"") || line.contains("\\'") {
-        commands.extend(read(false));
+    let escaped = line.contains("\\\"") || line.contains("\\'");
+    let mut commands = read(true, true);
+    if escaped {
+        commands.extend(read(false, true));
+    }
+    if line.contains("<<<") {
+        commands.extend(read(true, false));
+        if escaped {
+            commands.extend(read(false, false));
+        }
     }
     commands
 }
 
-/// One reading of a line, with `quotes` or taking every separator as one. `None` where a
-/// quote is left open.
-fn words(line: &str, quotes: bool, backslash: bool) -> Option<Vec<Vec<String>>> {
+/// One reading of a line, with `quotes` or taking every separator as one, and with or without
+/// the word after `<<<`. `None` where a quote is left open.
+fn words(line: &str, quotes: bool, backslash: bool, input: bool) -> Option<Vec<Vec<String>>> {
     /// Ends the word, unless it is where a redirection goes.
     fn end(word: &mut String, words: &mut Vec<String>, target: &mut bool) {
         if word.is_empty() {
@@ -214,6 +248,9 @@ fn words(line: &str, quotes: bool, backslash: bool) -> Option<Vec<Vec<String>>> 
         } else if matches!(c, '"' | '\'') {
             quote = quotes.then_some(c);
         } else if matches!(c, '<' | '>') || c == '&' && chars.peek() == Some(&'>') {
+            // What follows `<<<` is input, and may be a script.
+            let mut after = chars.clone();
+            let here = input && c == '<' && after.next() == Some('<') && after.next() == Some('<');
             // The number of a stream is part of the redirection.
             if word.chars().all(|c| c.is_ascii_digit() || c == '*') {
                 word.clear();
@@ -221,7 +258,7 @@ fn words(line: &str, quotes: bool, backslash: bool) -> Option<Vec<Vec<String>>> 
             end(&mut word, &mut found, &mut target);
             while chars.next_if(|n| "<>&|".contains(*n)).is_some() {}
             while chars.next_if(|n| n.is_whitespace()).is_some() {}
-            target = true;
+            target = !here;
         } else if SEPARATORS.contains(&c) {
             end(&mut word, &mut found, &mut target);
             target = false;
@@ -253,6 +290,64 @@ fn simple(words: &[String], nested: usize) -> bool {
         .take_while(|word| BEFORE.contains(*word) || is_assignment(word))
         .count();
     let words = &words[skipped..];
+    // What `find` runs for each file is a command of its own.
+    let found = words.iter().enumerate().any(|(at, word)| {
+        EXEC.contains(word) && {
+            let after = &words[at + 1..];
+            let end = after
+                .iter()
+                .position(|word| EXEC.contains(word) || EXEC_END.contains(word))
+                .unwrap_or(after.len());
+            invoked(&after[..end], nested)
+        }
+    });
+    found || invoked(words, nested)
+}
+
+/// Whether a program and its arguments print secrets, or the program a tool runs for them.
+fn invoked(words: &[&str], nested: usize) -> bool {
+    let Some(first) = words.first() else {
+        return false;
+    };
+    let name = program(first);
+    let after = match name {
+        "npx" => Some(0),
+        "uv" | "poetry" | "pipenv" => words.iter().position(|word| *word == "run"),
+        "npm" | "pnpm" | "yarn" => words.iter().position(|word| *word == "exec"),
+        _ => None,
+    };
+    after.is_some_and(|at| started(&words[at + 1..], nested)) || direct(words, nested)
+}
+
+/// Whether the program a runner starts prints secrets: the first word that is not one of the
+/// runner's options, and the next too where the first could be an option's value.
+fn started(words: &[&str], nested: usize) -> bool {
+    let mut value = false;
+    for (at, word) in words.iter().enumerate().take(ARGUMENTS) {
+        if word.starts_with('-') {
+            value = !ALONE.contains(word) && !word.contains('=');
+            continue;
+        }
+        // A script, as `npx -c` takes one.
+        let script = word.contains(|c: char| c.is_whitespace() || SEPARATORS.contains(&c));
+        if script && nested > 0 && runs(word, nested - 1) || direct(&words[at..], nested) {
+            return true;
+        }
+        let name = program(word);
+        // A shell has had every later word looked at. Another runner has its own program next.
+        if SHELLS.contains(&name) {
+            break;
+        }
+        if !value && !["npx", "run", "exec"].contains(&name) {
+            break;
+        }
+        value = false;
+    }
+    false
+}
+
+/// Whether this program prints secrets, without looking for what a runner starts.
+fn direct(words: &[&str], nested: usize) -> bool {
     let Some(first) = words.first() else {
         return false;
     };
@@ -288,10 +383,7 @@ fn prints(words: &[&str]) -> bool {
         first == *name && needed.iter().all(|word| rest.contains(word))
     };
     match first {
-        // With a command after it, it runs that.
-        "env" => rest
-            .iter()
-            .all(|word| word.starts_with('-') || word.contains('=')),
+        "env" => runs_nothing(rest),
         "printenv" => true,
         "set" => rest.is_empty(),
         "export" | "declare" | "typeset" => flags_only,
@@ -318,12 +410,38 @@ fn prints(words: &[&str]) -> bool {
         "heroku" => rest
             .iter()
             .any(|word| word.starts_with("config") || *word == "auth:token"),
-        "py" | "node" | "bun" | "deno" => rest.iter().any(|word| ENVIRONMENT.is_match(word)),
-        _ if first.starts_with("python") => rest.iter().any(|word| ENVIRONMENT.is_match(word)),
+        _ if code::interpreter(first).is_some_and(|dumps| {
+            rest.iter()
+                .any(|word| dumps.is_match(word) || code::bare(word))
+        }) =>
+        {
+            true
+        }
         // PowerShell prints a variable given by itself.
         _ if words.len() == 1 && words[0].starts_with('$') => is_secret_variable(words[0]),
         _ => PRINTING.iter().any(listed),
     }
+}
+
+/// Whether `env` with these arguments runs no command, and so prints the environment.
+fn runs_nothing(rest: &[&str]) -> bool {
+    let mut rest = rest.iter();
+    while let Some(word) = rest.next() {
+        if matches!(*word, "--unset" | "--chdir") {
+            rest.next();
+        } else if let Some(flags) = word.strip_prefix('-').filter(|f| !f.starts_with('-')) {
+            // `-u` and `-C` take the next word where nothing follows them in their own.
+            if flags
+                .find(['u', 'c'])
+                .is_some_and(|at| at + 1 == flags.len())
+            {
+                rest.next();
+            }
+        } else if !word.starts_with('-') && !word.contains('=') {
+            return false;
+        }
+    }
+    true
 }
 
 /// Whether a `kubectl` argument names secrets: `secrets`, `secret/db`, `secret,cm`.

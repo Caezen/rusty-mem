@@ -1,11 +1,13 @@
 //! Copies new transcript lines into the database, remembering how far each file has been read.
+// long-file: ok: what is read, in what batches and when the lock is taken belong together.
 
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use std::{env, thread};
 
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
@@ -21,6 +23,12 @@ use serde_json::Value;
 const MAX_LINE: usize = 16 * 1024 * 1024;
 /// How much of a file one transaction covers, so other hooks are not kept waiting.
 pub(crate) const BATCH: u64 = 4 * 1024 * 1024;
+/// How long one transaction goes on reading. On a slow or busy PC `BATCH` takes several
+/// seconds, and a chat's start waits 2 for the write lock.
+const HOLD: Duration = Duration::from_secs(1);
+/// SQLite's busy wait looks again after at most 100 ms, so between batches this lets whoever
+/// is waiting for the lock have it.
+const PAUSE: Duration = Duration::from_millis(150);
 /// How far below the projects folder transcripts are looked for.
 const DEPTH: usize = 6;
 
@@ -28,7 +36,8 @@ const DEPTH: usize = 6;
 /// folder does anything.
 pub fn baseline(store: &mut Store, projects_dir: &Path) -> rusqlite::Result<()> {
     let key = format!("baseline:{}", folder_key(projects_dir));
-    if store.write(|tx| baselined(tx, &key))? {
+    // A plain read: it is done on all but the first run, and `mark` looks again under the lock.
+    if baselined(store.conn(), &key)? {
         return Ok(());
     }
     mark(store, projects_dir, &key, false)
@@ -67,8 +76,8 @@ fn mark(store: &mut Store, projects_dir: &Path, key: &str, again: bool) -> rusql
     })
 }
 
-fn baselined(tx: &Transaction, key: &str) -> rusqlite::Result<bool> {
-    tx.query_row("SELECT 1 FROM meta WHERE key = ?1", [key], |_| Ok(()))
+fn baselined(conn: &Connection, key: &str) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT 1 FROM meta WHERE key = ?1", [key], |_| Ok(()))
         .optional()
         .map(|found| found.is_some())
 }
@@ -308,6 +317,20 @@ pub fn capture_session(
     cwd: &Path,
     exclude: &Exclusions,
 ) -> Result<usize, Box<dyn Error>> {
+    capture_session_until(store, session_id, transcript, cwd, exclude, None)
+}
+
+/// `capture_session` that begins no more once `until` is past. A later hook reads on from the
+/// offsets saved.
+pub fn capture_session_until(
+    store: &mut Store,
+    session_id: &str,
+    transcript: &Path,
+    cwd: &Path,
+    exclude: &Exclusions,
+    until: Option<Instant>,
+) -> Result<usize, Box<dyn Error>> {
+    let late = || until.is_some_and(|until| Instant::now() >= until);
     // Nothing is read, so that it can be captured once it is known what to leave out.
     if exclude.unknown {
         return Ok(0);
@@ -326,13 +349,20 @@ pub fn capture_session(
     let mut added = 0;
     let mut unreadable = Vec::new();
     for file in files {
+        if late() {
+            break;
+        }
+        if nothing_new(store.conn(), &file)? {
+            continue;
+        }
         loop {
             match store.write(|tx| read_batch(tx, &chat, &file)) {
                 Ok(step) => {
                     added += step.added;
-                    if !step.more {
+                    if !step.more || late() {
                         break;
                     }
+                    thread::sleep(PAUSE);
                 }
                 // A database error would only repeat, after another wait, for every file.
                 Err(e) if e.is::<io::Error>() => {
@@ -350,7 +380,31 @@ pub fn capture_session(
     }
 }
 
-/// Reads whole lines from the saved offset, up to about `BATCH` bytes, and saves the new one.
+/// Whether a file has been read to its end, or is not there, so that the write lock is not
+/// worth taking. `read_batch` looks again under the lock.
+fn nothing_new(conn: &Connection, path: &Path) -> rusqlite::Result<bool> {
+    let len = match fs::metadata(path) {
+        Ok(meta) => meta.len(),
+        // Any other trouble is for `read_batch` to report.
+        Err(e) => return Ok(e.kind() == io::ErrorKind::NotFound),
+    };
+    let saved: Option<i64> = conn
+        .prepare_cached("SELECT offset FROM sources WHERE path = ?1")?
+        .query_row([norm(path)], |r| r.get(0))
+        .optional()?;
+    Ok(len == saved.unwrap_or(0) as u64)
+}
+
+/// `HOLD`, which tests shorten; a released program does not read the variable.
+fn hold() -> Duration {
+    cfg!(debug_assertions)
+        .then(|| env::var("RUSTY_MEM_TEST_HOLD_MS").ok()?.parse().ok())
+        .flatten()
+        .map_or(HOLD, Duration::from_millis)
+}
+
+/// Reads whole lines from the saved offset, up to about `BATCH` bytes or for `HOLD`, and saves
+/// the new one.
 fn read_batch(tx: &Transaction, chat: &Chat, path: &Path) -> Result<Step, Box<dyn Error>> {
     let mut step = Step {
         added: 0,
@@ -387,6 +441,7 @@ fn read_batch(tx: &Transaction, chat: &Chat, path: &Path) -> Result<Step, Box<dy
         offset = 0;
     }
     let start = offset;
+    let (began, hold) = (Instant::now(), hold());
     let mut reader = BufReader::new(file);
     reader.seek(SeekFrom::Start(start))?;
     let mut line = Vec::new();
@@ -420,7 +475,7 @@ fn read_batch(tx: &Transaction, chat: &Chat, path: &Path) -> Result<Step, Box<dy
             };
             step.added += usize::from(insert(tx, session, &record)?);
         }
-        if offset - start >= BATCH {
+        if offset - start >= BATCH || began.elapsed() >= hold {
             step.more = true;
             break;
         }
